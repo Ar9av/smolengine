@@ -1,7 +1,7 @@
 //! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
 
 use crate::play::Keys;
-use crate::sim::{Event, Over, Shapes, What, World};
+use crate::sim::{Event, Over, Shapes, What, World, leap};
 use crate::world::{BUILT_IN, Body, Game, Kind, Value, unknown};
 use rhai::{
     AST, ASTNode, CallFnOptions, Dynamic, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Scope, Stmt,
@@ -60,10 +60,27 @@ impl Shared {
         }
     }
 
-    /// Finds a kind to look through all things for. Looking counts as script steps, or a loop around it could run for minutes.
-    fn search(&self, name: &str) -> Res<usize> {
+    /// Looking through all things counts as script steps, or a loop around it could run for minutes.
+    fn look_through(&self) {
         self.steps.set(self.steps.get() + self.world.borrow().things.len() as u64 / 8);
+    }
+
+    /// Finds a kind to look through all things for.
+    fn search(&self, name: &str) -> Res<usize> {
+        self.look_through();
         self.kind(name)
+    }
+
+    /// The speed for a jump of this height.
+    fn leap(&self, height: &Dynamic) -> Res<f32> {
+        let n = number(height)?;
+        if !(0.01..=1000.0).contains(&n) {
+            return Err(format!("a jump rises by 0.01 to 1000 units, not {n}").into());
+        }
+        if self.game.gravity < 0.01 {
+            return Err("without gravity a jump has no height: set me.vy instead".into());
+        }
+        Ok(leap(self.game.gravity, n as f32))
     }
 
     fn kind(&self, name: &str) -> Res<usize> {
@@ -270,6 +287,28 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.register_fn("pressed", move |name: &str| action(&c, name).map(|()| c.keys.borrow().pressed.iter().any(|k| k == name)));
     let c = s.clone();
+    e.register_fn("jump", move |m: Me, name: &str, height: Dynamic| -> Res<bool> {
+        action(&c, name)?;
+        let speed = c.leap(&height)?;
+        let mut w = c.world.borrow_mut();
+        let kind = &c.game.kinds[w.things[m.0].kind];
+        if kind.body != Body::Character {
+            return Err(
+                format!("only a \"character\" can jump, and {} is not one; me.vy = leap(2) works for it", kind.name).into()
+            );
+        }
+        Ok(w.jump(m.0, c.keys.borrow().pressed.iter().any(|k| k == name), speed))
+    });
+    let c = s.clone();
+    e.register_fn("leap", move |height: Dynamic| c.leap(&height).map(f64::from));
+    let c = s.clone();
+    e.register_fn("ray", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
+        let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
+        c.look_through();
+        let hit = c.world.borrow().ray(&c.game, &c.shapes, m.0, way);
+        Ok(hit.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
+    });
+    let c = s.clone();
     e.register_fn("sound", move |name: &str| -> Res<()> {
         let known = c.game.sounds.iter().map(|s| s.0.as_str());
         if !known.clone().any(|k| k == name) {
@@ -412,7 +451,7 @@ impl Rules {
         for name in reading
             .used
             .iter()
-            .filter(|u| CALLS.iter().any(|c| c.0 == *u) && !["count", "all", "nearest", "distance"].contains(&u.as_str()))
+            .filter(|u| CALLS.iter().any(|c| c.0 == *u) && !["count", "all", "nearest", "distance", "ray"].contains(&u.as_str()))
         {
             reading.out.push(format!("{name}() is for rules, a question can only look"));
         }
@@ -533,9 +572,12 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 15] = [
+const CALLS: [(&str, &str, &[Names]); 18] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
+    ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
+    ("leap", "leap(1.6)", &[Any]),
+    ("ray", "ray(me, 0, -2, 0)", &[Any, Any, Any, Any]),
     ("sound", "sound(\"ping\")", &[Sound]),
     ("burst", "burst(me)", &[Any]),
     ("remove", "remove(me)", &[Any]),

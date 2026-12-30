@@ -185,3 +185,64 @@ fn the_budget_counts_what_is_drawn() {
     let said = play(&g, &Play { ticks: Some(1), ..Play::default() }).unwrap();
     assert_eq!((r.draws, r.triangles), (said.draws, said.triangles));
 }
+
+const FLAT: &str = r##""floor": { "shape": "box 400 1 400", "color": "#ffffff", "rough": 1, "body": "fixed" }"##;
+
+#[test]
+fn small_things_keep_their_shadow_from_far_away() {
+    // 100 away, looking down, with the sun from the left. Without a box the same spot is in the sun.
+    let kinds = format!(r##"{FLAT}, "box": {{ "shape": "box 8 .6 8", "body": "fixed" }}"##);
+    let show = |things: &str| {
+        let g = game("", &kinds, &format!(r#"{{ "kind": "floor", "at": [0, -0.5, 0] }} {things}"#), "");
+        let mut g = Rc::unwrap_or_clone(g);
+        (g.look.camera, g.look.sun) = (Some([0.0, 100.0, 1.0]), [-3.0, 1.0, 0.0]);
+        look(&Rc::new(g), &Extra::default())
+    };
+    let (Some(with), Some(without)) = (show(r#", { "kind": "box", "at": [0, 0.3, 0] }"#), show("")) else { return };
+    // The view is 147 wide. The shadow goes from x = 4 to 5.8, and its end is soft.
+    let x = 0.5 + 4.4 / 147.0;
+    assert!(with.light(x, 0.5) * 10 < without.light(x, 0.5) * 9, "{} {}", with.light(x, 0.5), without.light(x, 0.5));
+}
+
+#[test]
+fn a_level_without_anyone_to_follow_is_shown_whole() {
+    for camera in ["", r#""camera": [0, 1, 1],"#] {
+        let json = format!(
+            r##"{{ "smolengine": 1, "name": "T", "look": {{ {camera} "sky": "#0000ff" }}, "kinds": {{
+                "big": {{ "shape": "box 100 60 100", "color": "#ff0000", "body": "fixed" }} }},
+                "levels": {{ "a": [ {{ "kind": "big", "at": [0, 0, 0] }} ] }} }}"##
+        );
+        let Some(p) = look(&Rc::new(Game::parse(&json, "").unwrap()), &Extra::default()) else { return };
+        let [r, _, b] = p.at(0.5, 0.5);
+        assert!(r > b, "the box is in the middle: {r} {b}");
+        for (x, y) in [(0.01, 0.5), (0.99, 0.5), (0.5, 0.01), (0.5, 0.99)] {
+            let [r, _, b] = p.at(x, y);
+            assert!(b > r, "there is sky around it at {x} {y}: {r} {b}");
+        }
+    }
+}
+
+#[test]
+fn labels_reach_behind_the_camera_and_can_be_many() {
+    let labels = Extra { labels: true, ..Extra::default() };
+    // The camera is above the floor, so half of the floor is behind it.
+    let floor = game("", FLAT, r#"{ "kind": "floor", "at": [0, -3, 0] }"#, "");
+    let (Some(with), Some(without)) = (look(&floor, &labels), look(&floor, &Extra::default())) else { return };
+    let changed = with.0.iter().zip(&without.0).filter(|(a, b)| a != b).count();
+    assert!(changed > 400, "the floor has a name and a box: {changed}");
+
+    let name = "m".repeat(40);
+    let many: Vec<String> = (0..9000).map(|i| format!(r#"{{ "kind": "{name}", "at": [{}, 0, 0] }}"#, i % 7 - 3)).collect();
+    let many = game("", &format!(r#""{name}": {{ "shape": "box 1 1 1", "body": "none" }}"#), &many.join(","), "");
+    assert!(look(&many, &labels).is_some());
+}
+
+#[test]
+fn a_caption_does_not_cover_the_text_of_the_game() {
+    // The game's text is all blocks of white at the bottom left, and the caption is empty dark space.
+    let g = game("", BOX, r#"{ "kind": "red", "at": [90, 0, 0] }"#, r#"{ "text": "MMMMMM", "at": "bottom left" }"#);
+    let white = |p: &Picture| p.0.chunks(4).filter(|c| c[..3] == [255, 255, 255]).count();
+    let caption = Extra { caption: "      ".into(), ..Extra::default() };
+    let (Some(with), Some(without)) = (look(&g, &caption), look(&g, &Extra::default())) else { return };
+    assert!(white(&without) > 100 && white(&with) == white(&without), "{} {}", white(&with), white(&without));
+}

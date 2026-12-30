@@ -6,7 +6,7 @@ A game is a folder of text:
 - `game.rhai`: the rules
 - `plays/<name>.json`: recorded plays that show the game works
 
-Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 0-3s; tap jump 45"` (plays it and says what happened). Add `--film out.png` to see it. `smolengine play <folder>` runs every recorded play. `smolengine guide look` explains camera, light, colors and film.
+Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 0-3s; tap jump 45"` (plays it and says what happened). Add `--film out.png` to see it. `smolengine play <folder>` runs every recorded play. `smolengine guide look` explains camera, light, colors and film; `smolengine guide move` jumps, enemies and lifts.
 
 ## game.json
 
@@ -18,7 +18,7 @@ Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `s
   "game": { "score": 0, "need": 1 },
   "sounds": { "ping": "sine 880>1760 .15" },
   "kinds": {
-    "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 8 } },
+    "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 1.6 } },
     "coin": { "shape": "cylinder .3 .08", "color": "#ffd34d", "glow": 2, "body": "trigger" },
     "floor": { "shape": "box 6 1 4", "color": "#4a5068", "pattern": "bricks", "body": "fixed" }
   },
@@ -37,7 +37,7 @@ Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `s
 - Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `capsule <radius> <height>`, `cylinder <radius> <height>`, `cone <radius> <height>`, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `plane <width> <depth>`. Sizes go up to 500.
 - Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. Nothing is crushed: a lift passes through a character below it. `none` (no shape needed) only runs rules.
 - `bounce` 0 to 1 and `friction` are for `dynamic` bodies.
-- `gravity` is 20 unless set. A jump with `vy = 8` rises 8 * 8 / (2 * 20) = 1.6 units and lasts 0.8 seconds.
+- `gravity` is 20 unless set. More makes jumps quicker, not lower.
 - `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
 - With several levels, `"first": "cave"` is the one to start in.
 - Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has no hertz.
@@ -62,6 +62,9 @@ Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second
 |---|---|
 | `held("right")` | 1 or 0, so test it with `== 1` |
 | `pressed("jump")` | true only on the tick it goes down |
+| `jump(me, "jump", 1.6)` | on every tick: jumps 1.6 units high when pressed |
+| `leap(3)` | the speed to rise 3 units: `other.vy = leap(3)` |
+| `ray(me, 0, -2, 0)` | the first solid thing that way, or `()` |
 | `create("bat", x, y, z)`, `remove(me)` | work at once; `create` gives the new thing |
 | `count("bat")`, `all("bat")` | how many, and a list for `for b in all("bat") { ... }` |
 | `nearest(me, "bat")` | the closest one, or `()` if there is none |
@@ -77,7 +80,7 @@ The language is Rhai, close to JavaScript and Rust:
 ```
 fn player_tick(g, me) {
   me.vx = (held("right") - held("left")) * me.speed;
-  if pressed("jump") && me.grounded { me.vy = me.jump; }
+  jump(me, "jump", me.jump);
   if me.y < -6 { lose("fell"); }
 }
 

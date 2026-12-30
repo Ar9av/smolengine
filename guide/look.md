@@ -3,7 +3,7 @@
 All of this is optional. To see it, film a play and open the picture:
 
 `smolengine play <folder> win --film out.png` saves six moments side by side, each with its tick.
-`--at 30,45,60` picks the ticks (up to 12; a single one is drawn larger). `--labels` puts a box and a name around everything, also around things that have no shape.
+`--at 30,45,60` picks the ticks (not seconds; up to 12; a single one is drawn larger). `--labels` puts a box and a name around everything, also around things that have no shape (the nearest 300).
 
 ## The scene: `look` in game.json
 
@@ -12,7 +12,7 @@ All of this is optional. To see it, film a play and open the picture:
 ```
 
 - `camera` is where the camera is, seen from what it follows. It always looks straight at that thing. `[0, 4, 14]` is in front and a little above; `[0, 20, 1]` looks down; `[14, 4, 0]` looks from the right.
-- `follow` names the kind to follow; the first thing of that kind counts. Without it, the camera follows the first `character`. If there is nothing to follow, it shows the whole level and stays still.
+- `follow` names the kind to follow; the first thing of that kind counts. Without it, the camera follows the first `character`. If there is nothing to follow, it shows the whole level from the same side and stays still.
 - To steer the camera from the rules, follow a kind without a shape and move it:
 
 ```
@@ -38,4 +38,4 @@ fn eye_tick(g, me) {
 
 ## Text on the screen: `hud`
 
-`{ "text": "{score} / {need}", "at": "top left" }` with the names of `game` fields in `{ }`. Places: `top left`, `top`, `top right`, `left`, `center`, `right`, `bottom left`, `bottom`, `bottom right`. Texts in the same place go below each other. Plain English letters, digits and signs only.
+`{ "text": "{score} / {need}", "at": "top left" }` with the names of `game` fields in `{ }`. Places: `top left`, `top`, `top right`, `left`, `center`, `right`, `bottom left`, `bottom`, `bottom right`. Texts in the same place go below each other. Long texts are not wrapped: one of the six moments is about 38 letters wide. Plain English letters, digits and signs only.

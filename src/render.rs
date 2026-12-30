@@ -6,7 +6,8 @@ use crate::sim::{Over, World};
 use crate::text::{Flat, HIGH, wrap};
 use crate::world::{Body, Game, fill};
 use rapier3d::glamx::camera::rh::{proj::directx, view::look_at_mat4};
-use rapier3d::glamx::{Mat4, Vec3};
+use rapier3d::glamx::{Mat4, Vec3, Vec4};
+use rapier3d::math::Rotation;
 use std::ops::Range;
 use wgpu::*;
 
@@ -19,6 +20,8 @@ const SHADOW_SIZE: u32 = 2048;
 const BLOOM_HEIGHT: u32 = 180;
 /// ponytail: only the lights nearest to the camera's target shine. More would need a list per part of the screen.
 const MOST_LIGHTS: usize = 16;
+/// Names on the screen at once. More could not be read, and would need a very large buffer.
+const MOST_LABELS: usize = 300;
 /// Half the view, from its middle to its top: 22.5 degrees.
 const HALF_VIEW: f32 = std::f32::consts::FRAC_PI_8;
 const WHITE: [f32; 4] = [1.0; 4];
@@ -47,12 +50,26 @@ pub fn camera(game: &Game, w: &World) -> (Vec3, Vec3) {
         return (at + Vec3::from(game.look.camera.unwrap_or([0.0, 4.0, 14.0])), at);
     }
     // Nothing to follow: the whole level as it was written, so the view stays still.
-    let places = || game.levels[w.level].1.iter().map(|p| Vec3::from(p.at));
-    let low = places().reduce(Vec3::min).unwrap_or_default();
-    let high = places().reduce(Vec3::max).unwrap_or_default();
+    let sizes = sizes(game);
+    let places = || {
+        game.levels[w.level].1.iter().map(|p| {
+            let size = Rotation::from_rotation_y(p.turn.to_radians());
+            let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| (size * (a * sizes[p.kind])).abs());
+            (Vec3::from(p.at) - x - y - z, Vec3::from(p.at) + x + y + z)
+        })
+    };
+    let low = places().map(|p| p.0).reduce(Vec3::min).unwrap_or_default();
+    let high = places().map(|p| p.1).reduce(Vec3::max).unwrap_or_default();
     let middle = (low + high) / 2.0;
-    let far = ((high - low).length() / 2.0 + 3.0) / HALF_VIEW.sin();
-    (middle + game.look.camera.map_or(Vec3::new(0.0, 0.5, 1.0).normalize() * far, Vec3::from), middle)
+    let far = ((high - low).length() / 2.0 + 1.0) / HALF_VIEW.sin();
+    let way = Vec3::from(game.look.camera.unwrap_or([0.0, 0.5, 1.0]));
+    (middle + way.normalize() * far.max(game.look.camera.map_or(0.0, |_| way.length())), middle)
+}
+
+/// Half the width, height and depth of each kind. Things without a look get a small box.
+fn sizes(game: &Game) -> Vec<Vec3> {
+    let size = |s: &String| mesh::shape(s).ok().map(|m| m.vertices.iter().fold(Vec3::ZERO, |s, v| s.max(Vec3::from(v.at).abs())));
+    game.kinds.iter().map(|k| k.shape.as_ref().and_then(size).unwrap_or_default().max(Vec3::splat(0.1))).collect()
 }
 
 /// A direction that is safely "up" for something that looks along `way`.
@@ -61,7 +78,9 @@ fn upward(way: Vec3) -> Vec3 {
 }
 
 fn view(eye: Vec3, target: Vec3, size: (u32, u32)) -> Mat4 {
-    let lens = directx::perspective(HALF_VIEW * 2.0, size.0 as f32 / size.1 as f32, 0.1, 5000.0);
+    // Depth is coarse far from the eye, and finer when it need not begin so close.
+    let near = ((eye - target).length() * 0.01).max(0.05);
+    let lens = directx::perspective(HALF_VIEW * 2.0, size.0 as f32 / size.1 as f32, near, 50_000.0);
     lens * look_at_mat4(eye, target, upward(target - eye))
 }
 
@@ -366,7 +385,7 @@ impl Renderer {
         self.queue.write_buffer(&self.things, 0, bytemuck::cast_slice(&things));
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals(game, w, eye, target, view)));
 
-        let flat = over(game, w, view, size, extra);
+        let flat = over(game, w, target, view, size, extra);
         // From pixels to the graphics card's -1 to 1.
         let (x, y) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
         let rects: Vec<[f32; 8]> =
@@ -501,7 +520,7 @@ fn globals(game: &Game, w: &World, eye: Vec3, target: Vec3, view: Mat4) -> Globa
     let mut middle = turned.transform_point3(target);
     middle.x = (middle.x / texel).round() * texel;
     middle.y = (middle.y / texel).round() * texel;
-    let deep = 4.0 * reach + 100.0;
+    let deep = 4.0 * reach + 1000.0;
     let sun_view = directx::orthographic(-reach, reach, -reach, reach, 0.0, 2.0 * deep)
         * Mat4::from_translation(Vec3::new(-middle.x, -middle.y, -middle.z - deep))
         * turned;
@@ -528,13 +547,15 @@ fn globals(game: &Game, w: &World, eye: Vec3, target: Vec3, view: Mat4) -> Globa
 }
 
 /// Everything flat that lies over the game.
-fn over(game: &Game, w: &World, view: Mat4, size: (u32, u32), extra: &Extra) -> Flat {
+fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extra: &Extra) -> Flat {
     let mut flat = Flat::new(size.1);
     let (wide, high, d) = (size.0 as f32, size.1 as f32, flat.dot);
     if extra.labels {
-        labels(game, w, view, (wide, high), &mut flat);
+        labels(game, w, target, view, (wide, high), &mut flat);
     }
     let edge = 5.0 * d;
+    // A caption has the lowest line for itself.
+    let floor = if extra.caption.is_empty() { high } else { high - 13.0 * d };
     let mut used: Vec<(&str, f32)> = Vec::new();
     for (text, at) in &game.hud {
         // Texts in the same place go below each other.
@@ -549,7 +570,7 @@ fn over(game: &Game, w: &World, view: Mat4, size: (u32, u32), extra: &Extra) -> 
         };
         let y = match at {
             a if a.starts_with("top") => edge,
-            a if a.starts_with("bottom") => high - edge - lines * HIGH * d,
+            a if a.starts_with("bottom") => floor - edge - lines * HIGH * d,
             _ => (high - lines * HIGH * d) / 2.0,
         };
         flat.bold(x.round(), (y + line * HIGH * d).round(), &text, WHITE);
@@ -575,31 +596,45 @@ fn over(game: &Game, w: &World, view: Mat4, size: (u32, u32), extra: &Extra) -> 
 }
 
 /// A box around each thing on the screen, with the same names as in the description of the world.
-fn labels(game: &Game, w: &World, view: Mat4, (wide, high): (f32, f32), flat: &mut Flat) {
-    for t in w.things.iter().filter(|t| t.alive) {
-        let kind = &game.kinds[t.kind];
-        let mesh = kind.shape.as_ref().and_then(|s| mesh::shape(s).ok()).unwrap_or_default();
-        let size = mesh.vertices.iter().fold(Vec3::splat(0.1), |s, v| s.max(Vec3::from(v.at).abs()));
+fn labels(game: &Game, w: &World, target: Vec3, view: Mat4, (wide, high): (f32, f32), flat: &mut Flat) {
+    let sizes = sizes(game);
+    let mut all: Vec<_> = w.things.iter().filter(|t| t.alive).collect();
+    if all.len() > MOST_LABELS {
+        all.sort_by(|a, b| {
+            let far = |at: [f32; 3]| (Vec3::from(at) - target).length_squared();
+            far(a.at).total_cmp(&far(b.at)).then(a.id.cmp(&b.id))
+        });
+        all.truncate(MOST_LABELS);
+    }
+    for t in all {
+        let (kind, size) = (&game.kinds[t.kind], sizes[t.kind]);
         let pose = t.pose();
         let corners: Vec<_> = (0..8)
-            .map(|i| {
-                Vec3::new(size.x, size.y, size.z) * Vec3::new([-1.0, 1.0][i & 1], [-1.0, 1.0][i >> 1 & 1], [-1.0, 1.0][i >> 2])
-            })
+            .map(|i| size * Vec3::new([-1.0, 1.0][i & 1], [-1.0, 1.0][i >> 1 & 1], [-1.0, 1.0][i >> 2]))
             .map(|c| view * (pose.rotation * c + pose.translation).extend(1.0))
             .collect();
-        // Behind the camera, or partly.
-        if corners.iter().any(|c| c.w < 0.1) {
+        // What is behind the camera has no place on the screen, so edges that go there are cut off in front of it.
+        let edges = (0..8).flat_map(|a| [1, 2, 4].map(|b| (corners[a], corners[a ^ b])));
+        let seen: Vec<Vec4> = edges
+            .filter(|(a, b)| a.w.max(b.w) > 0.05)
+            .map(|(a, b)| if a.w > 0.05 { a } else { a.lerp(b, (0.05 - a.w) / (b.w - a.w)) })
+            .collect();
+        if seen.is_empty() {
             continue;
         }
-        let on_screen = |c: &rapier3d::glamx::Vec4| ((c.x / c.w * 0.5 + 0.5) * wide, (0.5 - c.y / c.w * 0.5) * high);
+        let on_screen = |c: &Vec4| ((c.x / c.w * 0.5 + 0.5) * wide, (0.5 - c.y / c.w * 0.5) * high);
         let (mut left, mut top, mut right, mut bottom) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for (x, y) in corners.iter().map(on_screen) {
+        for (x, y) in seen.iter().map(on_screen) {
             (left, right) = (left.min(x), right.max(x));
             (top, bottom) = (top.min(y), bottom.max(y));
         }
         if right < 0.0 || left > wide || bottom < 0.0 || top > high {
             continue;
         }
+        // Just outside the picture is far enough.
+        let out = 2.0 * flat.dot;
+        (left, right) = (left.max(-out), right.min(wide + out));
+        (top, bottom) = (top.max(-out), bottom.min(high + out));
         let color = match kind.body {
             Body::None => [0.8, 0.8, 0.8, 1.0],
             Body::Trigger => [1.0, 0.85, 0.2, 1.0],

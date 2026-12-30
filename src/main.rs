@@ -12,6 +12,7 @@ macro_rules! say {
 const HELP: &str = "smolengine: a tiny 3D game engine for agents
 
   smolengine guide                        how to write a game, on one page
+  smolengine guide move                   jumps, enemies, lifts, and what the report says about them
   smolengine guide look                   camera, light, colors, text and film
   smolengine check <folder>               find mistakes without playing
   smolengine play <folder>                run every play in <folder>/plays
@@ -101,7 +102,8 @@ fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
                 if !FLAGS.contains(&name) {
                     return Err(vec![unknown("option", name, FLAGS)]);
                 }
-                flags.push((name, args.next().ok_or_else(|| vec![format!("--{name} needs a value")])?.clone()));
+                let value = args.next().filter(|v| !v.starts_with("--"));
+                flags.push((name, value.ok_or_else(|| vec![format!("--{name} needs a value")])?.clone()));
             }
         }
     }
@@ -180,7 +182,11 @@ fn main() -> ExitCode {
                 say!("{}", include_str!("../guide/look.md").trim_end());
                 Ok(true)
             }
-            Some(topic) => Err(vec![unknown("topic", topic, ["look"])]),
+            Some("move") => {
+                say!("{}", include_str!("../guide/move.md").trim_end());
+                Ok(true)
+            }
+            Some(topic) => Err(vec![unknown("topic", topic, ["look", "move"])]),
         },
         Some("check") if args.len() == 2 => read(&args[1]).and_then(|f| check(&f.game, &f.rules, &f.plays)).map(|text| {
             say!("{text}");

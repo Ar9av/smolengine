@@ -21,6 +21,8 @@ const MOST_THINGS: usize = 10_000;
 const CHARACTER_MASS: f32 = 80.0;
 /// The highest step a character walks up.
 const STEP: f32 = 0.3;
+/// A jump still counts this many ticks after the feet left the ground, or when the key went down this many ticks too early.
+const FORGIVING: u32 = 6;
 /// How far up a surface must face to be walked on: 45 degrees.
 const WALKABLE: f32 = 0.7;
 
@@ -70,6 +72,15 @@ fn way_out(a: (&Pose, &dyn Shape), b: (&Pose, &dyn Shape), within: f32) -> Optio
         out = [turned, simple].into_iter().flatten().fold(out, |best, n| if n.1 > best.1 { n } else { best });
     }
     (out.1 < within).then_some(out)
+}
+
+/// The speed that lifts a character by exactly `height`. The usual formula, the root of 2 * gravity * height, is for smooth
+/// time: in ticks it comes out lower, because gravity already slows the first one.
+pub fn leap(gravity: f32, height: f32) -> f32 {
+    let slower = gravity * DT;
+    // It rises for this many ticks: the smallest n with n * (n + 1) >= 2 * height / (slower * DT).
+    let n = ((0.25 + 2.0 * height / (slower * DT)).sqrt() - 0.5).ceil().max(1.0);
+    height / (n * DT) + slower * (n + 1.0) / 2.0
 }
 
 /// Too steep to walk on, but still facing up.
@@ -184,8 +195,12 @@ pub struct Thing {
     /// The full rotation, for things that tumble.
     pub rot: Option<[f32; 4]>,
     pub grounded: bool,
-    /// What a character stands on, if that can move.
-    ride: Option<u32>,
+    /// What a character stands on.
+    pub ride: Option<u32>,
+    /// The last tick on which a character stood, until it jumps.
+    stood: Option<u32>,
+    /// When the key of `jump` went down, until it is used.
+    asked: Option<u32>,
     pub fields: Vec<Value>,
     body: Option<RigidBodyHandle>,
 }
@@ -311,6 +326,8 @@ impl World {
             rot: None,
             grounded: false,
             ride: None,
+            stood: None,
+            asked: None,
             fields,
             body: None,
         };
@@ -349,7 +366,6 @@ impl World {
         Vector::from(self.things[a].at).distance(self.things[b].at.into())
     }
 
-    /// Moves everything by one tick.
     /// Moves everything, and returns where each thing was before.
     fn advance(&mut self, game: &Game, shapes: &Shapes) -> Vec<[f32; 3]> {
         let was = self.things.iter().map(|t| t.at).collect();
@@ -393,6 +409,45 @@ impl World {
         was
     }
 
+    /// Makes a character jump if `pressed` was now or a moment ago, and it stands or did a moment ago. Whether it did.
+    pub fn jump(&mut self, i: usize, pressed: bool, speed: f32) -> bool {
+        let (now, t) = (self.tick, &mut self.things[i]);
+        if pressed {
+            t.asked = Some(now);
+        }
+        // It last stood when the tick before this one ended.
+        let near = |then: Option<u32>, most: u32| then.is_some_and(|then| now - then <= most);
+        let go = near(t.asked, FORGIVING) && near(t.stood, FORGIVING + 1);
+        if go {
+            (t.asked, t.stood, t.vel[1]) = (None, None, speed);
+        }
+        go
+    }
+
+    /// The first solid thing on the way from the middle of `i`. It asks the things themselves, so it is right in the middle
+    /// of a tick too, when the physics engine does not know yet what the rules moved.
+    pub fn ray(&self, game: &Game, shapes: &Shapes, i: usize, way: [f32; 3]) -> Option<usize> {
+        let ray = Ray::new(self.things[i].at.into(), way.into());
+        let solid = |t: &Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger);
+        let others = self.things.iter().enumerate().filter(|(n, t)| *n != i && solid(t));
+        let hits = others.filter_map(|(n, t)| Some((n, shapes[t.kind].as_ref()?.cast_ray(&t.pose(), &ray, 1.0, true)?)));
+        hits.min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
+    }
+
+    /// How far a character is from the closest thing it could stand on, other than `left`, and how far its feet are above
+    /// the top of that. Measured between the boxes around them, so it is only roughly right for ramps and round things.
+    pub fn closest_ground(&self, game: &Game, shapes: &Shapes, i: usize, left: Option<u32>) -> Option<(usize, f32, f32)> {
+        let area = |t: &Thing| shapes[t.kind].as_ref().map(|s| s.compute_aabb(&t.pose()));
+        let me = area(&self.things[i])?;
+        let ground = |t: &Thing| t.alive && Some(t.id) != left && matches!(game.kinds[t.kind].body, Body::Fixed | Body::Moving);
+        let all = self.things.iter().enumerate().filter(|(_, t)| ground(t)).filter_map(|(n, t)| {
+            let other = area(t)?;
+            let apart = (other.mins - me.maxs).max(me.mins - other.maxs).max(Vector::ZERO).length();
+            Some((n, apart, me.mins.y - other.maxs.y))
+        });
+        all.min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     /// Moves a character: it falls, slides along walls, climbs small steps, rides lifts and pushes loose things.
     /// Written here because the physics engine's own controller let a character that stands still sink into the floor.
     /// ponytail: nothing crushes a character yet. A lift carries it through a ceiling, and closing walls squeeze it out.
@@ -405,7 +460,7 @@ impl World {
         self.physics.place(body, t.pose());
         let physics = &self.physics.0;
         let space = Space { physics, filter: QueryFilter::default().exclude_rigid_body(body), shape: &**shape };
-        let was_grounded = t.grounded;
+        let (was_grounded, tick) = (t.grounded, self.tick);
         t.vel[1] -= game.gravity * DT;
         let velocity = Vector::from(t.vel);
         let (from, by) = (t.pose(), velocity * DT);
@@ -448,6 +503,7 @@ impl World {
         t.grounded = ground.is_some();
         t.ride = ground.map(|c| physics.colliders[c].user_data as u32);
         if t.grounded {
+            t.stood = Some(tick);
             t.vel[1] = t.vel[1].max(0.0);
         } else if hits.iter().any(|h| h.away.y < -WALKABLE) {
             t.vel[1] = t.vel[1].min(0.0);
@@ -546,7 +602,8 @@ impl World {
             for n in t.at.iter().chain(&t.vel).chain([&t.turn]).chain(t.rot.iter().flatten()).chain(&spin) {
                 b.extend(n.to_bits().to_le_bytes());
             }
-            b.extend(format!("{} {} {:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
+            let jump = (t.stood, t.asked);
+            b.extend(format!("{} {} {:?} {jump:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
             h = hash_more(h, &b);
         }
         h

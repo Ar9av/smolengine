@@ -1,6 +1,6 @@
 fn player_tick(g, me) {
   me.vx = (held("right") - held("left")) * me.speed;
-  if pressed("jump") && me.grounded { me.vy = me.jump; }
+  jump(me, "jump", me.jump);
   if me.y < -6.0 { sound("fall"); lose("fell"); }
 }
 

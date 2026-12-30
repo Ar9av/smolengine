@@ -96,6 +96,109 @@ struct Walk {
     longest: (u32, u32, [f32; 3]),
 }
 
+/// A character off the ground.
+struct Flight {
+    tick: u32,
+    from: [f32; 3],
+    top: f32,
+    jumped: bool,
+    /// What it left.
+    left: Option<u32>,
+    /// The closest it came to other ground: what and where that is, how far away, and the feet above its top.
+    near: Option<(String, f32, f32)>,
+}
+
+/// Jumps and falls of one character, in words.
+#[derive(Default)]
+struct Flights {
+    now: Option<Flight>,
+    was: Option<(u32, [f32; 3], bool, Option<u32>)>,
+    said: Vec<String>,
+}
+
+impl Flights {
+    /// Looks at the character after each tick. `None` when there is none any more.
+    fn see(&mut self, sim: &Sim, i: Option<usize>) {
+        let (w, game) = (sim.world(), &sim.shared.game);
+        let Some(i) = i else { return self.end("then it was gone") };
+        // The tick that just ran, as in the times of the keys.
+        let (t, now) = (&w.things[i], w.tick - 1);
+        let was = self.was.replace((t.id, t.at, t.grounded, t.ride));
+        let Some((_, before, stood, left)) = was.filter(|was| was.0 == t.id) else { return self.end("then it was gone") };
+        let apart = |a: [f32; 3], b: [f32; 3]| (0..3).map(|n| (a[n] - b[n]).powi(2)).sum::<f32>().sqrt();
+        // Further than its speed explains, with room for a lift below it.
+        let fastest = (apart(t.vel, [0.0; 3]) + 30.0) / TICKS_PER_SECOND as f32;
+        if apart(t.at, before) > fastest + 0.5 {
+            return self.end("then a rule put it somewhere else");
+        }
+        if stood && !t.grounded {
+            self.now = Some(Flight { tick: now, from: before, top: before[1], jumped: t.vel[1] > 0.0, left, near: None });
+        }
+        let Some(f) = &mut self.now else { return };
+        if !f.jumped && !t.grounded && t.vel[1] > 0.0 {
+            // A jump just after the edge still counts.
+            (f.jumped, f.tick, f.from, f.top) = (true, now, before, before[1]);
+        }
+        f.top = f.top.max(t.at[1]);
+        if !t.grounded {
+            let close = w.closest_ground(game, &sim.shared.shapes, i, f.left);
+            if let Some((n, gap, above)) = close.filter(|c| f.near.as_ref().is_none_or(|n| c.1 < n.1)) {
+                f.near = Some((format!("{} at {}", game.kinds[w.things[n].kind].name, point(w.things[n].at)), gap, above));
+            }
+            return;
+        }
+        let on = w.things.iter().find(|o| Some(o.id) == t.ride).map_or("the ground", |o| &game.kinds[o.kind].name);
+        let far = apart([t.at[0], 0.0, t.at[2]], [f.from[0], 0.0, f.from[2]]);
+        // A step down is not worth a line.
+        if f.jumped || now - f.tick >= 6 {
+            let height = round(t.at[1] - f.from[1]);
+            let end = match height {
+                h if h.abs() < 0.05 => String::new(),
+                h if h > 0.0 => format!(", {h} higher"),
+                h => format!(", {} lower", -h),
+            };
+            self.said.push(format!("{}, crossed {}, landed on {on} at tick {}{end}", f.start(), round(far), now));
+        }
+        self.now = None;
+    }
+
+    /// The flight stops without a landing.
+    fn end(&mut self, how: &str) {
+        let Some(f) = self.now.take() else { return };
+        let near = f.near.as_ref().map_or(String::new(), |(what, gap, above)| {
+            let side = if *above < 0.0 { "below" } else { "above" };
+            let how = if *gap < 0.05 { format!("it hit {what}") } else { format!("it came within {} of {what}", round(*gap)) };
+            format!("; {how} with the feet {} {side} its top", round(above.abs()))
+        });
+        self.said.push(format!("{}, never landed, {how}{near}", f.start()));
+    }
+
+    /// The first ones and the last ones.
+    fn lines(mut self, name: &str) -> Vec<String> {
+        self.end("then the play ended");
+        if self.said.len() > 12 {
+            let hidden = self.said.len() - 12;
+            self.said.splice(6..6 + hidden, [format!("(and {hidden} more jumps and falls here)")]);
+        }
+        self.said.iter().map(|s| format!("{name} {s}")).collect()
+    }
+}
+
+impl Flight {
+    fn start(&self) -> String {
+        let at = point(self.from);
+        if self.jumped {
+            format!("jumped at tick {} from {at}: rose {}", self.tick, round(self.top - self.from[1]))
+        } else {
+            format!("left the ground at tick {} from {at} without a jump", self.tick)
+        }
+    }
+}
+
+fn round(n: f32) -> f32 {
+    (n * 100.0).round() / 100.0
+}
+
 /// Plays a game from its start. An error means the play itself could not be read.
 pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
     play_seen(game, play, &mut |_| {})
@@ -134,12 +237,19 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         .iter()
         .map(|k| k.shape.as_ref().and_then(|s| mesh::shape(s).ok()).map_or(0, |m| m.indices.len() / 3))
         .collect();
+    let drawn = |w: &World| {
+        let shown: Vec<usize> = w.things.iter().filter(|t| t.alive && triangles[t.kind] > 0).map(|t| t.kind).collect();
+        (shown.iter().collect::<BTreeSet<_>>().len(), shown.iter().map(|k| triangles[*k]).sum::<usize>())
+    };
+    // The start is drawn too, before any rule can remove something. The first tick compares this with the budget.
+    (r.draws, r.triangles) = drawn(&sim.world());
     let watch =
         |t: &Thing, tick| Walk { id: t.id, kind: t.kind, from: t.at, now: t.at, still: (tick, t.at), longest: (0, 0, t.at) };
     // The first character is taken for the player, as in the description of the world.
     let player =
         |w: &World| w.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character).map(|t| watch(t, w.tick));
     let mut walk = player(&sim.world());
+    let mut flights = Flights::default();
     see(&sim.world());
     let mut reached = false;
     let mut lost_things = BTreeSet::new();
@@ -189,16 +299,15 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
                 None => Some(w.things.iter().find(|t| t.kind == k.kind).map_or(k, |t| watch(t, w.tick))),
             },
         };
+        flights.see(&sim, walk.as_ref().and_then(|k| w.things.iter().position(|t| t.id == k.id)));
 
-        let shown: Vec<usize> = w.things.iter().filter(|t| triangles[t.kind] > 0).map(|t| t.kind).collect();
-        let draws = shown.iter().collect::<BTreeSet<_>>().len();
-        let corners: usize = shown.iter().map(|k| triangles[*k]).sum();
+        let (draws, corners) = drawn(&w);
         (r.script, r.draws, r.triangles) = (r.script.max(steps), r.draws.max(draws), r.triangles.max(corners));
         let b = &game.budget;
         for (used, limit, what, key) in [
             (steps, b.script, "script steps in one tick", "script"),
-            (draws as u64, b.draws as u64, "kinds drawn at once", "draws"),
-            (corners as u64, b.triangles as u64, "triangles", "triangles"),
+            (r.draws as u64, b.draws as u64, "kinds drawn at once", "draws"),
+            (r.triangles as u64, b.triangles as u64, "triangles", "triangles"),
         ] {
             if used > limit {
                 r.failures
@@ -248,6 +357,9 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         if to - from >= STUCK {
             r.notes.push(format!("{name} did not move from tick {from} to {to} at {}, while a key was held", point(at)));
         }
+    }
+    if let Some(k) = &walk {
+        r.story.extend(flights.lines(&game.kinds[k.kind].name));
     }
     r.story.extend(events(game, &sim));
     (r.end, r.hash, r.ticks) = (describe(game, &w), w.hash(), w.tick);

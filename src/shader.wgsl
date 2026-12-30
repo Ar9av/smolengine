@@ -63,11 +63,13 @@ fn sunlit(world: vec3f, normal: vec3f) -> f32 {
   // Moving along the surface's normal keeps a surface from shading itself.
   let p = g.sun_view * vec4f(world + normal * g.sun.w * 2.0, 1.0);
   let uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  // Half a texel, in the depth units of the shadow map, so that it stays small however deep the map reaches.
+  let bias = 0.5 * g.sun.w * length(vec3f(g.sun_view[0].z, g.sun_view[1].z, g.sun_view[2].z));
   let texel = 1.0 / vec2f(textureDimensions(shadow_map));
   var sum = 0.0;
   for (var x = -1; x <= 1; x++) {
     for (var y = -1; y <= 1; y++) {
-      sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2f(vec2i(x, y)) * texel, p.z - 0.0005);
+      sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2f(vec2i(x, y)) * texel, p.z - bias);
     }
   }
   let edge = max(abs(p.x), abs(p.y));

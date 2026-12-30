@@ -294,18 +294,114 @@ fn nothing_is_too_fast_for_a_wall() {
     assert!((at(&s, 1)[0] - 8.5).abs() < 0.05, "{:?}", at(&s, 1));
 }
 
+const JUMPS: &str = r#"fn hero_tick(g, me) {
+  me.vx = (held("right") - held("left")) * 5;
+  if jump(me, "jump", 1.6) { g.score += 1; }
+}"#;
+
+/// The highest point above the start, over some ticks.
+fn rise(s: &Sim, thing: usize, input: &str, ticks: u32) -> f32 {
+    let from = at(s, thing)[1];
+    (0..ticks).map(|_| (run(s, input, 1), at(s, thing)[1] - from).1).fold(0.0, f32::max)
+}
+
 #[test]
-fn a_jump_rises_as_high_as_gravity_says() {
-    let s = sim(HERO, r#"{ "kind": "hero", "at": [0, 0.81, 0] }"#, WALK);
-    run(&s, "", 5);
-    let (floor, mut top) = (at(&s, 1)[1], 0.0f32);
-    for _ in 0..60 {
-        run(&s, "tap jump 10", 1);
-        top = top.max(at(&s, 1)[1] - floor);
+fn a_jump_rises_exactly_as_high_as_it_says() {
+    for (gravity, height) in [(20.0, 1.6), (20.0, 0.05), (9.8, 3.0), (60.0, 2.5), (1.0, 0.5), (200.0, 0.3), (20.0, 40.0)] {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "t", "gravity": {gravity}, "controls": {{ "jump": "Space" }}, "kinds": {{ {HERO},
+            "floor": {{ "shape": "box 9 1 9", "body": "fixed" }} }}, "levels": {{ "one": [
+            {{ "kind": "floor", "at": [0, -0.5, 0] }}, {{ "kind": "hero", "at": [0, 0.81, 0] }} ] }} }}"#
+        );
+        let rules = format!(r#"fn hero_tick(g, me) {{ jump(me, "jump", {height}); }}"#);
+        let s = Sim::new(&Rc::new(Game::parse(&json, &rules).unwrap()), 1, 0).unwrap();
+        run(&s, "", 5);
+        let top = rise(&s, 1, "tap jump 10", 400);
+        assert!((top - height).abs() < 0.002 * height + 0.001, "gravity {gravity}: {height} became {top}");
+        assert!(s.world().things[1].grounded, "landed again");
     }
-    // 8 squared, over twice the gravity of 20.
-    assert!((top - 1.6).abs() < 0.1, "rose {top}");
-    assert!(s.world().things[1].grounded, "landed again");
+}
+
+#[test]
+fn a_jump_forgives_a_little_and_never_happens_twice() {
+    let score = |s: &Sim| s.world().game[0].clone();
+    let hero = r#"{ "kind": "hero", "at": [0, 0.81, 0] }"#;
+    // The first jump lands on tick 57. A second press just before that waits for the ground; an earlier one is forgotten.
+    let s = sim(HERO, hero, JUMPS);
+    run(&s, "tap jump 10", 11);
+    let landed = (11..200).find(|_| (run(&s, "", 1), s.world().things[1].grounded).1).unwrap();
+    for (early, jumps) in [(0, 2), (5, 2), (12, 1), (30, 1)] {
+        let s = sim(HERO, hero, JUMPS);
+        run(&s, &format!("tap jump 10; tap jump {}", landed - early), 200);
+        assert_eq!(score(&s), Value::Int(jumps), "pressed {early} ticks before landing on tick {landed}");
+    }
+    // Pressed again just after the start: the feet left the ground a moment ago, but the jump is used up.
+    let s = sim(HERO, hero, JUMPS);
+    run(&s, "tap jump 10; tap jump 12; tap jump 14", 40);
+    assert_eq!(score(&s), Value::Int(1));
+
+    // Off the edge of the floor, which is at x = 20.
+    let edge = r#"{ "kind": "hero", "at": [19, 0.81, 0] }"#;
+    let s = sim(HERO, edge, JUMPS);
+    let left = (0..60).find(|_| (run(&s, "hold right 0-60", 1), s.world().tick > 2 && !s.world().things[1].grounded).1).unwrap();
+    for (late, jumps) in [(1, 1), (6, 1), (8, 0), (20, 0)] {
+        let s = sim(HERO, edge, JUMPS);
+        run(&s, &format!("hold right 0-60; tap jump {}", left + late), 60);
+        assert_eq!(score(&s), Value::Int(jumps), "pressed {late} ticks after leaving on tick {left}");
+    }
+}
+
+#[test]
+fn a_jump_works_from_a_lift_and_stops_at_a_ceiling() {
+    let kinds = format!(
+        r#"{HERO}, "lift": {{ "shape": "box 4 .4 4", "body": "moving" }}, "roof": {{ "shape": "box 4 1 4", "body": "fixed" }}"#
+    );
+    let rules = format!("{JUMPS} fn lift_tick(g, me) {{ me.vy = 2; }}");
+    let s = sim(&kinds, r#"{ "kind": "hero", "at": [0, 1.21, 0] }, { "kind": "lift", "at": [0, 0.2, 0] }"#, &rules);
+    run(&s, "", 20);
+    let top = rise(&s, 1, "tap jump 20", 20);
+    assert!((top - 1.6).abs() < 0.05, "from a lift: {top}");
+    // The head starts 1 below the roof.
+    let s = sim(&kinds, r#"{ "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "roof", "at": [0, 3.1, 0] }"#, JUMPS);
+    run(&s, "", 5);
+    let top = rise(&s, 1, "tap jump 5", 60);
+    assert!((top - 1.0).abs() < 0.03 && s.world().things[1].grounded, "under a roof: {top}");
+}
+
+#[test]
+fn rewinding_in_the_middle_of_a_jump_replays_exactly() {
+    // The second press waits for the ground, so the copy must remember it.
+    let keys = "hold right 0-100; tap jump 10; tap jump 54; tap jump 100";
+    let s = sim(HERO, r#"{ "kind": "hero", "at": [0, 0.81, 0] }"#, JUMPS);
+    for stop in [12, 30, 55, 56, 58] {
+        let now = s.world().tick;
+        run(&s, keys, stop - now);
+        let saved = s.snapshot();
+        run(&s, keys, 150);
+        let first = s.world().hash();
+        s.restore(&saved);
+        run(&s, keys, 150);
+        assert_eq!(first, s.world().hash(), "from tick {stop}");
+        s.restore(&saved);
+    }
+}
+
+#[test]
+fn a_ray_sees_the_first_solid_thing_even_before_physics_ran() {
+    let kinds = r#""eye": { "body": "none", "fields": { "saw": "" } }, "wall": { "shape": "box 1 4 4", "body": "fixed" },
+        "gate": { "shape": "box 1 4 4", "body": "moving" }, "mist": { "shape": "box 1 4 4", "body": "trigger" }"#;
+    let things = r#"{ "kind": "eye", "at": [0, 2, 0] }, { "kind": "mist", "at": [2, 2, 0] }, { "kind": "wall", "at": [8, 2, 0] },
+        { "kind": "gate", "at": [5, 2, 9] }"#;
+    let rules = r#"fn see(me, far) { let t = ray(me, far, 0, 0); me.saw += if t == () { "-" } else { t.kind + " " }; }
+        fn eye_start(g, me) {
+            see(me, 7.4); see(me, 7.6);
+            let gate = nearest(me, "gate");
+            gate.z = 0.0; see(me, 7.6);
+            remove(gate); see(me, 7.6);
+        }"#;
+    let s = sim(kinds, things, rules);
+    run(&s, "", 1);
+    assert_eq!(s.world().things[1].fields[0], Value::Text("-wall gate wall ".into()));
 }
 
 #[test]

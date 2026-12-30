@@ -44,6 +44,41 @@ fn the_sample_game_is_clean_and_its_plays_pass() {
 }
 
 #[test]
+fn the_report_measures_jumps_and_falls() {
+    let game = Rc::new(Game::parse(JSON, RULES).unwrap());
+    let story = |text: &str| play(&game, &Play::parse("x", text).unwrap()).unwrap().story.join("\n");
+    let won = story(WIN);
+    assert!(
+        won.contains(
+            "player jumped at tick 50 from (2.17, 0.81, 0): rose 1.6, crossed 3.25, landed on floor at tick 88, 1 higher"
+        ),
+        "{won}"
+    );
+    let lost = story(LOSE);
+    assert!(
+        lost.contains("without a jump, never landed") && lost.contains("it hit floor at (8, 0.5, 0) with the feet 2."),
+        "{lost}"
+    );
+}
+
+/// Every rule in the guides is read with the game of the main guide, so that none of them can go out of date.
+#[test]
+fn the_rules_in_the_other_guides_are_right() {
+    let json = include_str!("../GUIDE.md").split("```json").nth(1).unwrap().split("```").next().unwrap();
+    let extra = r#""kinds": { "eye": {}, "spring": { "shape": "box 1 1 1", "body": "trigger" },
+        "guard": { "shape": "box 1 1 1", "body": "moving", "fields": { "speed": 2 } },"#;
+    let json = json.replacen(r#""kinds": {"#, extra, 1);
+    let mut found = 0;
+    for guide in [include_str!("../guide/move.md"), include_str!("../guide/look.md")] {
+        for rules in guide.split("```").skip(1).step_by(2).filter(|b| b.trim_start().starts_with("fn ")) {
+            check(&json, rules, &[]).unwrap_or_else(|e| panic!("{rules}: {e:#?}"));
+            found += 1;
+        }
+    }
+    assert_eq!(found, 3);
+}
+
+#[test]
 fn mistakes_in_rules_say_where_and_what_to_write() {
     for (from, to, expected) in [
         (
@@ -56,6 +91,7 @@ fn mistakes_in_rules_say_where_and_what_to_write() {
         ("sound(\"fall\")", "sound(\"fal\")", "game.rhai:4: unknown sound \"fal\", did you mean \"fall\"?"),
         ("held(\"right\")", "held(\"rihgt\")", "game.rhai:2: unknown control \"rihgt\", did you mean \"right\"?"),
         ("other.kind == \"player\"", "other.kind == \"plyer\"", "game.rhai:12: unknown kind \"plyer\", did you mean \"player\"?"),
+        ("jump(me, \"jump\", me.jump)", "jump(me, \"jmp\", 2)", "game.rhai:3: unknown control \"jmp\", did you mean \"jump\"?"),
         ("remove(me)", "destroy(me)", "game.rhai:12: unknown function \"destroy\""),
         ("remove(me)", "remove()", "game.rhai:12: remove takes 1 values, not 0: write remove(me)"),
         ("lose(\"fell\")", "lose()", "game.rhai:4: lose takes 1 values, not 0: write lose(\"fell\")"),
@@ -63,8 +99,12 @@ fn mistakes_in_rules_say_where_and_what_to_write() {
         ("coin_tick(g, me)", "coin_tick(g, me, other)", "write it as fn coin_tick(g, me)"),
         ("fn coin_tick(g, me) {", "let speed = 3;\nfn coin_tick(g, me) {", "only functions go at the top level"),
         ("me.turn += 3.0", "me.turn += speed", "a rule sees only its parameters"),
-        ("pressed(\"jump\") &&", "pressed(\"jump\") == 1 &&", "game.rhai:3: pressed is true or false"),
-        ("if pressed(\"jump\")", "if held(\"jump\") == true", "game.rhai:3: held(...) is 1 or 0, so write held(...) == 1"),
+        ("jump(me, \"jump\", me.jump);", "if pressed(\"jump\") == 1 { me.vy = 8; }", "game.rhai:3: pressed is true or false"),
+        (
+            "jump(me, \"jump\", me.jump);",
+            "if held(\"jump\") == true { me.vy = 8; }",
+            "game.rhai:3: held(...) is 1 or 0, so write held(...) == 1",
+        ),
         ("me.turn += 3.0", "me.turn += 3.0 ** 2", "write pow(x, 2)"),
         (
             "other.kind == \"player\"",
@@ -119,7 +159,9 @@ fn mistakes_while_running_say_when() {
             "for i in 0..9999 { me.turn += 1; }",
             "over the limit of 20000 (budget.script in game.json) at tick 1",
         ),
-        ("if pressed(\"jump\") && me.grounded", "if held(\"jump\")", "write held(...) == 1"),
+        ("jump(me, \"jump\", me.jump);", "if held(\"jump\") { me.vy = 8; }", "write held(...) == 1"),
+        ("jump(me, \"jump\", me.jump)", "jump(me, \"jump\", 0)", "a jump rises by 0.01 to 1000 units, not 0"),
+        ("me.turn += 3.0", "jump(me, \"jump\", 1)", "only a \"character\" can jump, and coin is not one"),
     ] {
         let said = check(JSON, &edited(RULES, from, to), &plays()).expect_err(to).join("\n");
         assert!(said.contains(expected), "`{to}` should say `{expected}`, but says:\n{said}");
@@ -334,7 +376,7 @@ fn a_fraction_field_stays_a_fraction() {
 #[test]
 fn every_computer_ends_in_the_same_world() {
     let busy = (include_str!("busy/game.json"), include_str!("busy/game.rhai"), include_str!("busy/plays/long.json"));
-    for ((json, rules, text), hash) in [((JSON, RULES, WIN), 0x3a20_3acc_ec49_5b13), (busy, 0x4904_3578_4cf6_50df)] {
+    for ((json, rules, text), hash) in [((JSON, RULES, WIN), 0x8135_b97c_732d_7adf), (busy, 0x7cbd_77ea_0461_5c38)] {
         let game = Rc::new(Game::parse(json, rules).unwrap());
         let r = play(&game, &Play::parse("play", text).unwrap()).unwrap();
         assert_eq!((r.hash, &r.failures), (hash, &Vec::new()), "{:016x}", r.hash);
