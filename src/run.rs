@@ -62,6 +62,22 @@ impl Play {
     }
 }
 
+impl Play {
+    /// The file for the `plays` folder.
+    pub fn json(&self) -> String {
+        let quoted = |t: &String| serde_json::Value::from(t.as_str()).to_string();
+        let mut parts = vec![format!("\"input\": {}", quoted(&self.input))];
+        parts.extend(self.level.iter().map(|l| format!("\"level\": {}", quoted(l))));
+        parts.extend(Some(self.seed).filter(|s| *s != 1).map(|s| format!("\"seed\": {s}")));
+        parts.extend(self.ticks.map(|t| format!("\"ticks\": {t}")));
+        parts.extend(self.until.iter().map(|u| format!("\"until\": {}", quoted(u))));
+        if !self.expect.is_empty() {
+            parts.push(format!("\"expect\": [{}]", self.expect.iter().map(quoted).collect::<Vec<_>>().join(", ")));
+        }
+        format!("{{ {} }}\n", parts.join(", "))
+    }
+}
+
 /// How a play went.
 #[derive(Clone, Debug, Default)]
 pub struct Report {
@@ -84,7 +100,7 @@ pub struct Report {
     pub script: u64,
 }
 
-fn seconds(tick: u32) -> String {
+pub(crate) fn seconds(tick: u32) -> String {
     format!("tick {tick} ({:.1} s)", f64::from(tick) / f64::from(TICKS_PER_SECOND))
 }
 
@@ -212,6 +228,18 @@ fn round(n: f32) -> f32 {
     (n * 100.0).round() / 100.0
 }
 
+/// The number of a level, or of the first one.
+pub(crate) fn level(game: &Game, name: Option<&str>) -> Result<usize, Vec<String>> {
+    let Some(name) = name else { return Ok(game.first) };
+    let known = game.levels.iter().map(|l| l.0.as_str());
+    known.clone().position(|l| l == name).ok_or_else(|| vec![unknown("level", name, known)])
+}
+
+/// Reads a question that can also be "over".
+pub(crate) fn question(sim: &Sim, text: &str) -> Result<rhai::AST, String> {
+    sim.rules.question(if text == "over" { "won || lost != \"\"" } else { text })
+}
+
 /// Plays a game from its start. An error means the play itself could not be read.
 pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
     play_seen(game, play, &mut |_| {})
@@ -221,19 +249,8 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
 pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> Result<Report, Vec<String>> {
     let actions: Vec<&str> = game.controls.iter().map(|c| c.0.as_str()).collect();
     let input = Inputs::parse(&play.input, &actions)?;
-    let level = match &play.level {
-        None => game.first,
-        Some(name) => {
-            let known = game.levels.iter().map(|l| l.0.as_str());
-            known.clone().position(|l| l == name).ok_or_else(|| vec![unknown("level", name, known)])?
-        }
-    };
-    let sim = Sim::new(game, play.seed, level)?;
-    let until = match play.until.as_deref() {
-        None => None,
-        Some("over") => Some(sim.rules.question("won || lost != \"\"").map_err(|e| vec![e])?),
-        Some(text) => Some(sim.rules.question(text).map_err(|e| vec![format!("until: {e}")])?),
-    };
+    let sim = Sim::new(game, play.seed, level(game, play.level.as_deref())?)?;
+    let until = play.until.as_ref().map(|text| question(&sim, text)).transpose().map_err(|e| vec![format!("until: {e}")])?;
     let questions: Vec<_> = play.expect.iter().map(|text| (text, sim.rules.question(text))).collect();
     let wrong: Vec<String> = questions.iter().filter_map(|q| q.1.as_ref().err()).map(|e| format!("expect: {e}")).collect();
     if !wrong.is_empty() {

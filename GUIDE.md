@@ -4,9 +4,15 @@ A game is a folder of text:
 
 - `game.json`: what exists, and where
 - `game.rhai`: the rules
-- `plays/<name>.json`: recorded plays that show the game works
+- `plays/<name>.json`: recorded plays
 
-Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 3s; tap jump 45"` (plays it and says what happened). Add `--film out.png` to see it. `smolengine play <folder>` runs every recorded play. This page is enough for most games. `smolengine guide look` has more on light, materials and film; `smolengine guide move` on jumps, enemies and lifts.
+Edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 3s; tap jump 45"` (says what happened; add `--film out.png` to see it). `smolengine play <folder>` runs all recorded plays. To win, let it search for the keys:
+
+`smolengine find <folder> "score == 1" "won" --while "lives == 3" --save win`
+
+It makes these true in turn, and keeps the keys as `plays/win.json`. It also finds how to lose, or to meet an enemy and escape: `"bat.angry" "!bat.angry"`.
+
+This page is enough for most games. More: `smolengine guide look` (light, materials, film), `smolengine guide move` (jumps, enemies, lifts).
 
 ## game.json
 
@@ -41,22 +47,21 @@ Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `s
 - `gravity` is 20 unless set.
 - `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
 - `camera` is where it is, seen from the player; it follows.
-- With several levels, `"first": "cave"` is the one to start in.
+- `"first": "cave"` is the level to start in.
 - Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has no hertz.
-- `budget` limits one tick: `{ "draws": 100, "triangles": 200000, "script": 50000 }`. Over it, `play` stops and fails.
+- `budget` limits one tick: `{ "draws": 100, "triangles": 200000, "script": 50000 }`.
 
 ## Rules
 
 A function named `<kind>_<event>` runs by itself:
 
-- `coin_start(g, me)` once, just before its first tick
-- `coin_tick(g, me)` 60 times a second, for each coin
-- `coin_touch(g, me, other)` on every tick that something touches a coin; the other thing's touch rule runs too
+- `coin_start(g, me)` once, before its first tick
+- `coin_tick(g, me)` 60 times a second
+- `coin_touch(g, me, other)` on every tick something touches a coin; the other thing's touch rule runs too
 
 Each tick runs the tick rules, then moves everything, then runs the touch rules.
 
-`g` is the game, `me` is the thing the rule is for, `other` is what it touches. Set a field and it is saved:
-`g.score += 1;` `other.hp -= 1;` `me.y = 2.0;`.
+`g` is the game, `me` is the thing the rule is for, `other` is what it touches. Set a field and it is saved: `other.hp -= 1;`.
 
 Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second), `turn` (degrees), `grounded` (true or false).
 
@@ -67,8 +72,8 @@ Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second
 | `jump(me, "jump", 1.6)` | on every tick: jumps 1.6 units high when pressed |
 | `leap(3)` | the speed to rise 3 units: `other.vy = leap(3)` |
 | `ray(me, 0, -2, 0)` | the first solid thing that way, or `()` |
-| `create("bat", x, y, z)`, `remove(me)` | work at once; `create` gives the new thing |
-| `count("bat")`, `all("bat")` | how many, and a list for `for b in all("bat") { ... }` |
+| `create("bat", x, y, z)`, `remove(me)` | at once; `create` gives the new thing |
+| `count("bat")`, `all("bat")` | a number, a list for `for b in all("bat") { ... }` |
 | `nearest(me, "bat")` | the closest one, or `()` if there is none |
 | `distance(me, other)` | between their centres |
 | `sound("ping")`, `burst(me)` | a sound, a puff of sparks |
@@ -92,7 +97,7 @@ fn coin_touch(g, me, other) {
 }
 ```
 
-`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. Whole numbers and fractions mix freely, but `7 / 2` is `3`: write `7.0 / 2`. For powers write `pow(x, 2)`; `sin` and `cos` take radians.
+`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. Whole numbers and fractions mix, but `7 / 2` is `3`: write `7.0 / 2`. Powers: `pow(x, 2)`; `sin` and `cos` take radians.
 
 ## Plays
 
@@ -100,7 +105,7 @@ fn coin_touch(g, me, other) {
 { "input": "hold right 2s; wait 30; hold left,jump 1s", "until": "over", "expect": ["won", "score == 1"] }
 ```
 
-- Times are ticks (60 a second), or seconds with an `s`. Each step starts when those before it are over, unless it says when: `hold right 0-90`, `tap jump 45`. The report says where the player was when keys changed.
-- `until` stops the play when it is true, and fails if it never is. `"over"` means won or lost. A play needs `until` or `expect`.
+- Times are ticks (60 a second), or seconds: `2s`. Each step starts when those before it are over, unless it says when: `hold right 0-90`, `tap jump 45`. The report tells where keys took the player.
+- `until` stops the play when true, and fails if it never is. `"over"` means won or lost. A play needs `until` or `expect`.
 - `expect` must be true at the end. Questions can use game fields, `level`, `won`, `lost` (the reason, or `""`), the first thing of a kind (`player.y > 2`; if there may be none, `count("bat") > 0 && bat.y > 2`), and `count("coin")`.
 - Also: `seed`, `level`, `ticks` (the most to run).

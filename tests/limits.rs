@@ -45,6 +45,8 @@ fn the_command_line_fails_when_something_is_wrong() {
         &["guide"],
         &["guide", "look"],
         &["play", "games/starter", "hold right 0-9"],
+        &["find", copy, "won", "--save", "found"],
+        &["play", copy, "found"],
     ] {
         assert!(run(good), "{good:?}");
     }
@@ -55,6 +57,9 @@ fn the_command_line_fails_when_something_is_wrong() {
         &["play", "games/starter", "", "--until", "won"],
         &["plya"],
         &["guide", "nope"],
+        &["find", "games/starter"],
+        &["find", copy, "won", "--save", "../found"],
+        &["find", "games/starter", "won", "--until", "over"],
         &["play", "games/starter", "win", "--labels"],
         &["play", "games/starter", "win", "--film", "--labels"],
         &["play", "games/starter", "win", "--film", "no/such/folder/a.png"],

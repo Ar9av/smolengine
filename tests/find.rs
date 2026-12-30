@@ -1,0 +1,88 @@
+//! Finding keys that make something true.
+use smolengine::find::{Found, Search, find};
+use smolengine::run::{Play, play};
+use smolengine::world::Game;
+use std::rc::Rc;
+
+/// A walled strip: a key on the left, a door on the right that wants it, and a bat that comes when the player is near.
+const GAME: &str = r#"{ "smolengine": 1, "name": "Door",
+  "controls": { "left": "A", "right": "D", "jump": "Space" },
+  "game": { "keys": 0, "lives": 3, "clock": 0 },
+  "kinds": {
+    "player": { "shape": "capsule .4 1.6", "body": "character" },
+    "bat": { "shape": "sphere .4", "body": "trigger", "fields": { "angry": false } },
+    "gem": { "shape": "sphere .3", "body": "trigger" }, "door": { "shape": "box .5 2 2", "body": "trigger" },
+    "floor": { "shape": "box 20 1 4", "body": "fixed" }, "wall": { "shape": "box 1 9 4", "body": "fixed" }
+  },
+  "levels": { "one": [
+    { "kind": "floor", "at": [0, -0.5, 0] }, { "kind": "wall", "at": [-10, 4, 0] }, { "kind": "wall", "at": [10, 4, 0] },
+    { "kind": "player", "at": [0, 0.8, 0] }, { "kind": "gem", "at": [-6, 2.6, 0] }, { "kind": "door", "at": [9, 1, 0] },
+    { "kind": "bat", "at": [4, 3, 0] } ] } }"#;
+const RULES: &str = r#"
+fn player_tick(g, me) { me.vx = (held("right") - held("left")) * 5; jump(me, "jump", 1.6); g.clock += 1; }
+fn gem_touch(g, me, other) { if other.kind == "player" { g.keys += 1; remove(me); } }
+fn door_touch(g, me, other) { if other.kind == "player" && g.keys > 0 { win(); } }
+fn bat_tick(g, me) { me.angry = distance(me, nearest(me, "player")) < 3.5; }
+fn bat_touch(g, me, other) { if other.kind == "player" { g.lives -= 1; other.x = 0.0; } }"#;
+
+fn look(rules: &str, goals: &[&str], change: impl Fn(&mut Search)) -> Result<Found, String> {
+    let game = Rc::new(Game::parse(GAME, rules).unwrap());
+    let mut search = Search { goals: goals.iter().map(|g| g.to_string()).collect(), seed: 1, ..Search::default() };
+    change(&mut search);
+    find(&game, &search).map_err(|e| e.join("\n"))
+}
+
+#[test]
+fn finds_a_detour_and_saves_it_as_a_play() {
+    // The door is of no use before the gem, which is the other way and needs a jump.
+    let found = look(RULES, &["won"], |s| s.stay = Some("lives == 3".into())).unwrap();
+    let again = look(RULES, &["won"], |s| s.stay = Some("lives == 3".into())).unwrap();
+    assert_eq!(found.play.input, again.play.input);
+    let saved = Play::parse("plays/win.json", &found.play.json()).unwrap();
+    let r = play(&Rc::new(Game::parse(GAME, RULES).unwrap()), &saved).unwrap();
+    assert!(r.failures.is_empty() && r.result.starts_with("won") && r.ticks == found.at[0], "{r:?} {found:?}");
+}
+
+#[test]
+fn reaches_goals_in_order() {
+    // The second is true at the start too, so only the first makes it mean something.
+    let found = look(RULES, &["bat.angry", "!bat.angry && lives == 3"], |_| {}).unwrap();
+    assert!(found.at[0] < found.at[1] && found.play.until.is_none() && found.play.ticks == Some(found.at[1]), "{found:?}");
+}
+
+#[test]
+fn goes_on_from_given_keys() {
+    let found = look(RULES, &["keys == 1"], |s| s.from = "hold right 1s; tap jump".into()).unwrap();
+    assert!(found.play.input.starts_with("hold right 1s; tap jump; ") && found.at[0] > 61, "{found:?}");
+}
+
+#[test]
+fn says_how_far_it_got() {
+    let e = look(RULES, &["keys == 1", "player.x > 12"], |s| s.most = Some(50_000)).unwrap_err();
+    for part in ["not found: `player.x > 12`", "`keys == 1` was reached at", "the player got to x", "keys was 1"] {
+        assert!(e.contains(part), "{part}: {e}");
+    }
+}
+
+#[test]
+fn refuses_questions_that_mean_nothing() {
+    for (goals, stay, part) in [
+        (&["lives == 3"][..], None, "true before any key"),
+        (&[], None, "what should become true"),
+        (&["wno"], None, "wno"),
+        (&["lives"], None, "not true or false"),
+        (&["won"], Some("lives == 2"), "false from the start"),
+    ] {
+        let e = look(RULES, goals, |s| s.stay = stay.map(str::to_string)).unwrap_err();
+        assert!(e.contains(part), "{part}: {e}");
+    }
+}
+
+#[test]
+fn reports_a_rule_that_fails_on_the_way() {
+    let rules = RULES
+        .replace("g.lives -= 1;", "g.lives -= 1; nearest(me, \"gem\").z = \"x\";")
+        .replace("nearest(me, \"gem\").z", "let gem = nearest(me, \"gem\"); gem.z");
+    let e = look(&rules, &["lives == 1"], |_| {}).unwrap_err();
+    assert!(e.contains("a rule fails: game.rhai:6") && e.contains("keys that lead there: hold "), "{e}");
+}

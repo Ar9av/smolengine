@@ -1,5 +1,6 @@
 //! The command line. Only this file reads the disk.
 
+use smolengine::find::{Search, find};
 use smolengine::run::{Play, Report, check, play};
 use smolengine::world::{Game, unknown};
 use std::{fs, io::Write, path::Path, process::ExitCode, rc::Rc};
@@ -24,6 +25,12 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --film out.png         save six moments as one picture
       --at 30,45,60          film these ticks instead
       --labels               film with a box and a name around everything
+
+  smolengine find <folder> \"score == 1\" \"won\"
+                                          find keys that make these true, one after the other
+      --while \"lives == 3\"  must stay true all the time
+      --save win             keep the keys as plays/win.json
+      --from \"hold up 2s\"   press this first; also --level and --seed
 
   smolengine run <folder>                 play it in a window; --level cave starts there
       It reloads when you save. F1 shows names, F5 starts again.
@@ -91,24 +98,70 @@ fn filmed(_: &Rc<Game>, _: &Play, _: &Report, _: &Film) -> Result<(Vec<u8>, Vec<
     Err("this build has no graphics".into())
 }
 
-fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
+/// Words, and options with their values.
+type Typed<'a> = (Vec<&'a str>, Vec<(&'a str, String)>);
+
+/// Splits what was typed.
+fn options<'a>(args: &'a [String], known: &[&str]) -> Result<Typed<'a>, Vec<String>> {
     let (mut words, mut flags) = (Vec::new(), Vec::new());
-    let (mut film, mut to) = (Film::default(), None);
     let mut args = args.iter();
     while let Some(a) = args.next() {
         match a.strip_prefix("--") {
             None => words.push(a.as_str()),
-            Some("labels") => film.labels = true,
+            Some(name) if !known.contains(&name) => return Err(vec![unknown("option", name, known.iter().copied())]),
+            Some("labels") => flags.push(("labels", String::new())),
             Some(name) => {
-                const FLAGS: [&str; 8] = ["until", "expect", "level", "seed", "ticks", "film", "at", "labels"];
-                if !FLAGS.contains(&name) {
-                    return Err(vec![unknown("option", name, FLAGS)]);
-                }
                 let value = args.next().filter(|v| !v.starts_with("--"));
                 flags.push((name, value.ok_or_else(|| vec![format!("--{name} needs a value")])?.clone()));
             }
         }
     }
+    Ok((words, flags))
+}
+
+fn whole(name: &str, value: &str) -> Result<u64, Vec<String>> {
+    value.parse().map_err(|_| vec![format!("--{name} needs a whole number, not \"{value}\"")])
+}
+
+fn run_find(args: &[String]) -> Result<bool, Vec<String>> {
+    let (words, flags) = options(args, &["while", "from", "save", "level", "seed"])?;
+    let [folder, goals @ ..] = &words[..] else { return Err(vec!["which folder? smolengine find <folder> \"won\"".into()]) };
+    let files = read(folder)?;
+    let game = Rc::new(Game::parse(&files.game, &files.rules)?);
+    let mut search = Search { goals: goals.iter().map(|g| g.to_string()).collect(), seed: 1, ..Search::default() };
+    let mut save = None;
+    for (name, value) in flags {
+        match name {
+            "while" => search.stay = Some(value),
+            "from" => search.from = value,
+            "level" => search.level = Some(value),
+            "seed" => search.seed = whole(name, &value)?,
+            _ if value.is_empty() || value.contains(['/', '\\', '.']) => {
+                return Err(vec!["--save needs a name, like win; it goes to <folder>/plays/win.json".into()]);
+            }
+            _ => save = Some(value),
+        }
+    }
+    let found = find(&game, &search)?;
+    say!("found: {}", found.result);
+    if goals.len() > 1 {
+        goals.iter().zip(&found.at).for_each(|(goal, at)| say!("`{goal}` at tick {at}"));
+    }
+    say!("keys: {}", found.play.input);
+    if let Some(name) = save {
+        let (plays, old) = (Path::new(folder).join("plays"), files.plays.iter().any(|p| p.0 == name));
+        let path = plays.join(format!("{name}.json"));
+        fs::create_dir_all(&plays)
+            .and_then(|()| fs::write(&path, found.play.json()))
+            .map_err(|e| vec![format!("cannot write {}: {e}", path.display())])?;
+        say!("{} {}", if old { "replaced" } else { "saved as" }, path.display());
+    }
+    Ok(true)
+}
+
+fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
+    let (words, flags) = options(args, &["until", "expect", "level", "seed", "ticks", "film", "at", "labels"])?;
+    let (mut film, mut to) = (Film::default(), None);
     let [folder, what @ ..] = &words[..] else { return Err(vec!["which folder? smolengine play <folder>".into()]) };
     let files = read(folder)?;
     let game = Rc::new(Game::parse(&files.game, &files.rules)?);
@@ -136,12 +189,12 @@ fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
         _ => return Err(vec!["put the whole input in quotes: \"hold right 3s; tap jump 45\"".into()]),
     };
     for (name, value) in flags {
-        let number = || value.parse::<u64>().map_err(|_| vec![format!("--{name} needs a whole number, not \"{value}\"")]);
         match name {
+            "labels" => film.labels = true,
             "until" => one.until = Some(value),
             "expect" => one.expect.push(value),
             "level" => one.level = Some(value),
-            "seed" => one.seed = number()?,
+            "seed" => one.seed = whole(name, &value)?,
             "film" => to = Some(value),
             "at" => {
                 let ticks: Result<Vec<u32>, _> = value.split(',').map(|t| t.trim().parse()).collect();
@@ -150,7 +203,7 @@ fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
                     .filter(|t| t.len() <= 12)
                     .ok_or_else(|| vec!["--at needs up to 12 ticks, like 30,45,60".into()])?;
             }
-            _ => one.ticks = Some(number()?.try_into().unwrap_or(u32::MAX)),
+            _ => one.ticks = Some(whole(name, &value)?.try_into().unwrap_or(u32::MAX)),
         }
     }
     let mut r = play(&game, &one)?;
@@ -195,6 +248,7 @@ fn main() -> ExitCode {
             true
         }),
         Some("play") => run_plays(&args[1..]),
+        Some("find") => run_find(&args[1..]),
         Some("run") => match &args[1..] {
             [folder] => run_window(folder, None),
             [folder, flag, level] if flag == "--level" => run_window(folder, Some(level)),
@@ -205,7 +259,7 @@ fn main() -> ExitCode {
             Ok(true)
         }
         Some("check") => Err(vec!["write: smolengine check <folder>".into()]),
-        Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play", "run"])]),
+        Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play", "find", "run"])]),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,

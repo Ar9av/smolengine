@@ -4,6 +4,9 @@ pub mod describe;
 /// Waits for the graphics card, which a browser does not allow.
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod film;
+/// Needs a clock, which a web build does not have.
+#[cfg(not(target_family = "wasm"))]
+pub mod find;
 pub mod live;
 pub mod mesh;
 pub mod play;
