@@ -1,4 +1,26 @@
-//! Seeded randomness and world hashing: the base of "same inputs, same result".
+//! The simulation. `World` is a plain value: copy it to take a snapshot, put the copy back to rewind.
+//! Same build, same start and same keys give exactly the same world.
+
+use crate::mesh;
+use crate::play::Keys;
+use crate::rules::{Rules, Shared};
+use crate::world::{Body, Game, Value};
+use rapier3d::parry::query::{Ray, ShapeCastOptions, contact, distance};
+use rapier3d::prelude::*;
+use std::cell::Ref;
+use std::rc::Rc;
+
+const DT: f32 = 1.0 / crate::play::TICKS_PER_SECOND as f32;
+/// Things this close count as touching. It must be larger than the gap a character keeps.
+const TOUCH: f32 = 0.03;
+const GAP: f32 = 0.01;
+/// More than this means a rule creates things without end.
+const MOST_THINGS: usize = 10_000;
+const CHARACTER_MASS: f32 = 80.0;
+/// The highest step a character walks up.
+const STEP: f32 = 0.3;
+/// How far up a surface must face to be walked on: 45 degrees.
+const WALKABLE: f32 = 0.7;
 
 /// SplitMix64. The whole generator is one number, so it lives inside a snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +46,496 @@ pub fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// What a character can bump into, seen from its shape.
+struct Space<'a> {
+    physics: &'a PhysicsWorld,
+    filter: QueryFilter<'a>,
+    shape: &'a dyn Shape,
+}
+
+impl Space<'_> {
+    /// Everything closer than `GAP`: how to get away from it, what it is, and how far it is (below 0 when overlapping).
+    fn near(&self, pose: &Pose) -> Vec<(Vector, ColliderHandle, f32)> {
+        let queries = self.physics.query_pipeline_with_filter(self.filter);
+        let area = self.shape.compute_aabb(pose).loosened(GAP);
+        let near = queries.intersect_aabb_conservative(area).filter_map(|(handle, other)| {
+            let c = contact(pose, self.shape, other.position(), other.shape(), GAP).ok()??;
+            Some((-c.normal1, handle, c.dist))
+        });
+        near.collect()
+    }
+
+    /// Moves the pose out of everything it overlaps, deepest first, and notes what it met.
+    fn push_out(&self, pose: &mut Pose, hits: &mut Vec<(Vector, ColliderHandle)>) {
+        for _ in 0..8 {
+            let deepest = self.near(pose).into_iter().filter(|n| n.2 < GAP - 1e-4).min_by(|a, b| a.2.total_cmp(&b.2));
+            let Some((away, other, distance)) = deepest else { return };
+            // Straight up on ground that can be walked on, or a character would creep down every slope.
+            // Straight back from a steep slope, or it would be pushed up the slope.
+            let way = match away.y {
+                y if y > WALKABLE => Vector::Y,
+                y if y > 0.0 => Vector::new(away.x, 0.0, away.z).normalize(),
+                _ => away,
+            };
+            pose.translation += way * ((GAP - distance) / away.dot(way));
+            hits.push((away, other));
+        }
+    }
+
+    /// Where a blocked character ends up if what blocks it is a low step with room on top.
+    fn step_up(&self, from: &Pose, flat: Vector) -> Option<Pose> {
+        let area = self.shape.compute_aabb(from);
+        let (dir, half) = (flat.normalize_or_zero(), area.half_extents());
+        let reach = dir.x.abs() * half.x + dir.z.abs() * half.z + 0.05;
+        let mut above = from.translation + dir * reach + flat;
+        above.y = area.mins.y + STEP;
+        let (_, hit) = self.physics.cast_ray_and_get_normal(&Ray::new(above, -Vector::Y), STEP, true, self.filter)?;
+        let mut up = *from;
+        up.translation += flat + Vector::Y * (STEP - hit.time_of_impact + GAP);
+        (hit.normal.y > WALKABLE && self.near(&up).iter().all(|n| n.2 >= 0.0)).then_some(up)
+    }
+}
+
+/// The physics shape of each kind. It comes from the same text as the picture, so the two cannot disagree.
+pub type Shapes = Vec<Option<SharedShape>>;
+
+pub fn shapes(game: &Game) -> Shapes {
+    game.kinds.iter().map(|k| k.shape.as_ref().and_then(|text| shape(text))).collect()
+}
+
+fn shape(text: &str) -> Option<SharedShape> {
+    let (name, n) = mesh::parse(text).ok()?;
+    let points = |list: &[[f32; 3]]| SharedShape::convex_hull(&list.iter().map(|p| Vector::from(*p)).collect::<Vec<_>>());
+    match name {
+        "box" => Some(SharedShape::cuboid(n[0] / 2.0, n[1] / 2.0, n[2] / 2.0)),
+        "sphere" => Some(SharedShape::ball(n[0])),
+        "capsule" => Some(SharedShape::capsule_y(n[1] / 2.0 - n[0], n[0])),
+        "cylinder" => Some(SharedShape::cylinder(n[1] / 2.0, n[0])),
+        "cone" => Some(SharedShape::cone(n[1] / 2.0, n[0])),
+        // A floor with no thickness lets fast things through, so it reaches down a little.
+        "plane" => {
+            let (x, z) = (n[0] / 2.0, n[1] / 2.0);
+            points(&[0.0, -0.1].map(|y| [[-x, y, -z], [x, y, -z], [x, y, z], [-x, y, z]]).concat())
+        }
+        _ => points(&mesh::shape(text).ok()?.vertices.iter().map(|v| v.at).collect::<Vec<_>>()),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Thing {
+    /// Never used twice in one run.
+    pub id: u32,
+    pub kind: usize,
+    pub alive: bool,
+    started: bool,
+    pub at: [f32; 3],
+    pub vel: [f32; 3],
+    /// Degrees around the up axis.
+    pub turn: f32,
+    /// The full rotation, for things that tumble.
+    pub rot: Option<[f32; 4]>,
+    pub grounded: bool,
+    /// What a character stands on, if that can move.
+    ride: Option<u32>,
+    pub fields: Vec<Value>,
+    body: Option<RigidBodyHandle>,
+}
+
+impl Thing {
+    pub fn pose(&self) -> Pose {
+        let rotation = self.rot.map_or_else(|| Rotation::from_rotation_y(self.turn.to_radians()), Rotation::from_array);
+        Pose::from_parts(self.at.into(), rotation)
+    }
+}
+
+/// All of the physics state. Leaving any of it out of a snapshot makes a replay drift.
+struct Physics(PhysicsWorld);
+
+impl Clone for Physics {
+    fn clone(&self) -> Self {
+        let p = &self.0;
+        Self(PhysicsWorld {
+            gravity: p.gravity,
+            integration_parameters: p.integration_parameters,
+            islands: p.islands.clone(),
+            broad_phase: p.broad_phase.clone(),
+            narrow_phase: p.narrow_phase.clone(),
+            bodies: p.bodies.clone(),
+            colliders: p.colliders.clone(),
+            impulse_joints: p.impulse_joints.clone(),
+            multibody_joints: p.multibody_joints.clone(),
+            soft_bodies: p.soft_bodies.clone(),
+            ccd_solver: p.ccd_solver.clone(),
+            ..PhysicsWorld::default()
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Over {
+    Won,
+    Lost(String),
+}
+
+#[derive(Clone)]
+pub struct World {
+    pub tick: u32,
+    pub rng: Rng,
+    pub level: usize,
+    pub next_level: Option<usize>,
+    pub over: Option<Over>,
+    /// The values of the game's own fields, in the order they are declared.
+    pub game: Vec<Value>,
+    pub things: Vec<Thing>,
+    next_id: u32,
+    physics: Physics,
+}
+
+// Many worlds will run at once on different threads, so nothing in one may be tied to a thread.
+const _: () = {
+    const fn sendable<T: Send>() {}
+    sendable::<World>();
+};
+
+impl World {
+    fn new(game: &Game, shapes: &Shapes, seed: u64, level: usize) -> Result<Self, String> {
+        let mut w = Self {
+            tick: 0,
+            rng: Rng(seed),
+            level,
+            next_level: None,
+            over: None,
+            game: game.fields.iter().map(|f| f.1.clone()).collect(),
+            things: Vec::new(),
+            next_id: 1,
+            physics: Physics(PhysicsWorld::default()),
+        };
+        w.enter(game, shapes, level)?;
+        Ok(w)
+    }
+
+    /// Replaces every thing with those of a level. Game fields stay.
+    fn enter(&mut self, game: &Game, shapes: &Shapes, level: usize) -> Result<(), String> {
+        self.things.clear();
+        self.physics = Physics(PhysicsWorld { gravity: Vector::new(0.0, -game.gravity, 0.0), ..PhysicsWorld::default() });
+        self.physics.0.integration_parameters.dt = DT;
+        self.level = level;
+        for p in &game.levels[level].1 {
+            self.add(game, shapes, p.kind, p.at, p.turn, p.fields.clone())?;
+        }
+        Ok(())
+    }
+
+    pub fn add(
+        &mut self,
+        game: &Game,
+        shapes: &Shapes,
+        kind: usize,
+        at: [f32; 3],
+        turn: f32,
+        fields: Vec<Value>,
+    ) -> Result<usize, String> {
+        if self.things.len() >= MOST_THINGS {
+            return Err(format!("there are already {MOST_THINGS} things, a rule may be creating them without end"));
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut t = Thing {
+            id,
+            kind,
+            alive: true,
+            started: false,
+            at,
+            vel: [0.0; 3],
+            turn,
+            rot: None,
+            grounded: false,
+            ride: None,
+            fields,
+            body: None,
+        };
+        let k = &game.kinds[kind];
+        let builder = match k.body {
+            Body::None | Body::Trigger => None,
+            Body::Fixed => Some(RigidBodyBuilder::fixed()),
+            Body::Moving | Body::Character => Some(RigidBodyBuilder::kinematic_position_based()),
+            Body::Dynamic => Some(RigidBodyBuilder::dynamic()),
+        };
+        if let (Some(b), Some(shape)) = (builder, &shapes[kind]) {
+            let collider =
+                ColliderBuilder::new(shape.clone()).restitution(k.bounce).friction(k.friction).user_data(u128::from(id));
+            t.body = Some(self.physics.0.insert(b.pose(t.pose()), collider).0);
+        }
+        self.things.push(t);
+        Ok(self.things.len() - 1)
+    }
+
+    /// Returns the kind, or nothing if the thing was already removed.
+    pub fn remove(&mut self, i: usize) -> Option<usize> {
+        let t = &mut self.things[i];
+        if let Some(body) = t.body.take() {
+            self.physics.0.remove_body(body);
+        }
+        std::mem::replace(&mut t.alive, false).then_some(t.kind)
+    }
+
+    /// The things of one kind that have not been removed.
+    pub fn alive(&self, kind: usize) -> impl Iterator<Item = usize> {
+        self.things.iter().enumerate().filter(move |(_, t)| t.alive && t.kind == kind).map(|(i, _)| i)
+    }
+
+    /// Between the centres of two things.
+    pub fn distance(&self, a: usize, b: usize) -> f32 {
+        Vector::from(self.things[a].at).distance(self.things[b].at.into())
+    }
+
+    /// Moves everything by one tick.
+    fn advance(&mut self, game: &Game, shapes: &Shapes) {
+        let physics = &mut self.physics.0;
+        for t in self.things.iter_mut().filter(|t| t.alive) {
+            let body = game.kinds[t.kind].body;
+            // A rule may have put the thing somewhere else since the last tick.
+            let pose = t.pose();
+            if let Some(b) = t.body.and_then(|b| physics.bodies.get_mut(b)) {
+                let placed = b.position().translation == pose.translation
+                    && (t.rot.is_some() || b.rotation().angle_between(pose.rotation) < 1e-6);
+                if !placed && body != Body::Character {
+                    b.set_position(pose, true);
+                }
+                if body == Body::Dynamic && b.linvel() != t.vel.into() {
+                    b.set_linvel(t.vel.into(), true);
+                }
+            }
+            if matches!(body, Body::None | Body::Trigger | Body::Moving) {
+                (0..3).for_each(|i| t.at[i] += t.vel[i] * DT);
+            }
+            if matches!(body, Body::Moving | Body::Character)
+                && let Some(b) = t.body.and_then(|b| physics.bodies.get_mut(b))
+            {
+                b.set_next_kinematic_position(t.pose());
+            }
+        }
+        physics.step();
+        for t in self.things.iter_mut().filter(|t| t.alive && game.kinds[t.kind].body == Body::Dynamic) {
+            if let Some(b) = t.body.and_then(|b| physics.bodies.get(b)) {
+                (t.at, t.vel, t.rot) = (b.translation().into(), b.linvel().into(), Some(b.rotation().to_array()));
+                let ahead = *b.rotation() * Vector::Z;
+                t.turn = ahead.x.atan2(ahead.z).to_degrees();
+            }
+        }
+        for i in 0..self.things.len() {
+            if self.things[i].alive && game.kinds[self.things[i].kind].body == Body::Character {
+                self.walk(i, game, shapes);
+            }
+        }
+    }
+
+    /// Moves a character: it falls, slides along walls, climbs small steps, rides lifts and pushes loose things.
+    /// Written here because the physics engine's own controller let a character that stands still sink into the floor.
+    fn walk(&mut self, i: usize, game: &Game, shapes: &Shapes) {
+        let find = |things: &[Thing], id: u32| things.iter().position(|t| t.id == id && t.alive);
+        let ride = self.things[i].ride.and_then(|id| find(&self.things, id)).map_or(Vector::ZERO, |n| self.things[n].vel.into());
+        let t = &mut self.things[i];
+        let (Some(shape), Some(body)) = (&shapes[t.kind], t.body) else { return };
+        let physics = &self.physics.0;
+        let space = Space { physics, filter: QueryFilter::default().exclude_rigid_body(body), shape: &**shape };
+        let was_grounded = t.grounded;
+        t.vel[1] -= game.gravity * DT;
+        let velocity = Vector::from(t.vel);
+        let (from, by) = (t.pose(), velocity * DT);
+        let flat = Vector::new(by.x, 0.0, by.z);
+
+        // Small steps, so that a fast character cannot pass through a wall.
+        // ponytail: at most 64 of them, which a character of normal size outruns at about 400 units per second.
+        let size = shape.compute_local_aabb().half_extents().min_element();
+        let steps = (by.length() / (size * 0.25)).ceil().clamp(1.0, 64.0);
+        let mut pose = from;
+        pose.translation += ride * DT;
+        let mut hits = Vec::new();
+        for _ in 0..steps as usize {
+            pose.translation += by / steps;
+            space.push_out(&mut pose, &mut hits);
+        }
+        let blocked = hits.iter().any(|(away, _)| away.y.abs() <= WALKABLE && away.dot(flat) < 0.0);
+        if blocked
+            && was_grounded
+            && let Some(up) = space.step_up(&from, flat)
+        {
+            pose = up;
+        }
+        let mut ground = hits.iter().find(|h| h.0.y > WALKABLE).map(|h| h.1);
+        if ground.is_none() && was_grounded && velocity.y <= 0.0 {
+            // Keeps the feet down on the way down a slope or a step.
+            let options = ShapeCastOptions { target_distance: GAP, ..ShapeCastOptions::with_max_time_of_impact(STEP) };
+            if let Some((c, hit)) = physics.cast_shape(&pose, -Vector::Y, space.shape, options, space.filter) {
+                let mut down = pose;
+                down.translation.y -= hit.time_of_impact;
+                let other = &physics.colliders[c];
+                let facing = contact(&down, space.shape, other.position(), other.shape(), GAP * 2.0).ok().flatten();
+                if facing.is_some_and(|f| -f.normal1.y > WALKABLE) {
+                    (pose, ground) = (down, Some(c));
+                }
+            }
+        }
+        t.at = pose.translation.into();
+        t.grounded = ground.is_some();
+        t.ride = ground.map(|c| physics.colliders[c].user_data as u32);
+        if t.grounded {
+            t.vel[1] = t.vel[1].max(0.0);
+        } else if hits.iter().any(|h| h.0.y < -WALKABLE) {
+            t.vel[1] = t.vel[1].min(0.0);
+        }
+
+        for (away, c) in hits.iter().filter(|h| h.0.y.abs() <= WALKABLE) {
+            let c = &physics.colliders[*c];
+            let Some(b) = c.parent().and_then(|b| physics.bodies.get(b)).filter(|b| b.is_dynamic()) else { continue };
+            let into = -Vector::new(away.x, 0.0, away.z).normalize_or_zero();
+            let faster = (velocity - b.linvel()).dot(into).max(0.0) * CHARACTER_MASS / (CHARACTER_MASS + b.mass());
+            if let Some(n) = find(&self.things, c.user_data as u32) {
+                self.things[n].vel = (b.linvel() + into * faster).into();
+            }
+        }
+    }
+
+    /// Pairs of things that touch, in the order they were created. Only pairs that a touch rule wants.
+    /// ponytail: compares every pair. Fine for hundreds of things; use the physics engine's tree for thousands.
+    fn touching(&self, game: &Game, shapes: &Shapes, wants: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+        let solid: Vec<(usize, Pose, &SharedShape, Aabb, bool, bool)> = self
+            .things
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.alive)
+            .filter_map(|(i, t)| {
+                let (body, shape) = (game.kinds[t.kind].body, shapes[t.kind].as_ref()?);
+                let pose = t.pose();
+                (body != Body::None)
+                    .then(|| (i, pose, shape, shape.compute_aabb(&pose).loosened(TOUCH), wants(t.kind), body == Body::Fixed))
+            })
+            .collect();
+        let mut out = Vec::new();
+        for (n, a) in solid.iter().enumerate() {
+            for b in &solid[n + 1..] {
+                let near = (a.4 || b.4) && !(a.5 && b.5) && a.3.intersects(&b.3);
+                if near && distance(&a.1, &**a.2, &b.1, &**b.2).is_ok_and(|d| d.distance <= TOUCH) {
+                    out.push((a.0, b.0));
+                }
+            }
+        }
+        out
+    }
+
+    /// Pairs where something starts inside a solid thing, deeper than a touch.
+    pub fn stuck_together(&self, game: &Game, shapes: &Shapes) -> Vec<(usize, usize)> {
+        let loose = |i: usize| matches!(game.kinds[self.things[i].kind].body, Body::Character | Body::Dynamic);
+        let solid = |i: usize| game.kinds[self.things[i].kind].body != Body::Trigger;
+        let depth = |i: usize, j: usize| {
+            let (a, b) = (&self.things[i], &self.things[j]);
+            let (Some(sa), Some(sb)) = (&shapes[a.kind], &shapes[b.kind]) else { return 0.0 };
+            contact(&a.pose(), &**sa, &b.pose(), &**sb, 0.0).ok().flatten().map_or(0.0, |c| -c.dist)
+        };
+        let pairs = self.touching(game, shapes, |_| true);
+        pairs.into_iter().filter(|&(i, j)| (loose(i) || loose(j)) && solid(i) && solid(j) && depth(i, j) > 0.05).collect()
+    }
+
+    /// One number for the whole visible state. Two runs that agree on it to the end took the same path.
+    pub fn hash(&self) -> u64 {
+        let mut b: Vec<u8> = Vec::new();
+        b.extend(self.tick.to_le_bytes());
+        b.extend(self.rng.0.to_le_bytes());
+        b.extend(format!("{} {:?} {:?}", self.level, self.over, self.game).bytes());
+        for t in &self.things {
+            b.extend(t.id.to_le_bytes());
+            let spin = t.body.and_then(|h| self.physics.0.bodies.get(h)).map_or([0.0; 3], |b| b.angvel().into());
+            for n in t.at.iter().chain(&t.vel).chain([&t.turn]).chain(t.rot.iter().flatten()).chain(&spin) {
+                b.extend(n.to_bits().to_le_bytes());
+            }
+            b.extend(format!("{} {} {:?}", t.kind, t.grounded, t.fields).bytes());
+        }
+        hash(&b)
+    }
+}
+
+/// Something that happened, for sound, effects and reports.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub tick: u32,
+    pub what: What,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    Sound(String),
+    Burst([f32; 3]),
+    Created(usize),
+    Removed(usize),
+    Print(String),
+}
+
+/// A running game.
+pub struct Sim {
+    pub shared: Rc<Shared>,
+    pub rules: Rules,
+}
+
+impl Sim {
+    pub fn new(game: &Rc<Game>, seed: u64, level: usize) -> Result<Self, Vec<String>> {
+        let shapes = shapes(game);
+        let world = World::new(game, &shapes, seed, level).map_err(|e| vec![e])?;
+        let shared = Shared::new(game.clone(), shapes, world);
+        Ok(Self { rules: Rules::load(&shared)?, shared })
+    }
+
+    pub fn world(&self) -> Ref<'_, World> {
+        self.shared.world.borrow()
+    }
+
+    pub fn snapshot(&self) -> World {
+        self.world().clone()
+    }
+
+    pub fn restore(&self, w: &World) {
+        *self.shared.world.borrow_mut() = w.clone();
+    }
+
+    /// Runs one tick: the start and tick rules, then all movement, then the touch rules. Does nothing once the game is over.
+    pub fn step(&self, keys: Keys) -> Result<(), String> {
+        let s = &self.shared;
+        if s.world.borrow().over.is_some() {
+            return Ok(());
+        }
+        *s.keys.borrow_mut() = keys;
+        s.steps.set(0);
+        let alive = |i: usize| s.world.borrow().things.get(i).is_some_and(|t| t.alive);
+        let mut i = 0;
+        // The list can grow while this runs, so that a thing made now also starts now.
+        while i < s.world.borrow().things.len() {
+            if alive(i) && !std::mem::replace(&mut s.world.borrow_mut().things[i].started, true) {
+                self.rules.call(0, i, None)?;
+            }
+            if alive(i) {
+                self.rules.call(1, i, None)?;
+            }
+            i += 1;
+        }
+        s.world.borrow_mut().advance(&s.game, &s.shapes);
+        let pairs = s.world.borrow().touching(&s.game, &s.shapes, |kind| self.rules.has(kind, 2));
+        for (a, b) in pairs {
+            if alive(a) && alive(b) {
+                self.rules.call(2, a, Some(b))?;
+                if alive(b) {
+                    self.rules.call(2, b, Some(a))?;
+                }
+            }
+        }
+        let mut w = s.world.borrow_mut();
+        w.tick += 1;
+        w.things.retain(|t| t.alive);
+        if let Some(level) = w.next_level.take() {
+            w.enter(&s.game, &s.shapes, level)?;
+        }
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

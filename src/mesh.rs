@@ -31,17 +31,31 @@ pub const SHAPES: [(&str, &[&str]); 7] = [
     ("plane", &["width", "depth"]),
 ];
 
-pub fn shape(text: &str) -> Result<Mesh, String> {
+/// Splits a shape's text into its name and sizes, or says how to write it.
+pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
     let mut words = text.split_whitespace();
     let name = words.next().ok_or("a shape is empty, try \"box 1 1 1\"")?;
-    let Some((_, sizes)) = SHAPES.iter().find(|(n, _)| *n == name) else {
+    let Some((name, sizes)) = SHAPES.iter().find(|(n, _)| *n == name) else {
         return Err(unknown("shape", name, SHAPES.iter().map(|s| s.0)));
     };
-    let n: Vec<f32> = words.filter_map(|w| w.parse().ok()).collect();
-    let given = text.split_whitespace().count() - 1;
-    if n.len() != sizes.len() || given != sizes.len() || n.iter().any(|v| !v.is_finite() || *v <= 0.0) {
-        return Err(format!("\"{text}\": {name} takes {} (numbers above 0)", sizes.join(", ")));
+    let given: Vec<Option<f32>> = words.map(|w| w.parse().ok().filter(|v| (0.001..=10000.0).contains(v))).collect();
+    match given.iter().copied().collect::<Option<Vec<f32>>>() {
+        Some(n) if *name == "capsule" && n.len() == 2 && n[1] < n[0] * 2.0 => {
+            Err(format!("\"{text}\": a capsule's height must be at least twice its radius"))
+        }
+        Some(n) if n.len() == sizes.len() => Ok((name, n)),
+        _ => {
+            let example = ["1", "2", "1"][..sizes.len()].join(" ");
+            Err(format!(
+                "\"{text}\": {name} takes {}, each from 0.001 to 10000, with spaces between: \"{name} {example}\"",
+                sizes.join(", ")
+            ))
+        }
     }
+}
+
+pub fn shape(text: &str) -> Result<Mesh, String> {
+    let (name, n) = parse(text)?;
     Ok(match name {
         "box" => hull(
             &cuboid(n[0], n[1], n[2]),
@@ -76,9 +90,6 @@ pub fn shape(text: &str) -> Result<Mesh, String> {
         }
         _ => {
             let (r, straight) = (n[0], n[1] / 2.0 - n[0]);
-            if straight < 0.0 {
-                return Err(format!("\"{text}\": a capsule's height must be at least twice its radius"));
-            }
             let mut p = arc(r, straight, 0.0, PI / 2.0);
             p.extend(arc(r, -straight, PI / 2.0, PI));
             lathe(&p)
@@ -221,10 +232,50 @@ mod tests {
         }
     }
 
+    /// Volume says nothing about which side is which, or where the shape sits.
+    #[test]
+    fn shapes_fill_the_space_they_say() {
+        for (text, x, bottom, top, z) in [
+            ("box 1 2 3", 0.5, -1.0, 1.0, 1.5),
+            ("wedge 1 2 3", 0.5, -1.0, 1.0, 1.5),
+            ("sphere .5", 0.5, -0.5, 0.5, 0.5),
+            ("cylinder .5 2", 0.5, -1.0, 1.0, 0.5),
+            ("cone .5 2", 0.5, -1.0, 1.0, 0.5),
+            ("capsule .4 1.8", 0.4, -0.9, 0.9, 0.4),
+            ("plane 2 6", 1.0, 0.0, 0.0, 3.0),
+        ] {
+            let m = shape(text).unwrap();
+            let side = |i: usize, f: fn(f32, f32) -> f32| m.vertices.iter().map(|v| v.at[i]).reduce(f).unwrap();
+            let got = [
+                side(0, f32::min),
+                side(0, f32::max),
+                side(1, f32::min),
+                side(1, f32::max),
+                side(2, f32::min),
+                side(2, f32::max),
+            ];
+            let want = [-x, x, bottom, top, -z, z];
+            assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{text}: {got:?} against {want:?}");
+        }
+        assert!(shape("plane 2 6").unwrap().vertices.iter().all(|v| v.normal == [0.0, 1.0, 0.0]));
+        assert!(shape("wedge 1 2 3").unwrap().vertices.iter().all(|v| v.at[1] < 0.0 || v.at[2] < 0.0), "a ramp rises toward -z");
+    }
+
     #[test]
     fn mistakes_say_what_to_write() {
         assert!(shape("spere 1").unwrap_err().contains("did you mean \"sphere\"?"));
-        for bad in ["", "box 1 2", "box 1 2 3 4", "box 1 x 3 4", "box 1 -2 3", "sphere NaN", "capsule 1 1"] {
+        for bad in [
+            "",
+            "box 1 2",
+            "box 1 2 3 4",
+            "box 1 x 3 4",
+            "box 1 -2 3",
+            "sphere NaN",
+            "sphere .0001",
+            "box 1e20 1 1",
+            "box 1,2,1",
+            "capsule 1 1",
+        ] {
             assert!(shape(bad).is_err(), "{bad}");
         }
         assert!(shape("box 1 2").unwrap_err().contains("width, height, depth"));

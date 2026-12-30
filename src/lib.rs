@@ -2,5 +2,6 @@
 pub mod audio;
 pub mod mesh;
 pub mod play;
+pub mod rules;
 pub mod sim;
 pub mod world;

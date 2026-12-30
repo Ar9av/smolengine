@@ -1,0 +1,643 @@
+//! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
+
+use crate::play::Keys;
+use crate::sim::{Event, Over, Shapes, What, World};
+use crate::world::{BUILT_IN, Body, Game, Kind, Value, unknown};
+use rhai::{
+    AST, ASTNode, CallFnOptions, Dynamic, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Scope, Stmt,
+};
+use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc};
+
+type Res<T> = Result<T, Box<EvalAltResult>>;
+
+/// Script steps in one tick that can only mean a loop that never ends.
+const ENDLESS: u64 = 5_000_000;
+pub const EVENTS: [&str; 3] = ["start", "tick", "touch"];
+
+/// A thing, as rules see it: its place in the list. That place only changes between ticks, when no rule runs.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Me(pub usize);
+/// The game's own fields, as rules see them.
+#[derive(Clone, Copy)]
+struct G;
+
+/// Everything a rule can reach.
+pub struct Shared {
+    pub game: Rc<Game>,
+    pub shapes: Shapes,
+    pub world: RefCell<World>,
+    pub keys: RefCell<Keys>,
+    pub events: RefCell<Vec<Event>>,
+    /// Script steps so far in this tick.
+    pub steps: Cell<u64>,
+    call: Cell<u64>,
+}
+
+impl Shared {
+    pub fn new(game: Rc<Game>, shapes: Shapes, world: World) -> Rc<Self> {
+        Rc::new(Self {
+            game,
+            shapes,
+            world: world.into(),
+            keys: Keys::default().into(),
+            events: Vec::new().into(),
+            steps: 0.into(),
+            call: 0.into(),
+        })
+    }
+
+    fn log(&self, what: What) {
+        self.events.borrow_mut().push(Event { tick: self.world.borrow().tick, what });
+    }
+
+    fn kind(&self, name: &str) -> Res<usize> {
+        self.game.kind(name).ok_or_else(|| unknown("kind", name, self.game.kind_names()).into())
+    }
+}
+
+fn to_script(v: &Value) -> Dynamic {
+    match v {
+        Value::Bool(v) => (*v).into(),
+        Value::Int(v) => (*v).into(),
+        Value::Float(v) => (*v).into(),
+        Value::Text(v) => v.into(),
+    }
+}
+
+fn from_script(v: &Dynamic) -> Result<Value, String> {
+    if let Ok(v) = v.as_int() {
+        Ok(Value::Int(v))
+    } else if v.is_float() {
+        number(v).map(Value::Float)
+    } else if let Ok(v) = v.as_bool() {
+        Ok(Value::Bool(v))
+    } else if let Ok(v) = v.as_immutable_string_ref() {
+        Ok(Value::Text(v.to_string()))
+    } else {
+        Err(format!("a field holds a number, text, or true or false, not {}", v.type_name()))
+    }
+}
+
+fn number(v: &Dynamic) -> Result<f64, String> {
+    let n = v.as_float().or_else(|_| v.as_int().map(|i| i as f64)).map_err(|t| format!("needs a number, not {t}"))?;
+    if n.is_finite() { Ok(n) } else { Err("the number is not finite, look for a division by 0".into()) }
+}
+
+/// A position, speed or angle. The limit keeps physics numbers meaningful.
+fn coordinate(v: &Dynamic) -> Result<f32, String> {
+    let n = number(v)?;
+    if n.abs() <= 1e6 { Ok(n as f32) } else { Err(format!("{n} is too large, the limit is 1000000")) }
+}
+
+fn set(slot: &mut Value, name: &str, v: &Dynamic) -> Res<()> {
+    let new = from_script(v).and_then(|new| slot.accepts(&new).map(|()| new));
+    *slot = new.map_err(|e| format!("cannot set \"{name}\": {e}"))?;
+    Ok(())
+}
+
+fn missing(kind: &Kind, name: &str) -> String {
+    let known = kind.fields.iter().map(|f| f.0.as_str()).chain(BUILT_IN);
+    format!(
+        "{} (declare fields in game.json under kinds.{}.fields)",
+        unknown(&format!("field on {}", kind.name), name, known),
+        kind.name
+    )
+}
+
+fn missing_game(game: &Game, name: &str) -> String {
+    format!("{} (declare fields in game.json under game)", unknown("game field", name, game.fields.iter().map(|f| f.0.as_str())))
+}
+
+fn engine(s: &Rc<Shared>) -> Engine {
+    let mut e = Engine::new();
+    e.set_strict_variables(true).set_fail_on_invalid_map_property(true).disable_symbol("eval");
+    e.register_type_with_name::<Me>("thing").register_type_with_name::<G>("game");
+    e.register_fn("==", |a: Me, b: Me| a == b).register_fn("!=", |a: Me, b: Me| a != b);
+
+    let c = s.clone();
+    e.on_progress(move |n| {
+        c.call.set(n);
+        (c.steps.get() + n > ENDLESS).then(|| "this looks like a loop that never ends".into())
+    });
+    let c = s.clone();
+    e.on_print(move |text| c.log(What::Print(text.into())));
+    let c = s.clone();
+    e.on_debug(move |text, _, _| c.log(What::Print(text.into())));
+
+    for (i, name) in BUILT_IN[..7].iter().enumerate() {
+        let c = s.clone();
+        e.register_get(*name, move |m: &mut Me| {
+            let t = &c.world.borrow().things[m.0];
+            f64::from(if i < 3 {
+                t.at[i]
+            } else if i < 6 {
+                t.vel[i - 3]
+            } else {
+                t.turn
+            })
+        });
+        let c = s.clone();
+        e.register_set(*name, move |m: &mut Me, v: Dynamic| -> Res<()> {
+            let n = coordinate(&v).map_err(|e| format!("cannot set \"{name}\": {e}"))?;
+            let t = &mut c.world.borrow_mut().things[m.0];
+            let kind = &c.game.kinds[t.kind];
+            if (3..6).contains(&i) && kind.body == Body::Fixed {
+                return Err(format!("{} cannot have a speed: its body is \"fixed\", make it \"moving\"", kind.name).into());
+            }
+            if i < 3 {
+                t.at[i] = n;
+            } else if i < 6 {
+                t.vel[i - 3] = n;
+            } else {
+                t.turn = n;
+                t.rot = None;
+            }
+            Ok(())
+        });
+    }
+    let c = s.clone();
+    let names: Vec<ImmutableString> = s.game.kind_names().map(Into::into).collect();
+    e.register_get("kind", move |m: &mut Me| names[c.world.borrow().things[m.0].kind].clone());
+    let c = s.clone();
+    e.register_get("grounded", move |m: &mut Me| c.world.borrow().things[m.0].grounded);
+    let c = s.clone();
+    e.register_indexer_get(move |m: &mut Me, name: ImmutableString| -> Res<Dynamic> {
+        let t = &c.world.borrow().things[m.0];
+        let kind = &c.game.kinds[t.kind];
+        let i = kind.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing(kind, &name))?;
+        Ok(to_script(&t.fields[i]))
+    });
+    let c = s.clone();
+    e.register_indexer_set(move |m: &mut Me, name: ImmutableString, v: Dynamic| -> Res<()> {
+        let t = &mut c.world.borrow_mut().things[m.0];
+        let kind = &c.game.kinds[t.kind];
+        if BUILT_IN.contains(&name.as_str()) {
+            return Err(format!("\"{name}\" can be read but not set").into());
+        }
+        let i = kind.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing(kind, &name))?;
+        set(&mut t.fields[i], &name, &v)
+    });
+    let c = s.clone();
+    e.register_indexer_get(move |_: &mut G, name: ImmutableString| -> Res<Dynamic> {
+        let i = c.game.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing_game(&c.game, &name))?;
+        Ok(to_script(&c.world.borrow().game[i]))
+    });
+    let c = s.clone();
+    e.register_indexer_set(move |_: &mut G, name: ImmutableString, v: Dynamic| -> Res<()> {
+        let i = c.game.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing_game(&c.game, &name))?;
+        set(&mut c.world.borrow_mut().game[i], &name, &v)
+    });
+
+    let action = |s: &Shared, name: &str| -> Res<()> {
+        let known = s.game.controls.iter().map(|c| c.0.as_str());
+        if known.clone().any(|k| k == name) { Ok(()) } else { Err(unknown("control", name, known).into()) }
+    };
+    let c = s.clone();
+    e.register_fn("held", move |name: &str| action(&c, name).map(|()| i64::from(c.keys.borrow().held.iter().any(|k| k == name))));
+    let c = s.clone();
+    e.register_fn("pressed", move |name: &str| action(&c, name).map(|()| c.keys.borrow().pressed.iter().any(|k| k == name)));
+    let c = s.clone();
+    e.register_fn("sound", move |name: &str| -> Res<()> {
+        let known = c.game.sounds.iter().map(|s| s.0.as_str());
+        if !known.clone().any(|k| k == name) {
+            return Err(unknown("sound", name, known).into());
+        }
+        c.log(What::Sound(name.into()));
+        Ok(())
+    });
+    let c = s.clone();
+    e.register_fn("burst", move |m: Me| {
+        let at = c.world.borrow().things[m.0].at;
+        c.log(What::Burst(at));
+    });
+    let c = s.clone();
+    e.register_fn("remove", move |m: Me| {
+        let kind = c.world.borrow_mut().remove(m.0);
+        if let Some(kind) = kind {
+            c.log(What::Removed(kind));
+        }
+    });
+    let c = s.clone();
+    e.register_fn("create", move |kind: &str, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Me> {
+        let kind = c.kind(kind)?;
+        let at = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
+        let fields = c.game.kinds[kind].fields.iter().map(|f| f.1.clone()).collect();
+        let me = c.world.borrow_mut().add(&c.game, &c.shapes, kind, at, 0.0, fields)?;
+        c.log(What::Created(kind));
+        Ok(Me(me))
+    });
+    let c = s.clone();
+    e.register_fn("count", move |kind: &str| -> Res<i64> { Ok(c.world.borrow().alive(c.kind(kind)?).count() as i64) });
+    let c = s.clone();
+    e.register_fn("all", move |kind: &str| -> Res<rhai::Array> {
+        Ok(c.world.borrow().alive(c.kind(kind)?).map(|i| Dynamic::from(Me(i))).collect())
+    });
+    let c = s.clone();
+    e.register_fn("nearest", move |m: Me, kind: &str| -> Res<Dynamic> {
+        let (kind, w) = (c.kind(kind)?, c.world.borrow());
+        let best = w.alive(kind).filter(|i| *i != m.0).min_by(|a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
+        Ok(best.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
+    });
+    let c = s.clone();
+    e.register_fn("distance", move |a: Me, b: Me| f64::from(c.world.borrow().distance(a.0, b.0)));
+    let c = s.clone();
+    e.register_fn("level", move |name: &str| -> Res<()> {
+        let known = c.game.levels.iter().map(|l| l.0.as_str());
+        let i = known.clone().position(|k| k == name).ok_or_else(|| unknown("level", name, known))?;
+        c.world.borrow_mut().next_level = Some(i);
+        Ok(())
+    });
+    let c = s.clone();
+    e.register_fn("win", move || {
+        c.world.borrow_mut().over.get_or_insert(Over::Won);
+    });
+    let c = s.clone();
+    e.register_fn("lose", move |why: &str| {
+        c.world.borrow_mut().over.get_or_insert(Over::Lost(why.into()));
+    });
+    let c = s.clone();
+    e.register_fn("tick", move || i64::from(c.world.borrow().tick));
+    let c = s.clone();
+    e.register_fn("random", move || f64::from(c.world.borrow_mut().rng.unit()));
+    e
+}
+
+/// The rules of one game, ready to run.
+pub struct Rules {
+    engine: Engine,
+    ast: AST,
+    shared: Rc<Shared>,
+    /// For each kind, the names of the rules it has, in the order of `EVENTS`.
+    hooks: Vec<[Option<String>; 3]>,
+}
+
+impl Rules {
+    /// Reads the rules, or returns every mistake found without running them.
+    pub fn load(shared: &Rc<Shared>) -> Result<Self, Vec<String>> {
+        let engine = engine(shared);
+        let ast = engine.compile(&shared.game.rules).map_err(|e| {
+            let hint = match e.err_type() {
+                rhai::ParseErrorType::VariableUndefined(_) => " (a rule sees only its parameters and its own `let`s; keep shared values in game.json under game, and read them as g.name)",
+                rhai::ParseErrorType::Reserved(_) => " (the language keeps this word for itself)",
+                _ => "",
+            };
+            vec![line(e.position(), format!("{}{hint}", e.err_type()))]
+        })?;
+        let mistakes = Reading { game: &shared.game, functions: functions(&ast), used: Vec::new(), out: Vec::new() }.rules(&ast);
+        if !mistakes.is_empty() {
+            return Err(mistakes);
+        }
+        let names = functions(&ast);
+        let hook = |kind: &str, event: &str| Some(format!("{kind}_{event}")).filter(|n| names.contains_key(n));
+        let hooks = shared.game.kind_names().map(|k| EVENTS.map(|e| hook(k, e))).collect();
+        Ok(Self { engine, ast, shared: shared.clone(), hooks })
+    }
+
+    pub fn has(&self, kind: usize, event: usize) -> bool {
+        self.hooks[kind][event].is_some()
+    }
+
+    /// Runs one rule, if the thing's kind has it.
+    pub fn call(&self, event: usize, me: usize, other: Option<usize>) -> Result<(), String> {
+        let kind = self.shared.world.borrow().things[me].kind;
+        let Some(name) = &self.hooks[kind][event] else { return Ok(()) };
+        let options = CallFnOptions::new().eval_ast(false);
+        let scope = &mut Scope::new();
+        let result = match other {
+            Some(other) => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me), Me(other))),
+            None => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me))),
+        };
+        self.shared.steps.set(self.shared.steps.get() + self.shared.call.replace(0));
+        result.map(drop).map_err(|e| {
+            let (at, text) = explain(*e);
+            line(at, format!("{text} (in {name}, tick {})", self.shared.world.borrow().tick))
+        })
+    }
+
+    /// Reads an `until` or `expect` expression, which can look at the world but not change it.
+    pub fn question(&self, text: &str) -> Result<AST, String> {
+        let ast = self.engine.compile_expression_with_scope(&self.names(), text).map_err(|e| match e.err_type() {
+            rhai::ParseErrorType::VariableUndefined(name) => {
+                let known: Vec<String> = self.names().iter().map(|v| v.0.to_string()).collect();
+                format!("`{text}`: {}", unknown("name", name, known.iter().map(String::as_str)))
+            }
+            e => format!("`{text}`: {e}"),
+        })?;
+        let mut reading = Reading { game: &self.shared.game, functions: HashMap::new(), used: Vec::new(), out: Vec::new() };
+        let roles =
+            self.shared.game.kind_names().map(|k| (k.to_string(), Role::Kind(self.shared.game.kind(k).unwrap_or(0)))).collect();
+        ast.statements().iter().for_each(|s| reading.walk(s, &roles));
+        for name in reading
+            .used
+            .iter()
+            .filter(|u| CALLS.iter().any(|c| c.0 == *u) && !["count", "all", "nearest", "distance"].contains(&u.as_str()))
+        {
+            reading.out.push(format!("{name}() is for rules, a question can only look"));
+        }
+        match reading.out.into_iter().next() {
+            Some(e) => Err(format!(
+                "`{text}`: {}",
+                e.split_once(": ").filter(|p| p.0.starts_with("game.rhai")).map_or(e.as_str(), |p| p.1)
+            )),
+            None => Ok(ast),
+        }
+    }
+
+    pub fn answer(&self, question: &AST) -> Result<Dynamic, String> {
+        let answer = self.engine.eval_ast_with_scope::<Dynamic>(&mut self.names(), question).map_err(|e| explain(*e).1);
+        self.shared.call.set(0);
+        answer
+    }
+
+    /// What a question can name: game fields, `won`, `lost`, and each kind that has a thing alive (the first one).
+    fn names(&self) -> Scope<'static> {
+        let (game, w) = (&self.shared.game, self.shared.world.borrow());
+        let mut scope = Scope::new();
+        for (i, kind) in game.kind_names().enumerate() {
+            scope.push_dynamic(kind, w.alive(i).next().map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))));
+        }
+        for ((name, _), v) in game.fields.iter().zip(&w.game) {
+            scope.push_dynamic(name.as_str(), to_script(v));
+        }
+        scope.push("won", w.over == Some(Over::Won));
+        scope.push("lost", if let Some(Over::Lost(why)) = &w.over { why.clone() } else { String::new() });
+        scope
+    }
+}
+
+fn line(at: Position, text: impl std::fmt::Display) -> String {
+    at.line().map_or_else(|| format!("game.rhai: {text}"), |n| format!("game.rhai:{n}: {text}"))
+}
+
+/// Finds the innermost error, where the mistake is, and drops the language's own wrapping around it.
+fn explain(mut e: EvalAltResult) -> (Position, String) {
+    while let EvalAltResult::ErrorInFunctionCall(_, _, inner, _) = e {
+        e = *inner;
+    }
+    let at = e.take_position();
+    let text = match e {
+        EvalAltResult::ErrorRuntime(text, _) | EvalAltResult::ErrorTerminated(text, _) => text.to_string(),
+        e => e.to_string(),
+    };
+    let hint = if text.contains("expecting bool") { " (held(...) is 1 or 0, so write held(...) == 1)" } else { "" };
+    (at, format!("{text}{hint}"))
+}
+
+/// Words that cannot name a field or kind: Rhai refuses some after a dot, and answers `tag` itself.
+pub fn reserved(name: &str) -> bool {
+    name == "tag"
+        || Engine::new_raw().compile_expression(format!("x.{name}")).is_err()
+        || Engine::new_raw().compile_expression(name).is_err()
+}
+
+/// What a function's text argument must name.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    Control,
+    Sound,
+    Kind,
+    Level,
+    Any,
+}
+use Names::{Any, Control, Level, Sound};
+
+/// What rules can call: name, how to write it, and what each argument names.
+const CALLS: [(&str, &str, &[Names]); 15] = [
+    ("held", "held(\"right\")", &[Control]),
+    ("pressed", "pressed(\"jump\")", &[Control]),
+    ("sound", "sound(\"ping\")", &[Sound]),
+    ("burst", "burst(me)", &[Any]),
+    ("remove", "remove(me)", &[Any]),
+    ("create", "create(\"bat\", x, y, z)", &[Names::Kind, Any, Any, Any]),
+    ("count", "count(\"bat\")", &[Names::Kind]),
+    ("all", "all(\"bat\")", &[Names::Kind]),
+    ("nearest", "nearest(me, \"bat\")", &[Any, Names::Kind]),
+    ("distance", "distance(me, other)", &[Any, Any]),
+    ("level", "level(\"cave\")", &[Level]),
+    ("win", "win()", &[]),
+    ("lose", "lose(\"fell\")", &[Any]),
+    ("tick", "tick()", &[]),
+    ("random", "random()", &[]),
+];
+
+/// Rhai's own functions and properties, listed with its `metadata` feature. Left out: `sleep`, `exit` and reading files or JSON.
+const LANGUAGE: &str = " E PI abs acos acosh all append as_string asin asinh atan atanh bits blob bytes call ceiling chars chop clear contains cos \
+cosh crop curry debug dedup drain end ends_with exp extract fill_with filter find find_map floor for_each fraction get get_bit get_bits hypot \
+index_of insert int is_anonymous is_def_fn is_def_var is_empty is_even is_exclusive is_finite is_inclusive is_infinite is_nan is_odd is_shared \
+is_zero keys len ln log make_lower make_upper map max min mixin name order order_by order_desc pad parse_float parse_int pop print push range \
+reduce reduce_rev remove replace retain reverse round set set_bit set_bits shift sign sin sinh some sort sort_by sort_desc splice split \
+split_rev sqrt start starts_with sub_string take tan tanh to_array to_binary to_chars to_debug to_degrees to_float to_hex to_int to_lower \
+to_octal to_radians to_string to_upper trim truncate type_of values zip Fn ";
+
+fn in_language(name: &str) -> bool {
+    LANGUAGE.contains(&format!(" {name} "))
+}
+
+/// Function names, each with the parameter counts it is defined with. Unnamed inline functions are left out.
+fn functions(ast: &AST) -> HashMap<String, Vec<usize>> {
+    let mut out: HashMap<String, Vec<usize>> = HashMap::new();
+    for f in ast.iter_fn_def().filter(|f| !f.name.starts_with("anon$")) {
+        out.entry(f.name.to_string()).or_default().push(f.params.len());
+    }
+    out
+}
+
+/// What a name in a rule stands for.
+#[derive(Clone, Copy)]
+enum Role {
+    Game,
+    Kind(usize),
+}
+
+/// Reads rules without running them, so a mistake in a branch that rarely runs is still found.
+struct Reading<'a> {
+    game: &'a Game,
+    functions: HashMap<String, Vec<usize>>,
+    used: Vec<String>,
+    out: Vec<String>,
+}
+
+impl Reading<'_> {
+    fn rules(mut self, ast: &AST) -> Vec<String> {
+        if let Some(s) = ast.statements().iter().find(|s| !matches!(s, Stmt::Noop(_))) {
+            self.out.push(line(s.position(), "only functions go at the top level; keep shared values in game.json under game"));
+        }
+        let mut others = Vec::new();
+        for f in ast.iter_fn_def() {
+            let mut roles = HashMap::new();
+            let hook =
+                f.name.rsplit_once('_').and_then(|(k, e)| Some((self.game.kind(k)?, EVENTS.iter().position(|x| *x == e)?)));
+            let rhai::ScriptFuncPayload::Statements(body) = &f.body;
+            if let Some((kind, event)) = hook {
+                let form = ["(g, me)", "(g, me)", "(g, me, other)"][event];
+                if f.params.len() != 2 + usize::from(event == 2) {
+                    self.out.push(line(body.position(), format!("write it as fn {}{form}", f.name)));
+                }
+                if event == 2 && self.game.kinds[kind].body == Body::None {
+                    self.out.push(line(
+                        body.position(),
+                        format!("{} never runs: the body of {} is \"none\"", f.name, self.game.kinds[kind].name),
+                    ));
+                }
+                for (p, role) in f.params.iter().zip([Role::Game, Role::Kind(kind)]) {
+                    roles.insert(p.to_string(), role);
+                }
+            } else if !f.name.starts_with("anon$") {
+                others.push((f.name.to_string(), body.position()));
+            }
+            body.statements().iter().for_each(|s| self.walk(s, &roles));
+        }
+        let hooks: Vec<String> = self.game.kind_names().flat_map(|k| EVENTS.map(|e| format!("{k}_{e}"))).collect();
+        for (name, at) in others {
+            if !self.used.contains(&name) {
+                self.out.push(line(
+                    at,
+                    format!("nothing ever calls {name}: {}", unknown("rule", &name, hooks.iter().map(String::as_str))),
+                ));
+            }
+        }
+        // Rhai keeps functions in no fixed order, so sort by line.
+        self.out.sort_by_key(|m| m.split(':').nth(1).and_then(|n| n.parse::<usize>().ok()));
+        self.out.dedup();
+        self.out
+    }
+
+    fn walk(&mut self, s: &Stmt, roles: &HashMap<String, Role>) {
+        s.walk(&mut Vec::new(), &mut |path: &[ASTNode]| {
+            match path.last() {
+                Some(ASTNode::Expr(Expr::FnCall(call, at)) | ASTNode::Stmt(Stmt::FnCall(call, at))) => self.call(call, 0, *at),
+                Some(ASTNode::Expr(Expr::MethodCall(call, at))) => self.call(call, 1, *at),
+                // A function can also be handed over by name.
+                Some(ASTNode::Expr(Expr::Variable(v, _, _))) => self.used.push(v.1.to_string()),
+                Some(ASTNode::Expr(Expr::Dot(pair, _, _))) => {
+                    if let (Some(owner), Some((name, at))) = (self.owner(&pair.lhs, roles), property(&pair.rhs)) {
+                        self.property(owner, name, at);
+                    }
+                }
+                _ => {}
+            }
+            true
+        });
+    }
+
+    /// What is left of a dot: a known thing, or `None` inside when it could be anything. `None` when it is itself a property.
+    fn owner(&self, e: &Expr, roles: &HashMap<String, Role>) -> Option<Option<Role>> {
+        match e {
+            Expr::Property(..) => None,
+            Expr::Variable(v, _, _) => Some(roles.get(v.1.as_str()).copied()),
+            Expr::FnCall(call, _) if call.name == "create" || call.name == "nearest" => Some(
+                call.args
+                    .iter()
+                    .find_map(|a| if let Expr::StringConstant(k, _) = a { self.game.kind(k) } else { None })
+                    .map(Role::Kind),
+            ),
+            _ => Some(None),
+        }
+    }
+
+    fn property(&mut self, owner: Option<Role>, name: &str, at: Position) {
+        let (game, has) = (self.game, |fields: &crate::world::Fields| fields.iter().any(|f| f.0 == name));
+        let wrong = match owner {
+            Some(Role::Game) => (!has(&game.fields)).then(|| missing_game(game, name)),
+            Some(Role::Kind(k)) => {
+                (!has(&game.kinds[k].fields) && !BUILT_IN.contains(&name)).then(|| missing(&game.kinds[k], name))
+            }
+            None => {
+                let anywhere = has(&game.fields)
+                    || game.kinds.iter().any(|k| has(&k.fields))
+                    || BUILT_IN.contains(&name)
+                    || in_language(name);
+                let known = game.kinds.iter().flat_map(|k| &k.fields).map(|f| f.0.as_str()).chain(BUILT_IN);
+                (!anywhere).then(|| {
+                    format!("{} (no kind declares it)", unknown("field", name, known.collect::<std::collections::BTreeSet<_>>()))
+                })
+            }
+        };
+        self.out.extend(wrong.map(|w| line(at, w)));
+    }
+
+    fn call(&mut self, call: &FnCallExpr, receiver: usize, at: Position) {
+        let name = call.name.as_str();
+        if call.op_token.is_some() {
+            return self.compare(call, at);
+        }
+        self.used.push(name.to_string());
+        if name == "Fn" {
+            self.used.extend(
+                call.args.iter().filter_map(|a| if let Expr::StringConstant(s, _) = a { Some(s.to_string()) } else { None }),
+            );
+        }
+        let given = call.args.len() + receiver;
+        if let Some(counts) = self.functions.get(name) {
+            if !counts.contains(&given) && !in_language(name) {
+                self.out.push(line(at, format!("{name} takes {} values, not {given}", counts[0])));
+            }
+            return;
+        }
+        let Some((_, form, args)) = CALLS.iter().find(|c| c.0 == name) else {
+            if !in_language(name) && name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+                let known = CALLS.iter().map(|c| c.0).chain(self.functions.keys().map(String::as_str));
+                let text = unknown("function", name, known);
+                self.out.push(line(at, text));
+            }
+            return;
+        };
+        if args.len() != given {
+            if !in_language(name) {
+                self.out.push(line(at, format!("{name} takes {} values, not {given}: write {form}", args.len())));
+            }
+            return;
+        }
+        for (names, arg) in args[receiver..].iter().zip(&call.args) {
+            if let Expr::StringConstant(text, at) = arg {
+                self.named(*names, text, *at);
+            }
+        }
+    }
+
+    /// Reports a written-out name that does not exist.
+    fn named(&mut self, names: Names, text: &str, at: Position) {
+        let g = self.game;
+        let (what, known): (&str, Vec<&str>) = match names {
+            Any => return,
+            Control => ("control", g.controls.iter().map(|c| c.0.as_str()).collect()),
+            Sound => ("sound", g.sounds.iter().map(|s| s.0.as_str()).collect()),
+            Names::Kind => ("kind", g.kind_names().collect()),
+            Level => ("level", g.levels.iter().map(|l| l.0.as_str()).collect()),
+        };
+        if !known.contains(&text) {
+            self.out.push(line(at, unknown(what, text, known)));
+        }
+    }
+
+    /// Comparisons that are always false, which the language would accept in silence.
+    fn compare(&mut self, call: &FnCallExpr, at: Position) {
+        if !["==", "!="].contains(&call.name.as_str()) || call.args.len() != 2 {
+            return;
+        }
+        for (a, b) in [(&call.args[0], &call.args[1]), (&call.args[1], &call.args[0])] {
+            let asked = match a {
+                Expr::FnCall(f, _) => f.name.as_str(),
+                Expr::Dot(pair, _, _) => property(&pair.rhs).map_or("", |p| p.0),
+                _ => "",
+            };
+            match (asked, b) {
+                ("kind", Expr::StringConstant(kind, at)) => self.named(Names::Kind, kind, *at),
+                ("pressed" | "grounded", Expr::IntegerConstant(..)) => {
+                    self.out.push(line(at, format!("{asked} is true or false, so test it without a number")));
+                }
+                ("held", Expr::BoolConstant(..)) => self.out.push(line(at, "held(...) is 1 or 0, so write held(...) == 1")),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The first property after a dot.
+fn property(e: &Expr) -> Option<(&str, Position)> {
+    match e {
+        Expr::Property(p, at) => Some((p.2.as_str(), *at)),
+        Expr::Dot(pair, _, _) | Expr::Index(pair, _, _) => property(&pair.lhs),
+        _ => None,
+    }
+}

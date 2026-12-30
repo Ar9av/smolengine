@@ -1,4 +1,451 @@
-//! Names. A misspelled field, action or hook must never fail silently.
+//! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
+
+use crate::{audio, mesh};
+use serde_json::{Map, Value as Json};
+use std::fmt::Display;
+
+/// What a field can hold. Nothing else is allowed in, so a world can always be copied, compared and sent between threads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+impl Value {
+    fn type_name(&self) -> &'static str {
+        match self {
+            Self::Bool(_) => "true or false",
+            Self::Int(_) | Self::Float(_) => "a number",
+            Self::Text(_) => "text",
+        }
+    }
+
+    /// A field keeps the type it was declared with. Whole numbers and fractions count as one type.
+    pub fn accepts(&self, new: &Self) -> Result<(), String> {
+        if self.type_name() == new.type_name() {
+            Ok(())
+        } else {
+            Err(format!("it holds {}, not {}", self.type_name(), new.type_name()))
+        }
+    }
+}
+
+impl Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Bool(v) => write!(f, "{v}"),
+            Self::Int(v) => write!(f, "{v}"),
+            Self::Float(v) => write!(f, "{}", (v * 100.0).round() / 100.0),
+            Self::Text(v) => write!(f, "{v}"),
+        }
+    }
+}
+
+/// How a thing takes part in the world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Body {
+    None,
+    Trigger,
+    Fixed,
+    Moving,
+    Dynamic,
+    Character,
+}
+
+const BODIES: [(&str, Body); 6] = [
+    ("none", Body::None),
+    ("trigger", Body::Trigger),
+    ("fixed", Body::Fixed),
+    ("moving", Body::Moving),
+    ("dynamic", Body::Dynamic),
+    ("character", Body::Character),
+];
+
+pub type Fields = Vec<(String, Value)>;
+
+#[derive(Clone, Debug)]
+pub struct Kind {
+    pub name: String,
+    pub shape: Option<String>,
+    pub body: Body,
+    pub bounce: f32,
+    pub friction: f32,
+    pub fields: Fields,
+}
+
+/// One thing in a level, as written.
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub kind: usize,
+    pub at: [f32; 3],
+    pub turn: f32,
+    /// The kind's fields, with this thing's own values filled in.
+    pub fields: Vec<Value>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    pub draws: usize,
+    pub triangles: usize,
+    pub script: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Game {
+    pub name: String,
+    pub gravity: f32,
+    pub controls: Vec<(String, Vec<String>)>,
+    pub fields: Fields,
+    pub sounds: Vec<(String, String)>,
+    pub budget: Budget,
+    pub kinds: Vec<Kind>,
+    pub levels: Vec<(String, Vec<Place>)>,
+    pub first: usize,
+    pub hud: Vec<(String, String)>,
+    /// The text of `game.rhai`.
+    pub rules: String,
+}
+
+/// What every thing has, on top of its declared fields.
+pub const BUILT_IN: [&str; 9] = ["x", "y", "z", "vx", "vy", "vz", "turn", "kind", "grounded"];
+const ANCHORS: [&str; 9] = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"];
+const PATTERNS: [&str; 1] = ["bricks"];
+const NAMED_KEYS: [&str; 11] = ["Space", "Enter", "Tab", "Escape", "Shift", "Control", "Alt", "Left", "Right", "Up", "Down"];
+
+impl Game {
+    pub fn parse(json: &str, rules: &str) -> Result<Self, Vec<String>> {
+        let root = match serde_json::from_str(json) {
+            Ok(Json::Object(root)) => root,
+            Ok(_) => return Err(vec!["game.json: must be one { ... } object".into()]),
+            Err(e) => return Err(vec![format!("game.json: not valid JSON: {e}")]),
+        };
+        let mut r = Reader(Vec::new());
+        let game = Self { rules: rules.to_string(), ..r.game(&root) };
+        if r.0.is_empty() { Ok(game) } else { Err(r.0) }
+    }
+
+    pub fn kind(&self, name: &str) -> Option<usize> {
+        self.kinds.iter().position(|k| k.name == name)
+    }
+
+    pub fn kind_names(&self) -> impl Iterator<Item = &str> {
+        self.kinds.iter().map(|k| k.name.as_str())
+    }
+}
+
+/// Collects mistakes instead of stopping at the first one. Each is `game.json: where: what`.
+struct Reader(Vec<String>);
+
+impl Reader {
+    fn say(&mut self, at: &str, what: impl Display) {
+        self.0.push(format!("game.json: {at}: {what}"));
+    }
+
+    /// The members of an object, after reporting any that are not in `known`.
+    fn object<'a>(&mut self, at: &str, v: Option<&'a Json>, known: &[&str]) -> Vec<(&'a str, &'a Json)> {
+        let Some(v) = v else { return Vec::new() };
+        let Json::Object(map) = v else {
+            self.say(at, "must be { ... }");
+            return Vec::new();
+        };
+        for key in map.keys().filter(|k| !known.is_empty() && !known.contains(&k.as_str())) {
+            self.say(at, unknown("setting", key, known.iter().copied()));
+        }
+        map.iter().map(|(k, v)| (k.as_str(), v)).collect()
+    }
+
+    fn list<'a>(&mut self, at: &str, v: Option<&'a Json>) -> &'a [Json] {
+        match v {
+            None => &[],
+            Some(Json::Array(list)) => list,
+            Some(_) => {
+                self.say(at, "must be [ ... ]");
+                &[]
+            }
+        }
+    }
+
+    fn number(&mut self, at: &str, v: Option<&Json>, default: f32, from: f32, to: f32) -> f32 {
+        match v.map(|v| v.as_f64().map(|n| n as f32)) {
+            None => default,
+            Some(Some(n)) if (from..=to).contains(&n) => n,
+            Some(_) => {
+                self.say(at, format!("must be a number from {from} to {to}"));
+                default
+            }
+        }
+    }
+
+    fn text<'a>(&mut self, at: &str, v: Option<&'a Json>) -> &'a str {
+        match v {
+            Some(Json::String(s)) if !s.trim().is_empty() => s,
+            None => {
+                self.say(at, "is missing");
+                ""
+            }
+            _ => {
+                self.say(at, "must be text");
+                ""
+            }
+        }
+    }
+
+    fn position(&mut self, at: &str, v: Option<&Json>) -> [f32; 3] {
+        let numbers: Vec<f32> =
+            v.and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_f64).map(|n| n as f32).collect();
+        let whole = v.and_then(Json::as_array).is_some_and(|a| a.len() == 3);
+        match numbers[..] {
+            [x, y, z] if whole && numbers.iter().all(|n| n.abs() <= 10000.0) => [x, y, z],
+            _ => {
+                self.say(at, "must be [x, y, z], each from -10000 to 10000");
+                [0.0; 3]
+            }
+        }
+    }
+
+    fn color(&mut self, at: &str, v: Option<&Json>) {
+        let Some(v) = v else { return };
+        let hex = v
+            .as_str()
+            .and_then(|s| s.strip_prefix('#'))
+            .is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !hex {
+            self.say(at, "must be a color like \"#ff8a3d\"");
+        }
+    }
+
+    fn one_of(&mut self, at: &str, what: &str, v: Option<&Json>, known: &[&str]) {
+        if v.is_some() {
+            let name = self.text(at, v);
+            if !name.is_empty() && !known.contains(&name) {
+                self.say(at, unknown(what, name, known.iter().copied()));
+            }
+        }
+    }
+
+    /// Kinds, fields and controls are used as names inside rules, so they must read as names there.
+    fn name(&mut self, at: &str, name: &str) {
+        let mut chars = name.chars();
+        let plain = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !plain {
+            self.say(at, "a name must be lowercase letters, digits and _, starting with a letter");
+        } else if crate::rules::reserved(name) {
+            self.say(at, format!("\"{name}\" is a word the rules language keeps for itself, pick another"));
+        }
+    }
+
+    fn value(&mut self, at: &str, v: &Json) -> Value {
+        match v {
+            Json::Bool(b) => Value::Bool(*b),
+            Json::String(s) => Value::Text(s.clone()),
+            Json::Number(n) => n.as_i64().map_or_else(|| Value::Float(n.as_f64().unwrap_or(0.0)), Value::Int),
+            _ => {
+                self.say(at, "a field holds a number, text, or true or false");
+                Value::Int(0)
+            }
+        }
+    }
+
+    fn fields(&mut self, at: &str, v: Option<&Json>, taken: &[&str]) -> Fields {
+        let members = self.object(at, v, &[]);
+        let mut out = Fields::new();
+        for (name, v) in members {
+            let at = format!("{at}.{name}");
+            self.name(&at, name);
+            if taken.contains(&name) {
+                self.say(&at, "this name is taken, pick another");
+            }
+            out.push((name.to_string(), self.value(&at, v)));
+        }
+        out
+    }
+
+    fn game(&mut self, root: &Map<String, Json>) -> Game {
+        const KNOWN: [&str; 12] =
+            ["smolgine", "name", "gravity", "controls", "game", "sounds", "look", "budget", "kinds", "first", "levels", "hud"];
+        for key in root.keys().filter(|k| !KNOWN.contains(&k.as_str())) {
+            self.say(key, unknown("setting", key, KNOWN));
+        }
+        let get = |key: &str| root.get(key);
+        match get("smolgine").and_then(Json::as_u64) {
+            Some(1) => {}
+            Some(n) if n > 1 => self.say("smolgine", "this game needs a newer smolgine"),
+            _ => self.say("smolgine", "must be 1, the version of this format"),
+        }
+        let name = self.text("name", get("name")).to_string();
+        let gravity = self.number("gravity", get("gravity"), 20.0, 0.0, 1000.0);
+
+        let mut controls = Vec::new();
+        for (action, keys) in self.object("controls", get("controls"), &[]) {
+            let at = format!("controls.{action}");
+            self.name(&at, action);
+            let keys = if keys.is_array() { self.list(&at, Some(keys)) } else { std::slice::from_ref(keys) };
+            let keys: Vec<String> = keys.iter().map(|k| self.text(&at, Some(k)).to_string()).filter(|k| !k.is_empty()).collect();
+            for key in &keys {
+                let single = key.len() == 1 && key.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+                if !single && !NAMED_KEYS.contains(&key.as_str()) {
+                    self.say(&at, format!("{}, or a letter A-Z or digit", unknown("key", key, NAMED_KEYS)));
+                }
+            }
+            controls.push((action.to_string(), keys));
+        }
+
+        let fields = self.fields("game", get("game"), &["won", "lost"]);
+        let mut sounds = Vec::new();
+        for (name, v) in self.object("sounds", get("sounds"), &[]) {
+            let at = format!("sounds.{name}");
+            let text = self.text(&at, Some(v));
+            if let Some(Err(e)) = (!text.is_empty()).then(|| audio::sound(text, 1000)) {
+                self.say(&at, e);
+            }
+            sounds.push((name.to_string(), text.to_string()));
+        }
+
+        let look = get("look");
+        self.object("look", look, &["sun", "sky", "fog"]);
+        if let Some(sun) = look.and_then(|l| l.get("sun")) {
+            self.position("look.sun", Some(sun));
+        }
+        self.color("look.sky", look.and_then(|l| l.get("sky")));
+        self.number("look.fog", look.and_then(|l| l.get("fog")), 0.0, 0.0, 10000.0);
+
+        let budget = get("budget");
+        self.object("budget", budget, &["draws", "triangles", "script"]);
+        let mut limit =
+            |key: &str, default: f32| self.number(&format!("budget.{key}"), budget.and_then(|b| b.get(key)), default, 1.0, 1e9);
+        let budget = Budget {
+            draws: limit("draws", 100.0) as usize,
+            triangles: limit("triangles", 200_000.0) as usize,
+            script: limit("script", 50_000.0) as u64,
+        };
+
+        let members = self.object("kinds", get("kinds"), &[]);
+        let kinds: Vec<Kind> = members.into_iter().map(|(name, v)| self.kind(name, v)).collect();
+        for (name, _) in fields.iter().filter(|f| kinds.iter().any(|k| k.name == f.0)) {
+            self.say(&format!("game.{name}"), "a kind has this name too, pick another");
+        }
+        if kinds.is_empty() {
+            self.say("kinds", "a game needs at least one kind of thing");
+        }
+
+        let mut levels = Vec::new();
+        for (name, v) in self.object("levels", get("levels"), &[]) {
+            let list = self.list(&format!("levels.{name}"), Some(v));
+            let places =
+                list.iter().enumerate().filter_map(|(i, v)| self.place(&format!("levels.{name}[{i}]"), v, &kinds)).collect();
+            levels.push((name.to_string(), places));
+        }
+        let first = match get("first") {
+            None if levels.len() == 1 => 0,
+            v => {
+                let name = self.text("first", v);
+                let found = levels.iter().position(|l| l.0 == name);
+                if found.is_none() && !name.is_empty() {
+                    self.say("first", unknown("level", name, levels.iter().map(|l| l.0.as_str())));
+                }
+                found.unwrap_or(0)
+            }
+        };
+        if levels.is_empty() {
+            self.say("levels", "a game needs at least one level");
+        }
+
+        let mut hud = Vec::new();
+        for (i, v) in self.list("hud", get("hud")).iter().enumerate() {
+            let at = format!("hud[{i}]");
+            self.object(&at, Some(v), &["text", "at"]);
+            let text = self.text(&format!("{at}.text"), v.get("text"));
+            for name in holes(text) {
+                if !fields.iter().any(|f| f.0 == name) {
+                    self.say(&format!("{at}.text"), unknown("game field", name, fields.iter().map(|f| f.0.as_str())));
+                }
+            }
+            self.one_of(&format!("{at}.at"), "place", v.get("at"), &ANCHORS);
+            hud.push((text.to_string(), v.get("at").and_then(Json::as_str).unwrap_or("top left").to_string()));
+        }
+        Game { name, gravity, controls, fields, sounds, budget, kinds, levels, first, hud, rules: String::new() }
+    }
+
+    fn kind(&mut self, name: &str, v: &Json) -> Kind {
+        const KNOWN: [&str; 8] = ["shape", "color", "glow", "pattern", "body", "bounce", "friction", "fields"];
+        let at = format!("kinds.{name}");
+        self.name(&at, name);
+        self.object(&at, Some(v), &KNOWN);
+        let shape = v.get("shape").map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
+        if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty()).map(|s| mesh::parse(s)) {
+            self.say(&format!("{at}.shape"), e);
+        }
+        self.color(&format!("{at}.color"), v.get("color"));
+        self.number(&format!("{at}.glow"), v.get("glow"), 0.0, 0.0, 100.0);
+        self.one_of(&format!("{at}.pattern"), "pattern", v.get("pattern"), &PATTERNS);
+        let names = BODIES.map(|b| b.0);
+        self.one_of(&format!("{at}.body"), "body", v.get("body"), &names);
+        let body = v.get("body").and_then(|b| BODIES.iter().find(|known| b == known.0)).map(|b| b.1);
+        match (&shape, v.get("body")) {
+            (Some(_), None) => self.say(&at, format!("a shape needs a \"body\": {}", names.join(", "))),
+            (None, Some(b)) if b != "none" => self.say(&at, "a body needs a \"shape\", like \"box 1 1 1\""),
+            _ => {}
+        }
+        Kind {
+            name: name.to_string(),
+            shape,
+            body: body.unwrap_or(Body::None),
+            bounce: self.number(&format!("{at}.bounce"), v.get("bounce"), 0.0, 0.0, 1.0),
+            friction: self.number(&format!("{at}.friction"), v.get("friction"), 0.5, 0.0, 10.0),
+            fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
+        }
+    }
+
+    fn place(&mut self, at: &str, v: &Json, kinds: &[Kind]) -> Option<Place> {
+        if !v.is_object() {
+            self.say(at, "must be { \"kind\": ..., \"at\": [x, y, z] }");
+            return None;
+        }
+        let name = self.text(&format!("{at}.kind"), v.get("kind"));
+        let Some(kind) = kinds.iter().position(|k| k.name == name) else {
+            if !name.is_empty() {
+                self.say(at, unknown("kind", name, kinds.iter().map(|k| k.name.as_str())));
+            }
+            return None;
+        };
+        let known: Vec<&str> =
+            ["kind", "at", "turn"].into_iter().chain(kinds[kind].fields.iter().map(|f| f.0.as_str())).collect();
+        self.object(at, Some(v), &known);
+        let mut fields = Vec::new();
+        for (name, old) in &kinds[kind].fields {
+            fields.push(match v.get(name) {
+                None => old.clone(),
+                Some(new) => {
+                    let at = format!("{at}.{name}");
+                    let new = self.value(&at, new);
+                    if let Err(e) = old.accepts(&new) {
+                        self.say(&at, e);
+                    }
+                    new
+                }
+            });
+        }
+        Some(Place {
+            kind,
+            at: self.position(&format!("{at}.at"), v.get("at")),
+            turn: self.number(&format!("{at}.turn"), v.get("turn"), 0.0, -360.0, 360.0),
+            fields,
+        })
+    }
+}
+
+/// The names inside `{...}` in a HUD text.
+fn holes(text: &str) -> impl Iterator<Item = &str> {
+    text.split('{').skip(1).map(|rest| rest.split('}').next().unwrap_or(rest))
+}
+
+/// A HUD text with its `{names}` filled in.
+pub fn fill(text: &str, fields: &Fields, values: &[Value]) -> String {
+    fields.iter().zip(values).fold(text.to_string(), |t, ((name, _), v)| t.replace(&format!("{{{name}}}"), &v.to_string()))
+}
 
 /// Edit distance, counting a swap of two neighbours ("tuoch") as one edit.
 fn distance(a: &str, b: &str) -> usize {
@@ -27,7 +474,7 @@ pub fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a s
     let close = known.iter().map(|k| (distance(name, k), *k)).min();
     match close {
         Some((d, k)) if d <= 1 + name.chars().count() / 4 => {
-            format!("unknown {what} \"{name}\", did you mean \"{k}\"?")
+            format!("unknown {what} \"{name}\", did you mean \"{k}\"? known: {}", known.join(", "))
         }
         _ if known.is_empty() => format!("unknown {what} \"{name}\", none are declared"),
         _ => format!("unknown {what} \"{name}\", known: {}", known.join(", ")),
@@ -41,7 +488,7 @@ mod tests {
     #[test]
     fn suggests_only_when_close() {
         let hooks = ["coin_touch", "player_tick"];
-        assert!(unknown("hook", "coin_tuoch", hooks).ends_with("did you mean \"coin_touch\"?"));
+        assert!(unknown("hook", "coin_tuoch", hooks).ends_with("did you mean \"coin_touch\"? known: coin_touch, player_tick"));
         assert!(unknown("field", "helth", ["speed", "health"]).contains("\"health\""));
         assert_eq!(unknown("field", "colour", ["at", "hp"]), "unknown field \"colour\", known: at, hp");
         assert!(unknown("field", "x", []).contains("none are declared"));

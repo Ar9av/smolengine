@@ -4,8 +4,8 @@
 use crate::sim::Rng;
 use crate::world::unknown;
 
-/// Longest layer, in seconds. A typo should not fill the memory.
-const MAX_SECONDS: f32 = 10.0;
+/// Layer length, in seconds. A typo should not fill the memory or make a sound nobody hears.
+const SECONDS: std::ops::RangeInclusive<f32> = 0.01..=10.0;
 
 struct Layer {
     wave: fn(f32) -> f32,
@@ -48,7 +48,9 @@ fn layer(text: &str) -> Result<Layer, String> {
     let noise = words[0] == "noise";
     let usage = || {
         let form = if noise { "noise <seconds>" } else { "<wave> <hertz> <seconds>, or <wave> <from>><to> <seconds>" };
-        format!("\"{text}\": write {form}, with hertz from 20 to 20000 and seconds up to {MAX_SECONDS}")
+        format!(
+            "\"{text}\": write {form}, with hertz from 20 to 20000 and seconds from 0.01 to 10; join layers with ` + `, with a space on both sides"
+        )
     };
     let (pitch, seconds) = match (noise, &words[1..]) {
         (true, [s]) => ("20", s),
@@ -59,11 +61,7 @@ fn layer(text: &str) -> Result<Layer, String> {
     let number = |s: &str| s.parse::<f32>().map_err(|_| usage());
     let l = Layer { wave, noise, from: number(from)?, to: number(to)?, seconds: number(seconds)? };
     let audible = 20.0..=20000.0;
-    if audible.contains(&l.from) && audible.contains(&l.to) && l.seconds > 0.0 && l.seconds <= MAX_SECONDS {
-        Ok(l)
-    } else {
-        Err(usage())
-    }
+    if audible.contains(&l.from) && audible.contains(&l.to) && SECONDS.contains(&l.seconds) { Ok(l) } else { Err(usage()) }
 }
 
 #[cfg(test)]
@@ -87,7 +85,7 @@ mod tests {
 
     #[test]
     fn never_clips_and_ends_quiet() {
-        for text in ["square 440 .3", "saw 100 .3 + noise .3 + sine 900 .1", "noise 1"] {
+        for text in ["square 440 .3", "saw 100 .3", "saw 100 .3 + noise .3 + sine 900 .1", "noise 1"] {
             let s = sound(text, RATE).unwrap();
             assert!(s.iter().all(|v| v.abs() <= 1.0) && s.iter().any(|v| v.abs() > 0.1), "{text}");
             assert!(s[0].abs() < 0.01 && s[s.len() - 1].abs() < 0.01, "{text}");
@@ -98,7 +96,18 @@ mod tests {
     #[test]
     fn mistakes_say_what_to_write() {
         assert!(sound("sin 440 1", RATE).unwrap_err().contains("did you mean \"sine\"?"));
-        for bad in ["", "sine 440", "noise 5 1", "sine 5 1", "sine 440 -1", "sine 440 99", "sine NaN 1", "sine 440 1 +"] {
+        for bad in [
+            "",
+            "sine 440",
+            "noise 5 1",
+            "sine 5 1",
+            "sine 440 -1",
+            "sine 440 99",
+            "sine 440 .001",
+            "sine 880 .15+noise .05",
+            "sine NaN 1",
+            "sine 440 1 +",
+        ] {
             assert!(sound(bad, RATE).is_err(), "{bad}");
         }
     }

@@ -1,0 +1,295 @@
+//! The world without pictures: rules, movement, rewinding, and mistakes that must be reported.
+use smolgine::play::Inputs;
+use smolgine::sim::{Over, Sim, World};
+use smolgine::world::{Game, Value};
+use std::rc::Rc;
+
+/// A game with a floor, whose top is at y = 0, and the kinds and things given.
+fn game(kinds: &str, things: &str, rules: &str) -> Rc<Game> {
+    let json = format!(
+        r#"{{ "smolgine": 1, "name": "test", "controls": {{ "left": "A", "right": "D", "jump": "Space" }}, "game": {{ "score": 0 }},
+        "sounds": {{ "ping": "sine 880 .1" }}, "kinds": {{ "floor": {{ "shape": "box 40 1 10", "body": "fixed" }}, {kinds} }},
+        "levels": {{ "one": [ {{ "kind": "floor", "at": [0, -0.5, 0] }}, {things} ] }} }}"#
+    );
+    Rc::new(Game::parse(&json, rules).unwrap_or_else(|e| panic!("{e:#?}")))
+}
+
+fn sim(kinds: &str, things: &str, rules: &str) -> Sim {
+    Sim::new(&game(kinds, things, rules), 1, 0).unwrap_or_else(|e| panic!("{e:#?}"))
+}
+
+fn run(s: &Sim, input: &str, ticks: u32) {
+    let input = Inputs::parse(input, &["left", "right", "jump"]).unwrap();
+    for _ in 0..ticks {
+        let tick = s.world().tick;
+        s.step(input.keys(tick)).unwrap();
+    }
+}
+
+fn at(s: &Sim, thing: usize) -> [f32; 3] {
+    s.world().things[thing].at
+}
+
+const HERO: &str = r#""hero": { "shape": "capsule .4 1.6", "body": "character" }"#;
+const WALK: &str = r#"fn hero_tick(g, me) {
+  me.vx = (held("right") - held("left")) * 5;
+  if pressed("jump") && me.grounded { me.vy = 8; }
+}"#;
+
+#[test]
+fn a_character_stands_from_the_first_tick() {
+    let s = sim(HERO, r#"{ "kind": "hero", "at": [0, 0.8, 0] }"#, WALK);
+    for tick in 0..60 {
+        run(&s, "", 1);
+        let (y, grounded) = (at(&s, 1)[1], s.world().things[1].grounded);
+        assert!(grounded && (0.8..0.82).contains(&y), "tick {tick}: y {y}, grounded {grounded}");
+    }
+}
+
+#[test]
+fn a_character_neither_sinks_nor_creeps() {
+    let kinds = format!(r#"{HERO}, "ramp": {{ "shape": "wedge 4 2 4", "body": "fixed" }}"#);
+    let s = sim(
+        &kinds,
+        r#"{ "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "hero", "at": [8, 2.5, 0] }, { "kind": "ramp", "at": [8, 1, 0] }"#,
+        "",
+    );
+    run(&s, "", 60);
+    let before = (at(&s, 1), at(&s, 2));
+    run(&s, "", 3000);
+    let far = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
+    assert!(far(before.0, at(&s, 1)) < 0.001, "on the floor: {:?} to {:?}", before.0, at(&s, 1));
+    assert!(far(before.1, at(&s, 2)) < 0.001 && at(&s, 2)[1] > 1.5, "on a ramp: {:?} to {:?}", before.1, at(&s, 2));
+}
+
+#[test]
+fn ramps_are_climbed_unless_they_are_steep() {
+    for (ramp, climbs) in [("wedge 4 2 4", true), ("wedge 4 6 4", false)] {
+        let kinds = format!(r#"{HERO}, "ramp": {{ "shape": "{ramp}", "body": "fixed" }}"#);
+        let height: f32 = if climbs { 1.0 } else { 3.0 };
+        let s = sim(
+            &kinds,
+            &format!(r#"{{ "kind": "hero", "at": [0, 0.81, 3.5] }}, {{ "kind": "ramp", "at": [0, {height}, 0] }}"#),
+            "fn hero_tick(g, me) { me.vz = -3; }",
+        );
+        run(&s, "", 95);
+        assert_eq!(at(&s, 1)[1] > 2.0, climbs, "{ramp}: {:?}", at(&s, 1));
+    }
+}
+
+#[test]
+fn nothing_is_too_fast_for_a_wall() {
+    let kinds = format!(r#"{HERO}, "wall": {{ "shape": "box .2 4 4", "body": "fixed" }}"#);
+    let s = sim(
+        &kinds,
+        r#"{ "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "wall", "at": [9, 2, 0] }"#,
+        "fn hero_tick(g, me) { me.vx = 300; }",
+    );
+    run(&s, "", 30);
+    assert!((at(&s, 1)[0] - 8.5).abs() < 0.05, "{:?}", at(&s, 1));
+}
+
+#[test]
+fn a_jump_rises_as_high_as_gravity_says() {
+    let s = sim(HERO, r#"{ "kind": "hero", "at": [0, 0.81, 0] }"#, WALK);
+    run(&s, "", 5);
+    let (floor, mut top) = (at(&s, 1)[1], 0.0f32);
+    for _ in 0..60 {
+        run(&s, "tap jump 10", 1);
+        top = top.max(at(&s, 1)[1] - floor);
+    }
+    // 8 squared, over twice the gravity of 20.
+    assert!((top - 1.6).abs() < 0.1, "rose {top}");
+    assert!(s.world().things[1].grounded, "landed again");
+}
+
+#[test]
+fn walls_stop_and_low_steps_do_not() {
+    let kinds = format!(
+        r#"{HERO}, "wall": {{ "shape": "box 1 4 4", "body": "fixed" }}, "step": {{ "shape": "box 4 .2 4", "body": "fixed" }}"#
+    );
+    let s = sim(
+        &kinds,
+        r#"{ "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "wall", "at": [3, 2, 0] }, { "kind": "step", "at": [-4, 0.1, 0] }"#,
+        WALK,
+    );
+    run(&s, "hold right 0-2s", 120);
+    assert!((at(&s, 1)[0] - 2.1).abs() < 0.05, "the wall stops it at 3 - 0.5 - 0.4, got {}", at(&s, 1)[0]);
+    run(&s, "hold left 120-240", 80);
+    assert!((at(&s, 1)[1] - 1.0).abs() < 0.05 && at(&s, 1)[0] < -3.0, "it is up on the step: {:?}", at(&s, 1));
+}
+
+#[test]
+fn a_lift_carries_who_stands_on_it() {
+    let kinds = format!(r#"{HERO}, "lift": {{ "shape": "box 3 .5 3", "body": "moving" }}"#);
+    let rules = format!("{WALK}\nfn lift_tick(g, me) {{ me.vx = 1; me.vy = if me.y < 3.0 {{ 2 }} else {{ 0 }}; }}");
+    let s = sim(&kinds, r#"{ "kind": "hero", "at": [0, 1.07, 0] }, { "kind": "lift", "at": [0, 0, 0] }"#, &rules);
+    run(&s, "", 150);
+    let (hero, lift) = (at(&s, 1), at(&s, 2));
+    assert!((lift[0] - 2.5).abs() < 0.1 && lift[1] >= 3.0, "{lift:?}");
+    assert!((hero[0] - lift[0]).abs() < 0.1 && (hero[1] - lift[1] - 1.05).abs() < 0.05, "hero {hero:?} on lift {lift:?}");
+}
+
+#[test]
+fn crates_fall_and_can_be_pushed() {
+    let kinds = format!(r#"{HERO}, "crate": {{ "shape": "box 1 1 1", "body": "dynamic" }}"#);
+    let s = sim(&kinds, r#"{ "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "crate", "at": [2, 3, 0] }"#, WALK);
+    run(&s, "", 90);
+    assert!((at(&s, 2)[1] - 0.5).abs() < 0.02 && (at(&s, 2)[0] - 2.0).abs() < 0.01, "it landed: {:?}", at(&s, 2));
+    run(&s, "hold right 90-200", 100);
+    assert!(at(&s, 2)[0] > 3.0, "it was pushed: {:?}", at(&s, 2));
+}
+
+#[test]
+fn touch_rules_run_for_both_and_for_every_body() {
+    let kinds = format!(
+        r#"{HERO}, "coin": {{ "shape": "sphere .3", "body": "trigger", "fields": {{ "hits": 0 }} }}, "bat": {{ "shape": "sphere .3", "body": "trigger", "fields": {{ "hits": 0 }} }}"#
+    );
+    let rules = r#"
+        fn hero_touch(g, me, other) { if other.kind == "floor" { g.score += 1; } if other.kind == "coin" { g.score += 100; } }
+        fn coin_touch(g, me, other) { if other.kind == "hero" { remove(me); } }
+        fn bat_touch(g, me, other) { me.hits += 1; other.hits += 1; }"#;
+    let s = sim(
+        &kinds,
+        r#"{ "kind": "coin", "at": [0, 0.9, 0] }, { "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "bat", "at": [5, 3, 0] }, { "kind": "coin", "at": [5, 3.4, 0] }"#,
+        rules,
+    );
+    run(&s, "", 10);
+    let w = s.world();
+    assert_eq!(w.game[0], Value::Int(110), "10 ticks on the floor, and one coin even though it removed itself first");
+    assert_eq!(w.things.len(), 4, "the floor, hero, bat and far coin are left");
+    assert!(w.things[2].fields == [Value::Int(10)] && w.things[3].fields == [Value::Int(10)], "{:?}", w.things);
+}
+
+const PILE: &str = r#""ball": { "shape": "sphere .3", "body": "dynamic", "bounce": 0.6 }, "crate": { "shape": "box .6 .6 .6", "body": "dynamic" }"#;
+/// Makes, removes and kicks things at random, so a rewind has everything to get wrong.
+const CHAOS: &str = r#"
+    fn hero_tick(g, me) {
+      me.vx = (held("right") - held("left")) * 5;
+      if tick() % 7 == 0 && count("ball") < 40 { let b = create("ball", random() * 4 - 2, 5, random()); b.vx = random() * 6 - 3; }
+      if tick() % 50 == 0 { create("crate", random() * 2, 4, 0); }
+    }
+    fn ball_touch(g, me, other) { if other.kind == "crate" && random() < 0.05 { g.score += 1; remove(me); } }"#;
+
+fn chaos() -> Sim {
+    sim(&format!("{HERO}, {PILE}"), r#"{ "kind": "hero", "at": [-3, 0.81, 0] }"#, CHAOS)
+}
+
+#[test]
+fn the_same_keys_give_the_same_world() {
+    let play = |keys: &str| {
+        let s = chaos();
+        run(&s, keys, 400);
+        s.world().hash()
+    };
+    assert_eq!(play("hold right 20-200"), play("hold right 20-200"));
+    assert_ne!(play("hold right 20-200"), play("hold right 20-201"), "one more tick of a key must show in the hash");
+}
+
+#[test]
+fn rewinding_in_the_middle_of_a_collision_replays_exactly() {
+    let s = chaos();
+    let keys = "hold right 20-200; hold left 210-500";
+    run(&s, keys, 150);
+    let middle: World = s.snapshot();
+    run(&s, keys, 350);
+    let (end, score) = (s.world().hash(), s.world().game[0].clone());
+    assert_ne!(score, Value::Int(0), "nothing was removed, so this proves too little");
+    for _ in 0..2 {
+        s.restore(&middle);
+        assert_eq!(s.world().hash(), middle.hash());
+        run(&s, keys, 350);
+        assert_eq!(s.world().hash(), end);
+    }
+}
+
+#[test]
+fn levels_change_and_keep_the_game_fields() {
+    let json = r#"{ "smolgine": 1, "name": "two", "game": { "score": 0 }, "first": "one", "kinds": { "door": {} },
+        "levels": { "one": [{ "kind": "door", "at": [1, 0, 0] }], "two": [{ "kind": "door", "at": [2, 0, 0] }, { "kind": "door", "at": [3, 0, 0] }] } }"#;
+    let g = Rc::new(
+        Game::parse(
+            json,
+            r#"fn door_tick(g, me) { g.score += 1; if g.score == 5 { level("two"); } if g.score > 20 { win(); } }"#,
+        )
+        .unwrap(),
+    );
+    let s = Sim::new(&g, 1, g.first).unwrap();
+    run(&s, "", 5);
+    assert_eq!((s.world().things.len(), s.world().level, s.world().game[0].clone()), (2, 1, Value::Int(5)));
+    run(&s, "", 50);
+    assert_eq!((s.world().over.clone(), s.world().tick), (Some(Over::Won), 13), "the world stops when the game is over");
+}
+
+/// The rules a fresh agent wrote from the guide alone, on the real engine. The checks are those in gate/README.md.
+mod gate {
+    use super::*;
+
+    fn start(score: i64, hp: i64, speed: i64, need: i64, things: &str) -> Sim {
+        let json = format!(
+            r#"{{ "smolgine": 1, "name": "gate", "game": {{ "score": {score} }}, "sounds": {{ "ping": "sine 880 .1" }}, "levels": {{ "one": [{things}] }}, "kinds": {{
+            "player": {{ "shape": "sphere .5", "body": "trigger", "fields": {{ "hp": {hp}, "safe_until": 0 }} }}, "coin": {{ "shape": "sphere .5", "body": "trigger" }},
+            "bat": {{ "shape": "sphere .5", "body": "trigger" }}, "guard": {{ "shape": "sphere .5", "body": "moving", "fields": {{ "speed": {speed} }} }},
+            "spikes": {{ "shape": "box 1 1 1", "body": "fixed" }}, "gate": {{ "shape": "box 1 1 1", "body": "moving", "fields": {{ "need": {need}, "start_y": 0.0 }} }},
+            "nest": {{ "fields": {{ "timer": 0 }} }} }} }}"#
+        );
+        let g = Game::parse(&json, include_str!("gate/game.rhai")).unwrap_or_else(|e| panic!("{e:#?}"));
+        Sim::new(&Rc::new(g), 1, 0).unwrap_or_else(|e| panic!("{e:#?}"))
+    }
+
+    fn count(s: &Sim, kind: &str) -> usize {
+        s.world().alive(s.shared.game.kind(kind).unwrap()).count()
+    }
+
+    #[test]
+    fn coin() {
+        let s = start(0, 5, 2, 3, r#"{ "kind": "coin", "at": [0, 0, 0] }, { "kind": "bat", "at": [0, 0, 0] }"#);
+        run(&s, "", 3);
+        assert_eq!((s.world().game[0].clone(), count(&s, "coin")), (Value::Int(0), 1), "a bat takes nothing");
+        let s = start(0, 5, 2, 3, r#"{ "kind": "coin", "at": [0, 0, 0] }, { "kind": "player", "at": [0, 0, 0] }"#);
+        run(&s, "", 3);
+        let sounds = s.shared.events.borrow().iter().filter(|e| e.what == smolgine::sim::What::Sound("ping".into())).count();
+        assert_eq!((s.world().game[0].clone(), count(&s, "coin"), sounds), (Value::Int(1), 0, 1));
+    }
+
+    #[test]
+    fn patrol() {
+        let s = start(0, 5, 5, 3, r#"{ "kind": "guard", "at": [0, 0, 0] }"#);
+        let xs: Vec<f32> = (0..600)
+            .map(|_| {
+                run(&s, "", 1);
+                at(&s, 0)[0]
+            })
+            .collect();
+        let (low, high) = (xs.iter().copied().fold(0.0, f32::min), xs.iter().copied().fold(0.0, f32::max));
+        assert!((-3.1..=-2.9).contains(&low) && (2.9..=3.1).contains(&high), "{low} to {high}");
+    }
+
+    #[test]
+    fn spikes() {
+        for (hp, over) in [(5, None), (3, Some(Over::Lost("spikes".into())))] {
+            let s = start(0, hp, 2, 3, r#"{ "kind": "player", "at": [0, 0, 0] }, { "kind": "spikes", "at": [0, -0.9, 0] }"#);
+            run(&s, "", 150);
+            assert_eq!((s.world().things[0].fields[0].clone(), s.world().over.clone()), (Value::Int(hp - 3), over));
+        }
+    }
+
+    #[test]
+    fn rising_gate() {
+        for (score, rise) in [(2, 0.0), (3, 3.0)] {
+            let s = start(score, 5, 2, 3, r#"{ "kind": "gate", "at": [4, 1.5, 0] }"#);
+            run(&s, "", 200);
+            assert!((at(&s, 0)[1] - 1.5 - rise).abs() <= 0.05, "score {score}: {:?}", at(&s, 0));
+        }
+    }
+
+    #[test]
+    fn nest() {
+        let s = start(0, 5, 2, 3, r#"{ "kind": "nest", "at": [2, 5, 0] }"#);
+        run(&s, "", 400);
+        assert_eq!(count(&s, "bat"), 3);
+        s.shared.world.borrow_mut().remove(1);
+        run(&s, "", 90);
+        assert_eq!(count(&s, "bat"), 3);
+    }
+}
