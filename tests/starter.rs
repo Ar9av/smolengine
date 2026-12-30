@@ -1,6 +1,6 @@
 //! The sample game works, and the usual mistakes in it are all reported with what to write instead.
-use smolgine::run::{Play, check, play};
-use smolgine::world::Game;
+use smolengine::run::{Play, check, play};
+use smolengine::world::Game;
 use std::rc::Rc;
 
 const JSON: &str = include_str!("../games/starter/game.json");

@@ -1,5 +1,5 @@
 {
-  "smolgine": 1,
+  "smolengine": 1,
   "name": "Busy",
   "controls": { "left": "A", "right": "D", "jump": "Space" },
   "game": { "hits": 0 },

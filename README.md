@@ -1,4 +1,4 @@
-# Smolgine
+# Smolengine
 
 *smol + engine.* A tiny 3D game engine in Rust, made for AI agents to build games with.
 
@@ -28,7 +28,7 @@ rustup target add x86_64-unknown-linux-musl
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-[GUIDE.md](GUIDE.md) is all an agent needs to write a game. `smolgine guide` prints it.
+[GUIDE.md](GUIDE.md) is all an agent needs to write a game. `smolengine guide` prints it.
 
 ## What exists
 

@@ -1,4 +1,4 @@
-# Smolgine guide
+# Smolengine guide
 
 A game is a folder of text:
 
@@ -6,13 +6,13 @@ A game is a folder of text:
 - `game.rhai`: the rules
 - `plays/<name>.json`: recorded plays that show the game works
 
-Work in a loop: edit, then `smolgine check <folder>` (finds mistakes), then `smolgine play <folder> "hold right 0-3s; tap jump 45"` (plays it and says what happened, in words). `smolgine play <folder>` runs every recorded play.
+Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 0-3s; tap jump 45"` (plays it and says what happened, in words). `smolengine play <folder>` runs every recorded play.
 
 ## game.json
 
 ```json
 {
-  "smolgine": 1,
+  "smolengine": 1,
   "name": "Ember Steps",
   "controls": { "left": "A", "right": "D", "jump": "Space" },
   "game": { "score": 0, "need": 1 },

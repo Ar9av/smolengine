@@ -1,5 +1,5 @@
 {
-  "smolgine": 1,
+  "smolengine": 1,
   "name": "Ember Steps",
   "controls": { "left": "A", "right": "D", "jump": "Space" },
   "game": { "score": 0, "need": 3 },

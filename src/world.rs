@@ -283,13 +283,13 @@ impl Reader {
 
     fn game(&mut self, root: &Map<String, Json>) -> Game {
         const KNOWN: [&str; 12] =
-            ["smolgine", "name", "gravity", "controls", "game", "sounds", "look", "budget", "kinds", "first", "levels", "hud"];
+            ["smolengine", "name", "gravity", "controls", "game", "sounds", "look", "budget", "kinds", "first", "levels", "hud"];
         self.only(root, &KNOWN);
         let get = |key: &str| root.get(key);
-        match get("smolgine").and_then(Json::as_u64) {
+        match get("smolengine").and_then(Json::as_u64) {
             Some(1) => {}
-            Some(n) if n > 1 => self.say("smolgine", "this game needs a newer smolgine"),
-            _ => self.say("smolgine", "must be 1, the version of this format"),
+            Some(n) if n > 1 => self.say("smolengine", "this game needs a newer smolengine"),
+            _ => self.say("smolengine", "must be 1, the version of this format"),
         }
         let name = self.text("name", get("name")).to_string();
         let gravity = self.number("gravity", get("gravity"), 20.0, 0.0, 1000.0);

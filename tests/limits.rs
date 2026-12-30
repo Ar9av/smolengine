@@ -21,7 +21,7 @@ fn the_packages_stay_few() {
 #[test]
 fn the_command_line_fails_when_something_is_wrong() {
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_smolgine"))
+        Command::new(env!("CARGO_BIN_EXE_smolengine"))
             .args(args)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .output()

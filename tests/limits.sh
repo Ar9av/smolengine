@@ -13,9 +13,9 @@ cargo build -q --release --target x86_64-unknown-linux-musl --target-dir target/
 cargo build -q --release --target wasm32-unknown-unknown --target-dir target/web --example web & web=$!
 wait $mac; wait $linux; wait $web
 
-cp target/release/smolgine "$work/smolgine"
-/usr/bin/strip "$work/smolgine" 2>/dev/null
-codesign -s - -f "$work/smolgine" 2>/dev/null
+cp target/release/smolengine "$work/smolengine"
+/usr/bin/strip "$work/smolengine" 2>/dev/null
+codesign -s - -f "$work/smolengine" 2>/dev/null
 wasm=target/web/wasm32-unknown-unknown/release/examples/web.wasm
 gzip -9c $wasm > "$work/web.gz"
 
@@ -23,11 +23,11 @@ failed=0
 limit() { # name, value, limit
   if [ "$2" -le "$3" ]; then echo "ok      $1: $2 (limit $3)"; else echo "FAILED  $1: $2 (limit $3)"; failed=1; fi
 }
-limit "Mac program, bytes" "$(stat -f %z "$work/smolgine")" 5000000
-limit "Linux program, bytes" "$(stat -f %z target/linux/x86_64-unknown-linux-musl/release/smolgine)" 6000000
+limit "Mac program, bytes" "$(stat -f %z "$work/smolengine")" 5000000
+limit "Linux program, bytes" "$(stat -f %z target/linux/x86_64-unknown-linux-musl/release/smolengine)" 6000000
 limit "web build gzipped, bytes" "$(stat -f %z "$work/web.gz")" 1500000
 
-/usr/bin/time -l "$work/smolgine" play tests/busy long > "$work/busy" 2> "$work/time"
+/usr/bin/time -l "$work/smolengine" play tests/busy long > "$work/busy" 2> "$work/time"
 limit "memory with 500 things, bytes" "$(awk '/maximum resident/ {print $1}' "$work/time")" 64000000
 limit "one tick of 500 things, microseconds" "$(awk '/ user / {print int($3 * 1000000 / 600)}' "$work/time")" 4000
 

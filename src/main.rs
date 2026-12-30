@@ -1,21 +1,21 @@
 //! The command line. Only this file reads the disk.
 
-use smolgine::run::{Play, Report, check, play};
-use smolgine::world::{Game, unknown};
+use smolengine::run::{Play, Report, check, play};
+use smolengine::world::{Game, unknown};
 use std::{fs, io::Write, path::Path, process::ExitCode, rc::Rc};
 
-/// Prints a line. Unlike `println!`, it does not panic when the reader has stopped reading, as in `smolgine guide | head`.
+/// Prints a line. Unlike `println!`, it does not panic when the reader has stopped reading, as in `smolengine guide | head`.
 macro_rules! say {
     ($($text:tt)*) => { drop(writeln!(std::io::stdout(), $($text)*)) };
 }
 
-const HELP: &str = "smolgine: a tiny 3D game engine for agents
+const HELP: &str = "smolengine: a tiny 3D game engine for agents
 
-  smolgine guide                        how to write a game, on one page
-  smolgine check <folder>               find mistakes without playing
-  smolgine play <folder>                run every play in <folder>/plays
-  smolgine play <folder> <name>         run one of them, and describe how it ends
-  smolgine play <folder> \"hold right 0-3s; tap jump 45\"
+  smolengine guide                        how to write a game, on one page
+  smolengine check <folder>               find mistakes without playing
+  smolengine play <folder>                run every play in <folder>/plays
+  smolengine play <folder> <name>         run one of them, and describe how it ends
+  smolengine play <folder> \"hold right 0-3s; tap jump 45\"
       --until \"score == 3\"   stop when this is true, and fail if it never is (\"over\": won or lost)
       --expect \"won\"         must be true at the end; can be given more than once
       --level cave  --seed 7  --ticks 600
@@ -66,7 +66,7 @@ fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
             }
         }
     }
-    let [folder, what @ ..] = &words[..] else { return Err(vec!["which folder? smolgine play <folder>".into()]) };
+    let [folder, what @ ..] = &words[..] else { return Err(vec!["which folder? smolengine play <folder>".into()]) };
     let files = read(folder)?;
     let game = Rc::new(Game::parse(&files.game, &files.rules)?);
     let named = |name: &str| files.plays.iter().find(|p| p.0 == name);
@@ -123,7 +123,7 @@ fn main() -> ExitCode {
             say!("{HELP}");
             Ok(true)
         }
-        Some("check") => Err(vec!["write: smolgine check <folder>".into()]),
+        Some("check") => Err(vec!["write: smolengine check <folder>".into()]),
         Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play"])]),
     };
     match done {

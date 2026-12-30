@@ -1,13 +1,13 @@
 //! The world without pictures: rules, movement, rewinding, and mistakes that must be reported.
-use smolgine::play::Inputs;
-use smolgine::sim::{Over, Sim, World};
-use smolgine::world::{Game, Value};
+use smolengine::play::Inputs;
+use smolengine::sim::{Over, Sim, World};
+use smolengine::world::{Game, Value};
 use std::rc::Rc;
 
 /// A game with a floor, whose top is at y = 0, and the kinds and things given.
 fn game(kinds: &str, things: &str, rules: &str) -> Rc<Game> {
     let json = format!(
-        r#"{{ "smolgine": 1, "name": "test", "controls": {{ "left": "A", "right": "D", "jump": "Space" }}, "game": {{ "score": 0 }},
+        r#"{{ "smolengine": 1, "name": "test", "controls": {{ "left": "A", "right": "D", "jump": "Space" }}, "game": {{ "score": 0 }},
         "sounds": {{ "ping": "sine 880 .1" }}, "kinds": {{ "floor": {{ "shape": "box 40 1 10", "body": "fixed" }}, {kinds} }},
         "levels": {{ "one": [ {{ "kind": "floor", "at": [0, -0.5, 0] }}, {things} ] }} }}"#
     );
@@ -85,7 +85,7 @@ fn characters_stand_on_floors_of_every_size() {
             for (x, above) in [(0.0, 0.0), (0.0, 0.01), (0.0, 0.05), (1.3, 0.0)] {
                 let y = height / 2.0 + above;
                 let json = format!(
-                    r#"{{ "smolgine": 1, "name": "floor", "kinds": {{ "floor": {{ "shape": "box {width} 1 {width}", "body": "fixed" }},
+                    r#"{{ "smolengine": 1, "name": "floor", "kinds": {{ "floor": {{ "shape": "box {width} 1 {width}", "body": "fixed" }},
                     "hero": {{ "shape": "capsule {radius} {height}", "body": "character" }} }},
                     "levels": {{ "one": [ {{ "kind": "floor", "at": [0, -0.5, 0] }}, {{ "kind": "hero", "at": [{x}, {y}, 0] }} ] }} }}"#
                 );
@@ -355,7 +355,7 @@ fn rewinding_forgets_what_happened_later() {
 
 #[test]
 fn levels_change_and_keep_the_game_fields() {
-    let json = r#"{ "smolgine": 1, "name": "two", "game": { "score": 0 }, "first": "one", "kinds": { "door": {} },
+    let json = r#"{ "smolengine": 1, "name": "two", "game": { "score": 0 }, "first": "one", "kinds": { "door": {} },
         "levels": { "one": [{ "kind": "door", "at": [1, 0, 0] }], "two": [{ "kind": "door", "at": [2, 0, 0] }, { "kind": "door", "at": [3, 0, 0] }] } }"#;
     let g = Rc::new(
         Game::parse(
@@ -377,7 +377,7 @@ mod gate {
 
     fn start(score: i64, hp: i64, speed: i64, need: i64, things: &str) -> Sim {
         let json = format!(
-            r#"{{ "smolgine": 1, "name": "gate", "game": {{ "score": {score} }}, "sounds": {{ "ping": "sine 880 .1" }}, "levels": {{ "one": [{things}] }}, "kinds": {{
+            r#"{{ "smolengine": 1, "name": "gate", "game": {{ "score": {score} }}, "sounds": {{ "ping": "sine 880 .1" }}, "levels": {{ "one": [{things}] }}, "kinds": {{
             "player": {{ "shape": "sphere .5", "body": "trigger", "fields": {{ "hp": {hp}, "safe_until": 0 }} }}, "coin": {{ "shape": "sphere .5", "body": "trigger" }},
             "bat": {{ "shape": "sphere .5", "body": "trigger" }}, "guard": {{ "shape": "sphere .5", "body": "moving", "fields": {{ "speed": {speed} }} }},
             "spikes": {{ "shape": "box 1 1 1", "body": "fixed" }}, "gate": {{ "shape": "box 1 1 1", "body": "moving", "fields": {{ "need": {need}, "start_y": 0.0 }} }},
@@ -398,7 +398,7 @@ mod gate {
         assert_eq!((s.world().game[0].clone(), count(&s, "coin")), (Value::Int(0), 1), "a bat takes nothing");
         let s = start(0, 5, 2, 3, r#"{ "kind": "coin", "at": [0, 0, 0] }, { "kind": "player", "at": [0, 0, 0] }"#);
         run(&s, "", 3);
-        let sounds = s.shared.events.borrow().iter().filter(|e| e.what == smolgine::sim::What::Sound("ping".into())).count();
+        let sounds = s.shared.events.borrow().iter().filter(|e| e.what == smolengine::sim::What::Sound("ping".into())).count();
         assert_eq!((s.world().game[0].clone(), count(&s, "coin"), sounds), (Value::Int(1), 0, 1));
     }
 
