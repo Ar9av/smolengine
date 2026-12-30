@@ -60,14 +60,9 @@ impl Shared {
         }
     }
 
-    /// Looking through all things counts as script steps, or a loop around it could run for minutes.
-    fn look_through(&self) {
-        self.steps.set(self.steps.get() + self.world.borrow().things.len() as u64 / 8);
-    }
-
-    /// Finds a kind to look through all things for.
+    /// Finds a kind to look through all things for. Looking counts as script steps, or a loop around it could run for minutes.
     fn search(&self, name: &str) -> Res<usize> {
-        self.look_through();
+        self.steps.set(self.steps.get() + self.world.borrow().things.len() as u64 / 8);
         self.kind(name)
     }
 
@@ -229,6 +224,10 @@ fn engine(s: &Rc<Shared>) -> Engine {
             if (3..6).contains(&i) && kind.body == Body::Fixed {
                 return Err(format!("{} cannot have a speed: its body is \"fixed\", make it \"moving\"", kind.name).into());
             }
+            // Put somewhere else, or thrown up: it no longer stands, so a jump would be one in the air.
+            if (i < 3 && (n - t.at[i]).abs() > 1.0) || (i == 4 && n > 0.0) {
+                t.stood = None;
+            }
             if i < 3 {
                 t.at[i] = n;
             } else if i < 6 {
@@ -293,18 +292,18 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let mut w = c.world.borrow_mut();
         let kind = &c.game.kinds[w.things[m.0].kind];
         if kind.body != Body::Character {
-            return Err(
-                format!("only a \"character\" can jump, and {} is not one; me.vy = leap(2) works for it", kind.name).into()
-            );
+            return Err(format!("only a \"character\" can jump, and {} is not one: set me.vy", kind.name).into());
         }
-        Ok(w.jump(m.0, c.keys.borrow().pressed.iter().any(|k| k == name), speed))
+        let control = c.game.controls.iter().position(|c| c.0 == name).unwrap_or(0);
+        Ok(w.jump(m.0, control, c.keys.borrow().pressed.iter().any(|k| k == name), speed))
     });
     let c = s.clone();
     e.register_fn("leap", move |height: Dynamic| c.leap(&height).map(f64::from));
     let c = s.clone();
     e.register_fn("ray", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
         let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
-        c.look_through();
+        // Each thing is asked exactly, which costs much more than a look at its place.
+        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64);
         let hit = c.world.borrow().ray(&c.game, &c.shapes, m.0, way);
         Ok(hit.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
     });

@@ -57,9 +57,9 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --t
 | Mac program, stripped | 4.8 MB | 5 MB |
 | Linux program, one file | 4.4 MB | 6 MB |
 | Web build, gzipped | 1.34 MB | 1.5 MB |
-| Packages in the Mac build | 68 | 170 |
+| Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
-| Time per tick, 500 busy things, Apple M4 Pro | 0.95 ms | 4 ms |
+| Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |
 | Guide | 998 words | 1,000 words |
 
 [The gate](gate/README.md) records why the rules are written in Rhai and where the limits come from.

@@ -10,6 +10,7 @@ use rapier3d::parry::query::{
 };
 use rapier3d::prelude::*;
 use std::cell::Ref;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 const DT: f32 = 1.0 / crate::play::TICKS_PER_SECOND as f32;
@@ -197,10 +198,12 @@ pub struct Thing {
     pub grounded: bool,
     /// What a character stands on.
     pub ride: Option<u32>,
-    /// The last tick on which a character stood, until it jumps.
-    stood: Option<u32>,
-    /// When the key of `jump` went down, until it is used.
-    asked: Option<u32>,
+    /// The last tick on which a character stood, until it jumps or a rule throws it or puts it elsewhere.
+    pub stood: Option<u32>,
+    /// When the key of a `jump` went down, and which control it is, until it is used.
+    asked: Option<(u32, usize)>,
+    /// The tick of its last `jump`.
+    pub jumped: Option<u32>,
     pub fields: Vec<Value>,
     body: Option<RigidBodyHandle>,
 }
@@ -328,6 +331,7 @@ impl World {
             ride: None,
             stood: None,
             asked: None,
+            jumped: None,
             fields,
             body: None,
         };
@@ -409,17 +413,17 @@ impl World {
         was
     }
 
-    /// Makes a character jump if `pressed` was now or a moment ago, and it stands or did a moment ago. Whether it did.
-    pub fn jump(&mut self, i: usize, pressed: bool, speed: f32) -> bool {
+    /// Makes a character jump if `control` went down now or a moment ago, and it stands or did a moment ago. Whether it did.
+    pub fn jump(&mut self, i: usize, control: usize, pressed: bool, speed: f32) -> bool {
         let (now, t) = (self.tick, &mut self.things[i]);
         if pressed {
-            t.asked = Some(now);
+            t.asked = Some((now, control));
         }
         // It last stood when the tick before this one ended.
         let near = |then: Option<u32>, most: u32| then.is_some_and(|then| now - then <= most);
-        let go = near(t.asked, FORGIVING) && near(t.stood, FORGIVING + 1);
+        let go = near(t.asked.filter(|a| a.1 == control).map(|a| a.0), FORGIVING) && near(t.stood, FORGIVING + 1);
         if go {
-            (t.asked, t.stood, t.vel[1]) = (None, None, speed);
+            (t.asked, t.stood, t.jumped, t.vel[1]) = (None, None, Some(now), speed);
         }
         go
     }
@@ -434,12 +438,13 @@ impl World {
         hits.min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
     }
 
-    /// How far a character is from the closest thing it could stand on, other than `left`, and how far its feet are above
+    /// How far a character is from the closest thing it could stand on, other than the `known` ones, and how far its feet are above
     /// the top of that. Measured between the boxes around them, so it is only roughly right for ramps and round things.
-    pub fn closest_ground(&self, game: &Game, shapes: &Shapes, i: usize, left: Option<u32>) -> Option<(usize, f32, f32)> {
+    pub fn closest_ground(&self, game: &Game, shapes: &Shapes, i: usize, known: &BTreeSet<u32>) -> Option<(usize, f32, f32)> {
         let area = |t: &Thing| shapes[t.kind].as_ref().map(|s| s.compute_aabb(&t.pose()));
         let me = area(&self.things[i])?;
-        let ground = |t: &Thing| t.alive && Some(t.id) != left && matches!(game.kinds[t.kind].body, Body::Fixed | Body::Moving);
+        let ground =
+            |t: &Thing| t.alive && !known.contains(&t.id) && matches!(game.kinds[t.kind].body, Body::Fixed | Body::Moving);
         let all = self.things.iter().enumerate().filter(|(_, t)| ground(t)).filter_map(|(n, t)| {
             let other = area(t)?;
             let apart = (other.mins - me.maxs).max(me.mins - other.maxs).max(Vector::ZERO).length();
@@ -453,7 +458,8 @@ impl World {
     /// ponytail: nothing crushes a character yet. A lift carries it through a ceiling, and closing walls squeeze it out.
     fn walk(&mut self, i: usize, game: &Game, shapes: &Shapes) {
         let find = |things: &[Thing], id: u32| things.iter().position(|t| t.id == id && t.alive);
-        let ride = self.things[i].ride.and_then(|id| find(&self.things, id)).map_or(Vector::ZERO, |n| self.things[n].vel.into());
+        let mut ride: Vector =
+            self.things[i].ride.and_then(|id| find(&self.things, id)).map_or(Vector::ZERO, |n| self.things[n].vel.into());
         let t = &mut self.things[i];
         let (Some(shape), Some(body)) = (&shapes[t.kind], t.body) else { return };
         // The others must meet it where it is now, not where it was in the last tick.
@@ -461,6 +467,10 @@ impl World {
         let physics = &self.physics.0;
         let space = Space { physics, filter: QueryFilter::default().exclude_rigid_body(body), shape: &**shape };
         let (was_grounded, tick) = (t.grounded, self.tick);
+        if t.stood.is_none() {
+            // It just jumped. The ground may still push it, but no longer carries it up or down.
+            ride.y = 0.0;
+        }
         t.vel[1] -= game.gravity * DT;
         let velocity = Vector::from(t.vel);
         let (from, by) = (t.pose(), velocity * DT);
@@ -502,9 +512,13 @@ impl World {
         t.at = pose.translation.into();
         t.grounded = ground.is_some();
         t.ride = ground.map(|c| physics.colliders[c].user_data as u32);
+        let id = t.ride;
+        let lift = id.and_then(|id| find(&self.things, id)).map_or(0.0, |n| self.things[n].vel[1].max(0.0));
+        let t = &mut self.things[i];
         if t.grounded {
             t.stood = Some(tick);
-            t.vel[1] = t.vel[1].max(0.0);
+            // Slower than the lift that caught up with it means landed. Faster, and it is on its way up.
+            t.vel[1] = if t.vel[1] <= lift { 0.0 } else { t.vel[1] };
         } else if hits.iter().any(|h| h.away.y < -WALKABLE) {
             t.vel[1] = t.vel[1].min(0.0);
         }
@@ -602,7 +616,7 @@ impl World {
             for n in t.at.iter().chain(&t.vel).chain([&t.turn]).chain(t.rot.iter().flatten()).chain(&spin) {
                 b.extend(n.to_bits().to_le_bytes());
             }
-            let jump = (t.stood, t.asked);
+            let jump = (t.stood, t.asked, t.jumped);
             b.extend(format!("{} {} {:?} {jump:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
             h = hash_more(h, &b);
         }

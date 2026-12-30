@@ -29,8 +29,17 @@ fn the_command_line_fails_when_something_is_wrong() {
             .status
             .success()
     };
+    // A Mac packs hidden files with a folder, and they are not plays.
+    let copy = concat!(env!("CARGO_TARGET_TMPDIR"), "/packed");
+    std::fs::create_dir_all(format!("{copy}/plays")).unwrap();
+    for file in ["game.json", "game.rhai", "plays/win.json"] {
+        std::fs::copy(format!("games/starter/{file}"), format!("{copy}/{file}")).unwrap();
+    }
+    std::fs::write(format!("{copy}/plays/._win.json"), [0, 5, 22, 7, 255]).unwrap();
     for good in [
         &["check", "games/starter"][..],
+        &["play", copy],
+        &["guide", "move"],
         &["play", "games/starter"],
         &["play", "games/starter", "lose"],
         &["guide"],
@@ -47,6 +56,7 @@ fn the_command_line_fails_when_something_is_wrong() {
         &["plya"],
         &["guide", "nope"],
         &["play", "games/starter", "win", "--labels"],
+        &["play", "games/starter", "win", "--film", "--labels"],
         &["play", "games/starter", "win", "--film", "no/such/folder/a.png"],
     ] {
         assert!(!run(bad), "{bad:?}");

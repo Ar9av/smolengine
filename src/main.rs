@@ -42,7 +42,9 @@ fn read(folder: &str) -> Result<Files, Vec<String>> {
     let mut plays = Vec::new();
     for entry in fs::read_dir(folder.join("plays")).into_iter().flatten().flatten() {
         let path = entry.path();
-        if let Some(name) = path.file_stem().filter(|_| path.extension().is_some_and(|e| e == "json")) {
+        // A Mac adds hidden files, like `._win.json`, to folders that it packs for other systems.
+        let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        if let Some(name) = path.file_stem().filter(|_| !hidden && path.extension().is_some_and(|e| e == "json")) {
             plays.push((name.to_string_lossy().into_owned(), text(&path)?));
         }
     }

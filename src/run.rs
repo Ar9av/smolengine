@@ -101,10 +101,9 @@ struct Flight {
     tick: u32,
     from: [f32; 3],
     top: f32,
-    jumped: bool,
-    /// What it left.
-    left: Option<u32>,
-    /// The closest it came to other ground: what and where that is, how far away, and the feet above its top.
+    /// `None` when it walked off.
+    up: Option<&'static str>,
+    /// The closest it came to ground it had not been on: what and where that is, how far away, and the feet above its top.
     near: Option<(String, f32, f32)>,
 }
 
@@ -112,7 +111,10 @@ struct Flight {
 #[derive(Default)]
 struct Flights {
     now: Option<Flight>,
-    was: Option<(u32, [f32; 3], bool, Option<u32>)>,
+    /// Its id, place, speed, and whether it stood.
+    was: Option<(u32, [f32; 3], [f32; 3], bool)>,
+    /// Everything it stood on so far.
+    known: BTreeSet<u32>,
     said: Vec<String>,
 }
 
@@ -123,25 +125,30 @@ impl Flights {
         let Some(i) = i else { return self.end("then it was gone") };
         // The tick that just ran, as in the times of the keys.
         let (t, now) = (&w.things[i], w.tick - 1);
-        let was = self.was.replace((t.id, t.at, t.grounded, t.ride));
-        let Some((_, before, stood, left)) = was.filter(|was| was.0 == t.id) else { return self.end("then it was gone") };
+        let was = self.was.replace((t.id, t.at, t.vel, t.grounded));
+        self.known.extend(t.ride);
+        let Some((_, before, speed, stood)) = was.filter(|was| was.0 == t.id) else {
+            return self.end("then it was gone or the level changed");
+        };
         let apart = |a: [f32; 3], b: [f32; 3]| (0..3).map(|n| (a[n] - b[n]).powi(2)).sum::<f32>().sqrt();
-        // Further than its speed explains, with room for a lift below it.
-        let fastest = (apart(t.vel, [0.0; 3]) + 30.0) / TICKS_PER_SECOND as f32;
+        // Further than its speed explains, with room for a lift below it. Landing ends the speed, so the one before counts too.
+        let gravity = game.gravity / TICKS_PER_SECOND as f32;
+        let fastest = (apart(t.vel, [0.0; 3]).max(apart(speed, [0.0; 3]) + gravity) + 30.0) / TICKS_PER_SECOND as f32;
         if apart(t.at, before) > fastest + 0.5 {
             return self.end("then a rule put it somewhere else");
         }
         if stood && !t.grounded {
-            self.now = Some(Flight { tick: now, from: before, top: before[1], jumped: t.vel[1] > 0.0, left, near: None });
+            self.now = Some(Flight { tick: now, from: before, top: before[1], up: None, near: None });
         }
         let Some(f) = &mut self.now else { return };
-        if !f.jumped && !t.grounded && t.vel[1] > 0.0 {
-            // A jump just after the edge still counts.
-            (f.jumped, f.tick, f.from, f.top) = (true, now, before, before[1]);
+        if f.up.is_none() && !t.grounded && t.vel[1] > 0.0 {
+            // Also just after the edge. Without `jump`, a rule threw it.
+            f.up = Some(if t.jumped == Some(now) { "jumped" } else { "went up" });
+            (f.tick, f.from, f.top) = (now, before, before[1]);
         }
         f.top = f.top.max(t.at[1]);
         if !t.grounded {
-            let close = w.closest_ground(game, &sim.shared.shapes, i, f.left);
+            let close = w.closest_ground(game, &sim.shared.shapes, i, &self.known);
             if let Some((n, gap, above)) = close.filter(|c| f.near.as_ref().is_none_or(|n| c.1 < n.1)) {
                 f.near = Some((format!("{} at {}", game.kinds[w.things[n].kind].name, point(w.things[n].at)), gap, above));
             }
@@ -150,7 +157,7 @@ impl Flights {
         let on = w.things.iter().find(|o| Some(o.id) == t.ride).map_or("the ground", |o| &game.kinds[o.kind].name);
         let far = apart([t.at[0], 0.0, t.at[2]], [f.from[0], 0.0, f.from[2]]);
         // A step down is not worth a line.
-        if f.jumped || now - f.tick >= 6 {
+        if f.up.is_some() || now - f.tick >= 6 {
             let height = round(t.at[1] - f.from[1]);
             let end = match height {
                 h if h.abs() < 0.05 => String::new(),
@@ -187,8 +194,8 @@ impl Flights {
 impl Flight {
     fn start(&self) -> String {
         let at = point(self.from);
-        if self.jumped {
-            format!("jumped at tick {} from {at}: rose {}", self.tick, round(self.top - self.from[1]))
+        if let Some(up) = self.up {
+            format!("{up} at tick {} from {at}: rose {}", self.tick, round(self.top - self.from[1]))
         } else {
             format!("left the ground at tick {} from {at} without a jump", self.tick)
         }

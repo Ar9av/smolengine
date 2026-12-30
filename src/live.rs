@@ -14,6 +14,8 @@ pub struct Live {
     pub sim: Sim,
     /// What is wrong with the files or the rules. The game stands still until an edit repairs it.
     pub mistake: String,
+    /// The mistake is in the files, so starting again does not help.
+    wrong_files: bool,
     /// The rules failed in the middle of a tick, so this world cannot go on.
     broken: bool,
     json: String,
@@ -36,6 +38,7 @@ impl Live {
             sim: Sim::new(&game, 1, level)?,
             game,
             mistake: String::new(),
+            wrong_files: false,
             broken: false,
             json: json.to_string(),
             down: BTreeSet::new(),
@@ -73,7 +76,8 @@ impl Live {
     pub fn advance(&mut self, seconds: f64) -> Vec<Event> {
         let ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
         // Screens that show 60 pictures a second are never exact. Without this, some would show no tick and some two.
-        self.due += if (ticks - ticks.round()).abs() < 0.1 { ticks.round() } else { ticks };
+        let whole = ticks.round().max(1.0);
+        self.due += if (ticks - whole).abs() < 0.06 { whole } else { ticks };
         while self.due >= 1.0 {
             self.due -= 1.0;
             if self.mistake.is_empty() {
@@ -88,8 +92,11 @@ impl Live {
         std::mem::take(&mut self.sim.shared.events.borrow_mut())
     }
 
-    /// Starts the level again.
+    /// Starts the level again, unless the files need a repair first.
     pub fn restart(&mut self) {
+        if self.wrong_files {
+            return;
+        }
         let level = self.sim.world().level;
         self.start(self.game.clone(), level);
     }
@@ -106,13 +113,17 @@ impl Live {
     pub fn edit(&mut self, json: &str, rules: &str) {
         let game = match Game::parse(json, rules) {
             Ok(game) => Rc::new(game),
-            Err(e) => return self.mistake = e.join("\n"),
+            Err(e) => {
+                (self.mistake, self.wrong_files) = (e.join("\n"), true);
+                return;
+            }
         };
         let now = self.sim.snapshot();
         let goes_on = json == self.json && !self.broken && now.over.is_none();
         let name = &self.game.levels[now.level].0;
         let level = game.levels.iter().position(|l| l.0 == *name).unwrap_or(game.first);
         self.start(game, level);
+        self.wrong_files = !self.mistake.is_empty();
         if self.mistake.is_empty() {
             self.json = json.to_string();
             if goes_on {
@@ -182,6 +193,11 @@ mod tests {
         }
         assert!((119..=121).contains(&numbers(&l).0), "{}", numbers(&l).0);
         let before = numbers(&l).0;
+        for _ in 0..1000 {
+            l.advance(0.001);
+        }
+        assert!((59..=61).contains(&(numbers(&l).0 - before)), "very short frames add up");
+        let before = numbers(&l).0;
         l.advance(30.0);
         assert!(numbers(&l).0 - before <= 7);
     }
@@ -197,6 +213,8 @@ mod tests {
         l.edit(JSON, "fn one_tik(g, me) { }");
         assert!(l.mistake.contains("one_tick"), "{}", l.mistake);
         l.advance(TICK);
+        l.restart();
+        assert!(!l.mistake.is_empty(), "starting again does not hide what is wrong with the files");
         assert_eq!(numbers(&l).0, 6, "it waits for the repair");
         l.edit(JSON, RULES);
         l.advance(TICK);

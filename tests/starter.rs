@@ -61,13 +61,37 @@ fn the_report_measures_jumps_and_falls() {
     );
 }
 
+#[test]
+fn the_report_tells_falls_throws_and_teleports_apart() {
+    let story = |rules: &str, high: f32, input: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "controls": {{ "right": "D", "jump": "Space" }}, "kinds": {{
+            "player": {{ "shape": "capsule .4 1.6", "body": "character" }}, "tile": {{ "shape": "box 1 1 1", "body": "fixed" }},
+            "far": {{ "shape": "box 1 1 1", "body": "fixed" }}, "big": {{ "shape": "box 90 1 9", "body": "fixed" }} }},
+            "levels": {{ "a": [ {{ "kind": "player", "at": [0, 0.81, 0] }}, {{ "kind": "tile", "at": [0, -0.5, 0] }},
+            {{ "kind": "tile", "at": [1, -0.5, 0] }}, {{ "kind": "far", "at": [9, -0.5, 0] }},
+            {{ "kind": "big", "at": [0, {high}, 0] }} ] }} }}"#
+        );
+        let game = Rc::new(Game::parse(&json, rules).unwrap());
+        let p = Play { input: input.into(), ticks: Some(400), seed: 1, ..Play::default() };
+        play(&game, &p).unwrap().story.join("\n")
+    };
+    let walk = r#"fn player_tick(g, me) { me.vx = held("right") * 5; jump(me, "jump", 1.6); }"#;
+    let s = story(walk, -200.0, "hold right 0-60");
+    assert!(s.contains("without a jump") && s.contains("landed on big at tick") && s.contains("199.41 lower"), "{s}");
+    let s = story(walk, -900.0, "hold right 0-60; tap jump 15");
+    assert!(s.contains("player jumped at tick 15") && s.contains("far at (9, -0.5, 0)"), "not the tiles it came from: {s}");
+    let s = story("fn player_tick(g, me) { if pressed(\"jump\") { me.vy = leap(2); } }", -9.0, "tap jump 5");
+    assert!(s.contains("player went up at tick 5 from (0, 0.81, 0): rose 2, crossed 0, landed on tile"), "{s}");
+}
+
 /// Every rule in the guides is read with the game of the main guide, so that none of them can go out of date.
 #[test]
 fn the_rules_in_the_other_guides_are_right() {
     let json = include_str!("../GUIDE.md").split("```json").nth(1).unwrap().split("```").next().unwrap();
     let extra = r#""kinds": { "eye": {}, "spring": { "shape": "box 1 1 1", "body": "trigger" },
         "guard": { "shape": "box 1 1 1", "body": "moving", "fields": { "speed": 2 } },"#;
-    let json = json.replacen(r#""kinds": {"#, extra, 1);
+    let json = json.replacen(r#""kinds": {"#, extra, 1).replacen(r#""speed": 5,"#, r#""speed": 5, "hopping": false,"#, 1);
     let mut found = 0;
     for guide in [include_str!("../guide/move.md"), include_str!("../guide/look.md")] {
         for rules in guide.split("```").skip(1).step_by(2).filter(|b| b.trim_start().starts_with("fn ")) {
@@ -75,7 +99,7 @@ fn the_rules_in_the_other_guides_are_right() {
             found += 1;
         }
     }
-    assert_eq!(found, 3);
+    assert_eq!(found, 4);
 }
 
 #[test]
@@ -376,7 +400,7 @@ fn a_fraction_field_stays_a_fraction() {
 #[test]
 fn every_computer_ends_in_the_same_world() {
     let busy = (include_str!("busy/game.json"), include_str!("busy/game.rhai"), include_str!("busy/plays/long.json"));
-    for ((json, rules, text), hash) in [((JSON, RULES, WIN), 0x8135_b97c_732d_7adf), (busy, 0x7cbd_77ea_0461_5c38)] {
+    for ((json, rules, text), hash) in [((JSON, RULES, WIN), 0xdbfb_67b1_058d_89fd), (busy, 0x9ad7_f92c_88aa_8afa)] {
         let game = Rc::new(Game::parse(json, rules).unwrap());
         let r = play(&game, &Play::parse("play", text).unwrap()).unwrap();
         assert_eq!((r.hash, &r.failures), (hash, &Vec::new()), "{:016x}", r.hash);

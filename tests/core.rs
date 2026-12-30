@@ -369,6 +369,63 @@ fn a_jump_works_from_a_lift_and_stops_at_a_ceiling() {
 }
 
 #[test]
+fn a_jump_leaves_springs_teleports_and_other_controls_alone() {
+    let spring = format!(r#"{HERO}, "spring": {{ "shape": "box 1 .2 1", "body": "trigger" }}"#);
+    let things = r#"{ "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "spring", "at": [2, 0.1, 0] }"#;
+    let rules = format!(
+        "{JUMPS} fn spring_touch(g, me, other) {{ if other.kind == \"hero\" && other.vy <= 0 {{ other.vy = leap(6); }} }}"
+    );
+    for late in 0..10 {
+        let s = sim(&spring, things, &rules);
+        let thrown = (0..60).find(|_| (run(&s, "hold right 0-60", 1), s.world().things[1].vel[1] > 1.0).1).unwrap();
+        let s = sim(&spring, things, &rules);
+        let top = rise(&s, 1, &format!("hold right 0-{}; tap jump {}", thrown + 12, thrown + late), 100);
+        assert!((5.95..6.05).contains(&top), "pressed {late} ticks after the spring: {top}");
+    }
+
+    let s = sim(
+        HERO,
+        r#"{ "kind": "hero", "at": [0, 0.81, 0] }"#,
+        &format!("{JUMPS} fn floor_tick(g, me) {{ if tick() == 30 {{ let h = nearest(me, \"hero\"); h.y = 20.0; }} }}"),
+    );
+    run(&s, "tap jump 30; tap jump 33", 60);
+    assert_eq!(s.world().game[0], Value::Int(0), "no jump in the air after being put there");
+
+    // Pressed just before landing, it is the jump of that control.
+    let two = r#"fn hero_tick(g, me) { jump(me, "jump", 1.0); jump(me, "right", 3.0); }"#;
+    let hero = r#"{ "kind": "hero", "at": [0, 2.8, 0] }"#;
+    let s = sim(HERO, hero, two);
+    let landed = (0..60).find(|_| (run(&s, "", 1), s.world().things[1].grounded).1).unwrap();
+    let s = sim(HERO, hero, two);
+    let keys = format!("tap right {}", landed - 2);
+    run(&s, &keys, landed + 1);
+    let top = rise(&s, 1, &keys, 60);
+    assert!((top - 3.0).abs() < 0.01, "{top}");
+}
+
+#[test]
+fn a_fast_lift_does_not_shake_who_jumped_from_it() {
+    for speed in [-4, -1, 2, 4] {
+        let kinds = format!(r#"{HERO}, "lift": {{ "shape": "box 4 .4 4", "body": "moving" }}"#);
+        let s = sim(
+            &kinds,
+            r#"{ "kind": "hero", "at": [0, 61.21, 0] }, { "kind": "lift", "at": [0, 60.2, 0] }"#,
+            &format!("{JUMPS} fn lift_tick(g, me) {{ me.vy = {speed}; }}"),
+        );
+        // Long enough to catch up with a lift that goes down, and later short enough that a fast one does not catch the jumper.
+        run(&s, "", 60);
+        let top = rise(&s, 1, "tap jump 60", 22);
+        assert!((top - 1.6).abs() < 0.02, "lift at {speed}: {top}");
+        // Caught by the lift again, it stays there.
+        run(&s, "", 60);
+        for _ in 0..30 {
+            run(&s, "", 1);
+            assert!(s.world().things[1].grounded, "lift at {speed}");
+        }
+    }
+}
+
+#[test]
 fn rewinding_in_the_middle_of_a_jump_replays_exactly() {
     // The second press waits for the ground, so the copy must remember it.
     let keys = "hold right 0-100; tap jump 10; tap jump 54; tap jump 100";
