@@ -27,3 +27,39 @@ One fresh agent on the default model decides the gate. A smaller model gets the 
    *Check: still at tick 0 with too little score; exactly 3 higher (within 0.05) after 200 ticks with enough.*
 5. **Nest.** Every 90 ticks a nest spawns a `bat` where it stands, with never more than 3 alive.
    *Check: 3 bats at tick 400. Remove one and there are 3 again within 90 ticks.*
+
+## Results, 2026-12-30: Rhai passes, so the rules language is Rhai
+
+Measured on an Apple M4 Pro with Rhai 1.28.0, using a throwaway program that is not in this repo.
+
+| Measure | Result |
+|---|---|
+| 500 scripted things, size-optimised build | 1.4 ms per tick (median), 2.4 ms worst |
+| 500 scripted things, speed-optimised build | 0.6 ms per tick (median), 1.3 ms worst |
+| Mac program with graphics, physics, window and scripts, stripped | 3.6 MB |
+| Web build of the same, gzipped, before `wasm-bindgen` | 1.18 MB |
+| Packages in the Mac build | 141 |
+| Packages in the lock file, all platforms | 256 |
+| **Deciding agent, five rules** | **5 of 5, first try** |
+| Smaller model, five rules (information only) | 5 of 5, first try |
+
+What the program also showed:
+
+- **Rewind works only from a full copy of the physics state.** 200 falling bodies replayed from a full copy ended exactly the same. Copying only the bodies and colliders did not.
+- **Rhai reserves `spawn` and `is`.** The engine uses `create` and `kind`.
+- **Rust's own strip step fails** on Rust 1.98.0 and 1.100.1 on this Mac, because `rust-objcopy` cannot find `libLLVM.dylib`. The build only warns and leaves the program at twice its size. The size test must strip with `/usr/bin/strip`.
+- The web build compiles but has not been run in a browser.
+
+Two agents and five small rules show that the guide teaches the basics. They do not show how agents cope with a whole game; the step 3 cost test does that.
+Both agents listed what the guide left unclear, and the guide now answers it. They were tested on the version before those answers.
+
+## Limits set from this
+
+| Limit | Now | Limit |
+|---|---|---|
+| Mac program, stripped | 3.6 MB | 5 MB |
+| Web build, gzipped | 1.18 MB | 1.5 MB |
+| Packages in the Mac build | 141 | 170 |
+| Guide | under 300 words | 1,000 words |
+
+The room above today's numbers is for sound, model loading and text. A test will enforce the limits once the packages are in the engine itself.

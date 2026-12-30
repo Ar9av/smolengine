@@ -25,7 +25,7 @@
 | [sim.rs](src/sim.rs) | Seeded randomness and hashing for exact replays |
 | [world.rs](src/world.rs) | "Did you mean" errors |
 
-Next: [the gate](gate/README.md) that decides the script language. `cargo test` runs the tests.
+[The gate](gate/README.md) is done: rules are written in Rhai, and the size limits are set. Next is the world without pictures. `cargo test` runs the tests.
 
 ## License
 
