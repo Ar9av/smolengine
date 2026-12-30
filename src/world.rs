@@ -116,14 +116,9 @@ const NAMED_KEYS: [&str; 11] = ["Space", "Enter", "Tab", "Escape", "Shift", "Con
 
 impl Game {
     pub fn parse(json: &str, rules: &str) -> Result<Self, Vec<String>> {
-        let root = match serde_json::from_str(json) {
-            Ok(Json::Object(root)) => root,
-            Ok(_) => return Err(vec!["game.json: must be one { ... } object".into()]),
-            Err(e) => return Err(vec![format!("game.json: not valid JSON: {e}")]),
-        };
-        let mut r = Reader(Vec::new());
+        let (mut r, root) = Reader::open("game.json", json)?;
         let game = Self { rules: rules.to_string(), ..r.game(&root) };
-        if r.0.is_empty() { Ok(game) } else { Err(r.0) }
+        r.finish(game)
     }
 
     pub fn kind(&self, name: &str) -> Option<usize> {
@@ -135,12 +130,34 @@ impl Game {
     }
 }
 
-/// Collects mistakes instead of stopping at the first one. Each is `game.json: where: what`.
-struct Reader(Vec<String>);
+/// Collects mistakes instead of stopping at the first one. Each is `file: where: what`.
+pub(crate) struct Reader {
+    file: String,
+    pub said: Vec<String>,
+}
 
 impl Reader {
-    fn say(&mut self, at: &str, what: impl Display) {
-        self.0.push(format!("game.json: {at}: {what}"));
+    pub fn open(file: &str, json: &str) -> Result<(Self, Map<String, Json>), Vec<String>> {
+        match serde_json::from_str(json) {
+            Ok(Json::Object(root)) => Ok((Self { file: file.to_string(), said: Vec::new() }, root)),
+            Ok(_) => Err(vec![format!("{file}: must be one {{ ... }} object")]),
+            Err(e) => Err(vec![format!("{file}: not valid JSON: {e}")]),
+        }
+    }
+
+    /// The value, if nothing was wrong.
+    pub fn finish<T>(self, value: T) -> Result<T, Vec<String>> {
+        if self.said.is_empty() { Ok(value) } else { Err(self.said) }
+    }
+
+    pub fn say(&mut self, at: &str, what: impl Display) {
+        self.said.push(format!("{}: {at}: {what}", self.file));
+    }
+
+    pub fn only(&mut self, root: &Map<String, Json>, known: &[&str]) {
+        for key in root.keys().filter(|k| !known.contains(&k.as_str())) {
+            self.say(key, unknown("setting", key, known.iter().copied()));
+        }
     }
 
     /// The members of an object, after reporting any that are not in `known`.
@@ -156,7 +173,7 @@ impl Reader {
         map.iter().map(|(k, v)| (k.as_str(), v)).collect()
     }
 
-    fn list<'a>(&mut self, at: &str, v: Option<&'a Json>) -> &'a [Json] {
+    pub fn list<'a>(&mut self, at: &str, v: Option<&'a Json>) -> &'a [Json] {
         match v {
             None => &[],
             Some(Json::Array(list)) => list,
@@ -167,7 +184,7 @@ impl Reader {
         }
     }
 
-    fn number(&mut self, at: &str, v: Option<&Json>, default: f32, from: f32, to: f32) -> f32 {
+    pub fn number(&mut self, at: &str, v: Option<&Json>, default: f32, from: f32, to: f32) -> f32 {
         match v.map(|v| v.as_f64().map(|n| n as f32)) {
             None => default,
             Some(Some(n)) if (from..=to).contains(&n) => n,
@@ -178,7 +195,7 @@ impl Reader {
         }
     }
 
-    fn text<'a>(&mut self, at: &str, v: Option<&'a Json>) -> &'a str {
+    pub fn text<'a>(&mut self, at: &str, v: Option<&'a Json>) -> &'a str {
         match v {
             Some(Json::String(s)) if !s.trim().is_empty() => s,
             None => {
@@ -266,9 +283,7 @@ impl Reader {
     fn game(&mut self, root: &Map<String, Json>) -> Game {
         const KNOWN: [&str; 12] =
             ["smolgine", "name", "gravity", "controls", "game", "sounds", "look", "budget", "kinds", "first", "levels", "hud"];
-        for key in root.keys().filter(|k| !KNOWN.contains(&k.as_str())) {
-            self.say(key, unknown("setting", key, KNOWN));
-        }
+        self.only(root, &KNOWN);
         let get = |key: &str| root.get(key);
         match get("smolgine").and_then(Json::as_u64) {
             Some(1) => {}
@@ -373,6 +388,9 @@ impl Reader {
         const KNOWN: [&str; 8] = ["shape", "color", "glow", "pattern", "body", "bounce", "friction", "fields"];
         let at = format!("kinds.{name}");
         self.name(&at, name);
+        if ["won", "lost"].contains(&name) {
+            self.say(&at, "this name is taken, pick another");
+        }
         self.object(&at, Some(v), &KNOWN);
         let shape = v.get("shape").map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
         if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty()).map(|s| mesh::parse(s)) {

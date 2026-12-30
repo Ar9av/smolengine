@@ -1,0 +1,24 @@
+{
+  "smolgine": 1,
+  "name": "Busy",
+  "controls": { "left": "A", "right": "D", "jump": "Space" },
+  "game": { "hits": 0 },
+  "budget": { "script": 200000, "triangles": 300000 },
+  "kinds": {
+    "floor": { "shape": "box 60 1 60", "body": "fixed" },
+    "hero": { "shape": "capsule .4 1.6", "body": "character" },
+    "lift": { "shape": "box 4 .4 4", "body": "moving" },
+    "ball": { "shape": "sphere .3", "body": "dynamic", "bounce": 0.6 },
+    "crate": { "shape": "box .8 .8 .8", "body": "dynamic" },
+    "mote": { "shape": "sphere .1", "body": "trigger", "fields": { "home": 0.0, "hp": 3 } },
+    "maker": {}
+  },
+  "levels": {
+    "yard": [
+      { "kind": "floor", "at": [0, -0.5, 0] },
+      { "kind": "hero", "at": [-6, 0.8, 0] },
+      { "kind": "lift", "at": [6, 0.3, 0] },
+      { "kind": "maker", "at": [0, 0, 0] }
+    ]
+  }
+}

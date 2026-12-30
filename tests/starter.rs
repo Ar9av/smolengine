@@ -1,24 +1,156 @@
-//! The sample game must be valid for every part of the engine that exists.
-use smolgine::{audio::sound, mesh::shape, play::Inputs};
+//! The sample game works, and the usual mistakes in it are all reported with what to write instead.
+use smolgine::run::{Play, check, play};
+use smolgine::world::Game;
+use std::rc::Rc;
 
-/// Every string that follows `"key":` in the file, or every string value inside `"key": { ... }`.
-fn strings<'a>(json: &'a str, key: &str) -> Vec<&'a str> {
-    let marker = format!("\"{key}\": ");
-    let found = json.split(&marker).skip(1).flat_map(|rest| match rest.strip_prefix('{') {
-        Some(body) => body.split('}').next().unwrap().split('"').skip(3).step_by(4).collect(),
-        None => rest.split('"').skip(1).take(1).collect::<Vec<_>>(),
-    });
-    found.collect()
+const JSON: &str = include_str!("../games/starter/game.json");
+const RULES: &str = include_str!("../games/starter/game.rhai");
+const WIN: &str = include_str!("../games/starter/plays/win.json");
+const LOSE: &str = include_str!("../games/starter/plays/lose.json");
+
+fn plays() -> Vec<(String, String)> {
+    vec![("lose".into(), LOSE.into()), ("win".into(), WIN.into())]
+}
+
+/// The start game with one edit. The text to replace must be there.
+fn edited(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "`{from}` is not in the sample game any more");
+    text.replacen(from, to, 1)
 }
 
 #[test]
-fn shapes_sounds_and_inputs_are_valid() {
-    let game = include_str!("../games/starter/game.json");
-    let (shapes, sounds) = (strings(game, "shape"), strings(game, "sounds"));
-    assert_eq!((shapes.len(), sounds.len()), (4, 3), "{shapes:?} {sounds:?}");
-    shapes.iter().for_each(|s| drop(shape(s).unwrap()));
-    sounds.iter().for_each(|s| drop(sound(s, 48000).unwrap()));
-    for input in strings(include_str!("../games/starter/plays/lose.json"), "input") {
-        Inputs::parse(input, &["left", "right", "jump"]).unwrap();
+fn the_sample_game_is_clean_and_its_plays_pass() {
+    let said = check(JSON, RULES, &plays()).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(said.starts_with("ok: Ember Steps") && !said.contains("note"), "{said}");
+    let game = Rc::new(Game::parse(JSON, RULES).unwrap());
+    for (name, text) in plays() {
+        let r = play(&game, &Play::parse(&name, &text).unwrap()).unwrap();
+        assert!(r.failures.is_empty(), "{name}: {:?}", r.failures);
+    }
+}
+
+#[test]
+fn mistakes_in_rules_say_where_and_what_to_write() {
+    for (from, to, expected) in [
+        (
+            "coin_touch",
+            "coin_tuoch",
+            "game.rhai:11: nothing ever calls coin_tuoch: unknown rule \"coin_tuoch\", did you mean \"coin_touch\"?",
+        ),
+        ("g.score >= g.need", "g.scoer >= g.need", "game.rhai:16: unknown game field \"scoer\", did you mean \"score\"?"),
+        ("me.turn += 3.0", "me.trun += 3.0", "game.rhai:8: unknown field on coin \"trun\", did you mean \"turn\"?"),
+        ("sound(\"fall\")", "sound(\"fal\")", "game.rhai:4: unknown sound \"fal\", did you mean \"fall\"?"),
+        ("held(\"right\")", "held(\"rihgt\")", "game.rhai:2: unknown control \"rihgt\", did you mean \"right\"?"),
+        ("other.kind == \"player\"", "other.kind == \"plyer\"", "game.rhai:12: unknown kind \"plyer\", did you mean \"player\"?"),
+        ("remove(me)", "destroy(me)", "game.rhai:12: unknown function \"destroy\""),
+        ("remove(me)", "remove()", "game.rhai:12: remove takes 1 values, not 0: write remove(me)"),
+        ("lose(\"fell\")", "lose()", "game.rhai:4: lose takes 1 values, not 0: write lose(\"fell\")"),
+        ("(g, me, other)", "(g, me)", "only a touch rule has it: fn coin_touch(g, me, other)"),
+        ("coin_tick(g, me)", "coin_tick(g, me, other)", "write it as fn coin_tick(g, me)"),
+        ("fn coin_tick(g, me) {", "let speed = 3;\nfn coin_tick(g, me) {", "only functions go at the top level"),
+        ("me.turn += 3.0", "me.turn += speed", "a rule sees only its parameters"),
+        ("pressed(\"jump\") &&", "pressed(\"jump\") == 1 &&", "game.rhai:3: pressed is true or false"),
+        ("if pressed(\"jump\")", "if held(\"jump\") == true", "game.rhai:3: held(...) is 1 or 0, so write held(...) == 1"),
+        ("me.turn += 3.0", "me.turn += 3.0 ** 2", "write pow(x, 2)"),
+        ("g.score += 1;", "g.score += 1", "game.rhai:12: "),
+    ] {
+        let said = check(JSON, &edited(RULES, from, to), &plays()).expect_err(to).join("\n");
+        assert!(said.contains(expected), "`{to}` should say `{expected}`, but says:\n{said}");
+    }
+}
+
+#[test]
+fn mistakes_while_running_say_when() {
+    for (from, to, expected) in [
+        ("me.turn += 3.0", "me.turn = 1.0 / (tick() - 5)", "(in coin_tick, tick 5)"),
+        ("me.turn += 3.0", "me.turn = \"left\"", "game.rhai:8: cannot set \"turn\": needs a number"),
+        ("me.turn += 3.0", "loop { }", "this looks like a loop that never ends (in coin_tick, tick 0)"),
+        ("me.turn += 3.0", "for i in 0..9999 { me.turn += 1; }", "budget.script"),
+        ("if pressed(\"jump\") && me.grounded", "if held(\"jump\")", "write held(...) == 1"),
+    ] {
+        let said = check(JSON, &edited(RULES, from, to), &plays()).expect_err(to).join("\n");
+        assert!(said.contains(expected), "`{to}` should say `{expected}`, but says:\n{said}");
+    }
+}
+
+#[test]
+fn mistakes_in_the_game_file_say_where_and_what_to_write() {
+    for (from, to, expected) in [
+        ("\"glow\"", "\"glwo\"", "game.json: kinds.coin: unknown setting \"glwo\", did you mean \"glow\"?"),
+        (
+            "cylinder .3 .08",
+            "cylindr .3 .08",
+            "game.json: kinds.coin.shape: unknown shape \"cylindr\", did you mean \"cylinder\"?",
+        ),
+        ("capsule .4 1.6", "capsule .4", "kinds.player.shape"),
+        ("\"body\": \"character\"", "\"body\": \"charcter\"", "did you mean \"character\"?"),
+        ("\"kind\": \"coin\"", "\"kind\": \"cion\"", "game.json: levels.cave[3]: unknown kind \"cion\", did you mean \"coin\"?"),
+        ("\"at\": [0, 1, 0]", "\"at\": [0, 1]", "game.json: levels.cave[3].at: must be [x, y, z]"),
+        (
+            "\"at\": [-2, 1, 0]",
+            "\"at\": [-2, 0, 0]",
+            "game.json: levels.cave: floor at (0, -0.5, 0) starts inside player at (-2, 0, 0)",
+        ),
+        ("\"at\": [-2, 1, 0]", "\"at\": [-2, 1, 0], \"sped\": 9", "did you mean \"speed\"?"),
+        ("sine 880>1760 .15", "sin 880>1760 .15", "game.json: sounds.ping"),
+        ("{score} /", "{scoer} /", "game.json: hud[0].text: unknown game field \"scoer\", did you mean \"score\"?"),
+        ("\"first\": \"cave\"", "\"first\": \"cvae\"", "did you mean \"cave\"?"),
+        ("\"left\": \"A\"", "\"left\": \"Lft\"", "game.json: controls.left: unknown key \"Lft\", did you mean \"Left\"?"),
+        ("\"speed\": 5", "\"tag\": 5", "a word the rules language keeps for itself"),
+        ("\"speed\": 5, ", "", "unknown field on player \"speed\""),
+        ("#ff8a3d", "orange", "must be a color like \"#ff8a3d\""),
+        ("\"draws\": 50", "\"draws\": 3", "4 kinds drawn at once, over the limit of 3 (budget.draws in game.json)"),
+        ("\"name\"", "name", "game.json: not valid JSON"),
+    ] {
+        let said = check(&edited(JSON, from, to), RULES, &plays()).expect_err(to).join("\n");
+        assert!(said.contains(expected), "`{to}` should say `{expected}`, but says:\n{said}");
+    }
+}
+
+#[test]
+fn mistakes_in_plays_say_what_to_write() {
+    for (from, to, expected) in [
+        ("tap jump", "tap jmp", "plays/win.json: `tap jmp 50`: unknown control \"jmp\", did you mean \"jump\"?"),
+        ("score == 3", "scoer == 3", "plays/win.json: expect: `scoer == 3`: unknown name \"scoer\", did you mean \"score\"?"),
+        ("score == 3", "player.yy > 3", "unknown field on player \"yy\""),
+        ("score == 3", "win()", "a question can only look"),
+        ("\"until\"", "\"untill\"", "plays/win.json: untill: unknown setting \"untill\", did you mean \"until\"?"),
+    ] {
+        let said = check(JSON, RULES, &[("win".into(), edited(WIN, from, to))]).expect_err(to).join("\n");
+        assert!(said.contains(expected), "`{to}` should say `{expected}`, but says:\n{said}");
+    }
+}
+
+#[test]
+fn a_failed_play_shows_what_was_true_instead() {
+    let game = Rc::new(Game::parse(JSON, RULES).unwrap());
+    let wrong = Play {
+        input: "hold right 0-1s".into(),
+        until: Some("score == 2".into()),
+        expect: vec!["count(\"coin\") == 0".into(), "coin.y < 2".into(), "lost".into()],
+        ticks: Some(100),
+        ..Play::default()
+    };
+    let r = play(&game, &wrong).unwrap();
+    let said = r.failures.join("\n");
+    for expected in
+        ["`score == 2` was never true by tick 100", "score is 1", "count(\"coin\") is 2", "coin.y is 2.6", "compare it"]
+    {
+        assert!(said.contains(expected), "no `{expected}` in:\n{said}");
+    }
+    let stuck =
+        play(&game, &Play { input: "hold left 0-1s; hold right 1s-5s".into(), ticks: Some(400), ..Play::default() }).unwrap();
+    assert!(stuck.result.contains("lost") && stuck.end.contains("lost: fell"), "{stuck:?}");
+}
+
+/// A play must end the same way on every computer, so these numbers hold on Mac, Linux and the web alike.
+/// They change when the physics or the sample games change: then check a second system before writing the new ones.
+#[test]
+fn every_computer_ends_in_the_same_world() {
+    let busy = (include_str!("busy/game.json"), include_str!("busy/game.rhai"), include_str!("busy/plays/long.json"));
+    for ((json, rules, text), hash) in [((JSON, RULES, WIN), 0x3855_0051_2dbd_9b8f), (busy, 0xa71d_cc12_19d2_e540)] {
+        let game = Rc::new(Game::parse(json, rules).unwrap());
+        let r = play(&game, &Play::parse("play", text).unwrap()).unwrap();
+        assert_eq!((r.hash, &r.failures), (hash, &Vec::new()), "{:016x}", r.hash);
     }
 }

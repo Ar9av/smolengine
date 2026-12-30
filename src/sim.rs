@@ -320,7 +320,7 @@ impl World {
             if let Some(b) = t.body.and_then(|b| physics.bodies.get(b)) {
                 (t.at, t.vel, t.rot) = (b.translation().into(), b.linvel().into(), Some(b.rotation().to_array()));
                 let ahead = *b.rotation() * Vector::Z;
-                t.turn = ahead.x.atan2(ahead.z).to_degrees();
+                t.turn = libm::atan2f(ahead.x, ahead.z).to_degrees();
             }
         }
         for i in 0..self.things.len() {

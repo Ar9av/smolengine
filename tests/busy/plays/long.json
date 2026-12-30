@@ -1,0 +1,1 @@
+{ "input": "hold right 0-4s; tap jump 60; tap jump 200; hold left 5s-9s", "ticks": 600, "expect": ["hits > 0", "count(\"mote\") == 430"] }

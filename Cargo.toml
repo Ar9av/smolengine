@@ -7,6 +7,8 @@ description = "A tiny, agent-native 3D game engine: games are text folders that 
 publish = false
 
 [dependencies]
+# The physics engine uses this too. Each system has its own sine; this one is the same everywhere.
+libm = "=0.2.16"
 rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
 # Without the default features: their random hashing would break exact replay.
 rhai = { version = "=1.28.0", default-features = false, features = ["std", "no_time", "no_module", "internals"] }
@@ -19,6 +21,14 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Rules take most of each tick. This makes games run twice as fast for 0.8 MB, which small servers need.
+[profile.release.package.rhai]
+opt-level = 3
+
 # Physics is too slow to test without optimising it.
 [profile.dev.package."*"]
 opt-level = 2
+
+[[example]]
+name = "web"
+crate-type = ["cdylib"]

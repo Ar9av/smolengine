@@ -1,0 +1,300 @@
+//! Checking a game and playing it without pictures. Everything here works on text, so it runs anywhere.
+
+use crate::describe::{describe, point};
+use crate::mesh;
+use crate::play::{Inputs, TICKS_PER_SECOND};
+use crate::sim::{Over, Sim, Thing, What, World};
+use crate::world::{Body, Game, Reader, unknown};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+/// Ticks to wait for `until` after the last key, unless the play says otherwise.
+const PATIENCE: u32 = 600;
+/// Half an hour. A longer play is a typo.
+const LONGEST: u32 = 30 * 60 * TICKS_PER_SECOND;
+/// Holding a key this long without moving counts as stuck.
+const STUCK: u32 = TICKS_PER_SECOND;
+
+/// What to press, when to stop, and what must be true then.
+#[derive(Clone, Debug, Default)]
+pub struct Play {
+    pub input: String,
+    pub until: Option<String>,
+    pub expect: Vec<String>,
+    pub seed: u64,
+    pub level: Option<String>,
+    pub ticks: Option<u32>,
+}
+
+impl Play {
+    /// Reads a file from the `plays` folder.
+    pub fn parse(file: &str, json: &str) -> Result<Self, Vec<String>> {
+        let (mut r, root) = Reader::open(file, json)?;
+        r.only(&root, &["input", "until", "expect", "seed", "level", "ticks"]);
+        let mut whole = |key: &str, most: u64| {
+            let v = root.get(key)?;
+            let n = v.as_u64().filter(|n| *n <= most);
+            if n.is_none() {
+                r.say(key, format!("must be a whole number from 0 to {most}"));
+            }
+            n
+        };
+        let (seed, ticks) = (whole("seed", u64::MAX).unwrap_or(1), whole("ticks", LONGEST.into()));
+        let mut text = |key: &str| root.get(key).map(|v| r.text(key, Some(v)).to_string());
+        let (until, level) = (text("until"), text("level"));
+        // An empty text means pressing nothing, which is a fair thing to test.
+        let input = match root.get("input") {
+            None => String::new(),
+            Some(v) => v.as_str().map(str::to_string).unwrap_or_else(|| {
+                r.say("input", "must be text, like \"hold right 0-3s; tap jump 45\"");
+                String::new()
+            }),
+        };
+        let expect = r.list("expect", root.get("expect")).iter().map(|v| r.text("expect", Some(v)).to_string()).collect();
+        r.finish(Self { input, until, expect, seed, level, ticks: ticks.map(|t| t as u32) })
+    }
+}
+
+/// How a play went.
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    /// One line: `won at tick 212 (3.5 s)`.
+    pub result: String,
+    /// Why the play failed. Empty means it passed.
+    pub failures: Vec<String>,
+    /// Things that are allowed but usually not meant.
+    pub notes: Vec<String>,
+    /// What happened, one line each.
+    pub story: Vec<String>,
+    /// The world at the end, in words.
+    pub end: String,
+    pub hash: u64,
+    /// The most that any one tick needed.
+    pub draws: usize,
+    pub triangles: usize,
+    pub script: u64,
+}
+
+fn seconds(tick: u32) -> String {
+    format!("tick {tick} ({:.1} s)", f64::from(tick) / f64::from(TICKS_PER_SECOND))
+}
+
+/// Keeps a character's longest stretch of pressing keys and going nowhere.
+struct Walk {
+    id: u32,
+    kind: usize,
+    from: [f32; 3],
+    now: [f32; 3],
+    still: (u32, [f32; 3]),
+    longest: (u32, u32, [f32; 3]),
+}
+
+/// Plays a game from its start. An error means the play itself could not be read.
+pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
+    let actions: Vec<&str> = game.controls.iter().map(|c| c.0.as_str()).collect();
+    let input = Inputs::parse(&play.input, &actions)?;
+    let level = match &play.level {
+        None => game.first,
+        Some(name) => {
+            let known = game.levels.iter().map(|l| l.0.as_str());
+            known.clone().position(|l| l == name).ok_or_else(|| vec![unknown("level", name, known)])?
+        }
+    };
+    let sim = Sim::new(game, play.seed, level)?;
+    let until = match play.until.as_deref() {
+        None => None,
+        Some("over") => Some(sim.rules.question("won || lost != \"\"").map_err(|e| vec![e])?),
+        Some(text) => Some(sim.rules.question(text).map_err(|e| vec![format!("until: {e}")])?),
+    };
+    let questions: Vec<_> = play.expect.iter().map(|text| (text, sim.rules.question(text))).collect();
+    let wrong: Vec<String> = questions.iter().filter_map(|q| q.1.as_ref().err()).map(|e| format!("expect: {e}")).collect();
+    if !wrong.is_empty() {
+        return Err(wrong);
+    }
+    let last = play.ticks.unwrap_or(input.end().saturating_add(if until.is_some() { PATIENCE } else { TICKS_PER_SECOND }));
+    if last > LONGEST {
+        return Err(vec![format!("this play lasts {}, the limit is {}", seconds(last), seconds(LONGEST))]);
+    }
+
+    let mut r = Report::default();
+    let triangles: Vec<usize> = game
+        .kinds
+        .iter()
+        .map(|k| k.shape.as_ref().and_then(|s| mesh::shape(s).ok()).map_or(0, |m| m.indices.len() / 3))
+        .collect();
+    let watch =
+        |t: &Thing, tick| Walk { id: t.id, kind: t.kind, from: t.at, now: t.at, still: (tick, t.at), longest: (0, 0, t.at) };
+    let walks_here = |w: &World| -> Vec<Walk> {
+        w.things.iter().filter(|t| game.kinds[t.kind].body == Body::Character).map(|t| watch(t, w.tick)).collect()
+    };
+    let mut walks = walks_here(&sim.world());
+    let mut reached = false;
+    let mut lost_things = BTreeSet::new();
+    let mut levels = vec![level];
+    while !reached && sim.world().over.is_none() && sim.world().tick < last {
+        let tick = sim.world().tick;
+        let keys = input.keys(tick);
+        let pressing = !keys.held.is_empty();
+        if let Err(e) = sim.step(keys) {
+            r.failures.push(e);
+            break;
+        }
+        r.script = r.script.max(sim.shared.steps.get());
+        if let Some(until) = &until {
+            match sim.rules.is_true(until) {
+                Ok(yes) => reached = yes,
+                Err(e) => {
+                    r.failures.push(format!("until: `{}`: {e}", play.until.as_deref().unwrap_or_default()));
+                    break;
+                }
+            }
+        }
+        let w = sim.world();
+        if levels.last() != Some(&w.level) {
+            levels.push(w.level);
+            r.story.push(format!("level \"{}\" at {}", game.levels[w.level].0, seconds(w.tick)));
+            walks = walks_here(&w);
+        }
+        let shown: Vec<usize> = w.things.iter().filter(|t| triangles[t.kind] > 0).map(|t| t.kind).collect();
+        r.draws = r.draws.max(shown.iter().collect::<BTreeSet<_>>().len());
+        r.triangles = r.triangles.max(shown.iter().map(|k| triangles[*k]).sum());
+        for t in &w.things {
+            if t.at[1] < -1000.0 && lost_things.insert(t.kind) {
+                r.notes.push(format!("a {} fell out of the world at {}", game.kinds[t.kind].name, seconds(w.tick)));
+            }
+            if game.kinds[t.kind].body != Body::Character {
+                continue;
+            }
+            let Some(walk) = walks.iter_mut().find(|k| k.id == t.id) else {
+                walks.push(watch(t, w.tick));
+                continue;
+            };
+            walk.now = t.at;
+            if !pressing || (0..3).any(|k| (t.at[k] - walk.still.1[k]).abs() > 0.05) {
+                walk.still = (w.tick, t.at);
+            }
+            if w.tick - walk.still.0 > walk.longest.1 - walk.longest.0 {
+                walk.longest = (walk.still.0, w.tick, t.at);
+            }
+        }
+    }
+
+    let w = sim.world();
+    r.result = match &w.over {
+        Some(Over::Won) => format!("won at {}", seconds(w.tick)),
+        Some(Over::Lost(why)) => format!("lost at {}: {why}", seconds(w.tick)),
+        None if r.failures.is_empty() => format!("still playing at {}", seconds(w.tick)),
+        None => format!("stopped at {}", seconds(w.tick)),
+    };
+    if r.failures.is_empty() {
+        if let Some(until) = play.until.as_ref().filter(|_| !reached) {
+            let now = if until == "over" { "nobody won or lost".into() } else { sim.rules.parts(until) };
+            r.failures.push(format!("until: `{until}` was never true by {}: {now}", seconds(w.tick)));
+        }
+        for (text, question) in &questions {
+            let Ok(question) = question else { continue };
+            match sim.rules.is_true(question) {
+                Ok(true) => {}
+                Ok(false) => r.failures.push(format!("expect: `{text}` is false: {}", sim.rules.parts(text))),
+                Err(e) => r.failures.push(format!("expect: `{text}`: {e}")),
+            }
+        }
+        if r.script > game.budget.script {
+            r.failures.push(over_budget("script steps in one tick", r.script, game.budget.script, "script"));
+        }
+    }
+    if matches!(w.over, Some(Over::Lost(_))) && w.tick <= TICKS_PER_SECOND {
+        r.notes.push("lost within the first second: does the player start in danger?".into());
+    }
+    for k in &walks {
+        let name = &game.kinds[k.kind].name;
+        r.story.push(format!("{name} went from {} to {}", point(k.from), point(k.now)));
+        let (from, to, at) = k.longest;
+        if to - from >= STUCK {
+            r.notes.push(format!("{name} did not move from tick {from} to {to} at {}, while a key was held", point(at)));
+        }
+    }
+    r.story.extend(events(game, &sim, &w));
+    (r.end, r.hash) = (describe(game, &w), w.hash());
+    Ok(r)
+}
+
+/// Sounds, creations, removals and printed lines, each group on one line.
+fn events(game: &Game, sim: &Sim, w: &World) -> Vec<String> {
+    let mut groups: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut printed = Vec::new();
+    for e in sim.shared.events.borrow().iter() {
+        let what = match &e.what {
+            What::Sound(name) => format!("sound \"{name}\""),
+            What::Created(kind) => format!("created {}", game.kinds[*kind].name),
+            What::Removed(kind) => format!("removed {}", game.kinds[*kind].name),
+            What::Burst(_) => "burst".to_string(),
+            What::Print(text) => {
+                printed.push(format!("printed at tick {}: {text}", e.tick));
+                continue;
+            }
+        };
+        groups.entry(what).or_default().push(e.tick);
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (what, ticks) in groups {
+        let some: Vec<String> = ticks.iter().take(8).map(u32::to_string).collect();
+        let more = if ticks.len() > 8 { format!(" and {} more times", ticks.len() - 8) } else { String::new() };
+        out.push(format!("{what} at tick {}{more}", some.join(", ")));
+    }
+    let hidden = printed.len().saturating_sub(20);
+    out.extend(printed.into_iter().take(20));
+    if hidden > 0 {
+        out.push(format!("and {hidden} more printed lines before tick {}", w.tick));
+    }
+    out
+}
+
+fn over_budget(what: &str, used: impl std::fmt::Display, limit: impl std::fmt::Display, key: &str) -> String {
+    format!("{used} {what}, over the limit of {limit} (budget.{key} in game.json)")
+}
+
+/// Finds every mistake it can: in the files, in how each level starts, and in one second of each level without any keys.
+/// `plays` are the files of the `plays` folder: name and content.
+pub fn check(json: &str, rules: &str, plays: &[(String, String)]) -> Result<String, Vec<String>> {
+    let game = Rc::new(Game::parse(json, rules)?);
+    let mut wrong = Vec::new();
+    let mut notes = Vec::new();
+    let mut most = (0, 0, 0);
+    for (i, (name, _)) in game.levels.iter().enumerate() {
+        // A mistake in the rules is the same in every level.
+        let sim = Sim::new(&game, 1, i)?;
+        let start = sim.world();
+        for (a, b) in start.stuck_together(&game, &sim.shared.shapes) {
+            let show = |i: usize| format!("{} at {}", game.kinds[start.things[i].kind].name, point(start.things[i].at));
+            wrong.push(format!("game.json: levels.{name}: {} starts inside {}", show(a), show(b)));
+        }
+        let idle = Play { seed: 1, level: Some(name.clone()), ticks: Some(TICKS_PER_SECOND), ..Play::default() };
+        let r = play(&game, &idle)?;
+        wrong.extend(r.failures.into_iter().map(|e| format!("level \"{name}\": {e}")));
+        notes.extend(r.notes.into_iter().map(|n| format!("note: level \"{name}\": {n}")));
+        most = (most.0.max(r.draws), most.1.max(r.triangles), most.2.max(r.script));
+    }
+    let b = &game.budget;
+    if most.0 > b.draws {
+        wrong.push(over_budget("kinds drawn at once", most.0, b.draws, "draws"));
+    }
+    if most.1 > b.triangles {
+        wrong.push(over_budget("triangles", most.1, b.triangles, "triangles"));
+    }
+    for (name, text) in plays {
+        let file = format!("plays/{name}.json");
+        // Zero ticks: reads the keys and the questions, but plays nothing.
+        let read = Play::parse(&file, text).and_then(|p| {
+            let dry = Play { ticks: Some(0), ..p };
+            play(&game, &dry).map(drop).map_err(|e| e.into_iter().map(|e| format!("{file}: {e}")).collect())
+        });
+        wrong.extend(read.err().into_iter().flatten());
+    }
+    if !wrong.is_empty() {
+        return Err(wrong.into_iter().chain(notes).collect());
+    }
+    let used =
+        format!("{}/{} draws, {}/{} triangles, {}/{} script steps", most.0, b.draws, most.1, b.triangles, most.2, b.script);
+    Ok([vec![format!("ok: {} ({used})", game.name)], notes].concat().join("\n"))
+}

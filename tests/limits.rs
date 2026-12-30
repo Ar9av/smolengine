@@ -1,0 +1,50 @@
+//! The limits that are quick to check. limits.sh checks the ones that need release builds.
+use std::process::Command;
+
+#[test]
+fn the_guide_stays_short() {
+    let words = include_str!("../GUIDE.md").split_whitespace().count();
+    assert!(words <= 1000, "{words} words");
+}
+
+#[test]
+fn the_packages_stay_few() {
+    let tree =
+        ["tree", "--offline", "--target", "aarch64-apple-darwin", "--edges", "normal", "--prefix", "none", "--format", "{p}"];
+    let out = Command::new(env!("CARGO")).args(tree).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let packages: std::collections::BTreeSet<&str> = text.lines().map(|l| l.trim_end_matches(" (*)")).collect();
+    assert!((2..=170).contains(&packages.len()), "{} packages", packages.len());
+}
+
+/// Agents and build servers see only the exit code.
+#[test]
+fn the_command_line_fails_when_something_is_wrong() {
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_smolgine"))
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    for good in [
+        &["check", "games/starter"][..],
+        &["play", "games/starter"],
+        &["play", "games/starter", "lose"],
+        &["guide"],
+        &["play", "games/starter", "hold right 0-9"],
+    ] {
+        assert!(run(good), "{good:?}");
+    }
+    for bad in [
+        &["check", "games"][..],
+        &["check"],
+        &["play", "games/starter", "nope"],
+        &["play", "games/starter", "", "--until", "won"],
+        &["plya"],
+    ] {
+        assert!(!run(bad), "{bad:?}");
+    }
+}

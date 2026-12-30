@@ -108,9 +108,41 @@ fn missing_game(game: &Game, name: &str) -> String {
     format!("{} (declare fields in game.json under game)", unknown("game field", name, game.fields.iter().map(|f| f.0.as_str())))
 }
 
+type One = fn(f64) -> f64;
+type Two = fn(f64, f64) -> f64;
+const ONE_NUMBER: [(&str, One); 16] = [
+    ("sin", libm::sin),
+    ("cos", libm::cos),
+    ("tan", libm::tan),
+    ("asin", libm::asin),
+    ("acos", libm::acos),
+    ("atan", libm::atan),
+    ("sinh", libm::sinh),
+    ("cosh", libm::cosh),
+    ("tanh", libm::tanh),
+    ("asinh", libm::asinh),
+    ("acosh", libm::acosh),
+    ("atanh", libm::atanh),
+    ("exp", libm::exp),
+    ("ln", libm::log),
+    ("log", libm::log10),
+    ("sqrt", libm::sqrt),
+];
+const TWO_NUMBERS: [(&str, Two); 4] =
+    [("atan", libm::atan2), ("hypot", libm::hypot), ("pow", libm::pow), ("log", |x, base| libm::log(x) / libm::log(base))];
+
 fn engine(s: &Rc<Shared>) -> Engine {
     let mut e = Engine::new();
     e.set_strict_variables(true).set_fail_on_invalid_map_property(true).disable_symbol("eval");
+    // The language would ask the system for these, and each system rounds them differently.
+    e.disable_symbol("**").disable_symbol("**=");
+    for (name, f) in ONE_NUMBER {
+        e.register_fn(name, move |x: f64| f(x)).register_fn(name, move |x: i64| f(x as f64));
+    }
+    for (name, f) in TWO_NUMBERS {
+        e.register_fn(name, move |x: f64, y: f64| f(x, y));
+        e.register_fn(name, move |x: Dynamic, y: Dynamic| -> Res<f64> { Ok(f(number(&x)?, number(&y)?)) });
+    }
     e.register_type_with_name::<Me>("thing").register_type_with_name::<G>("game");
     e.register_fn("==", |a: Me, b: Me| a == b).register_fn("!=", |a: Me, b: Me| a != b);
 
@@ -277,8 +309,10 @@ impl Rules {
         let engine = engine(shared);
         let ast = engine.compile(&shared.game.rules).map_err(|e| {
             let hint = match e.err_type() {
+                rhai::ParseErrorType::VariableUndefined(name) if name == "other" => " (only a touch rule has it: fn coin_touch(g, me, other))",
                 rhai::ParseErrorType::VariableUndefined(_) => " (a rule sees only its parameters and its own `let`s; keep shared values in game.json under game, and read them as g.name)",
                 rhai::ParseErrorType::Reserved(_) => " (the language keeps this word for itself)",
+                other if other.to_string().contains("'**") => " (write pow(x, 2))",
                 _ => "",
             };
             vec![line(e.position(), format!("{}{hint}", e.err_type()))]
@@ -344,9 +378,37 @@ impl Rules {
     }
 
     pub fn answer(&self, question: &AST) -> Result<Dynamic, String> {
-        let answer = self.engine.eval_ast_with_scope::<Dynamic>(&mut self.names(), question).map_err(|e| explain(*e).1);
+        self.shared.steps.set(0);
+        let answer = self.engine.eval_ast_with_scope::<Dynamic>(&mut self.names(), question);
         self.shared.call.set(0);
-        answer
+        answer.map_err(|e| explain(*e).1).map_err(|e| if e.contains("'()'") { "no thing of that kind is left".into() } else { e })
+    }
+
+    /// Whether a question is true now.
+    pub fn is_true(&self, question: &AST) -> Result<bool, String> {
+        let answer = self.answer(question)?;
+        answer.as_bool().map_err(|_| {
+            let hint = if answer.is_string() {
+                ", so compare it: lost == \"fell\", or lost != \"\" for any reason"
+            } else {
+                ", so compare it"
+            };
+            format!("this is {}, not true or false{hint}", shown(&answer))
+        })
+    }
+
+    /// What the parts of a question are now, to show why it is not true: `score is 1, lost is "fell"`.
+    pub fn parts(&self, text: &str) -> String {
+        let mut out: Vec<String> = Vec::new();
+        for part in text.split(['=', '<', '>', '!', '&', '|']).map(str::trim).filter(|p| p.contains(char::is_alphabetic)) {
+            let value = self.question(part).and_then(|q| self.answer(&q));
+            if let Some(v) =
+                value.ok().map(|v| format!("{part} is {}", shown(&v))).filter(|v| !part.starts_with('"') && !out.contains(v))
+            {
+                out.push(v);
+            }
+        }
+        out.join(", ")
     }
 
     /// What a question can name: game fields, `won`, `lost`, and each kind that has a thing alive (the first one).
@@ -362,6 +424,16 @@ impl Rules {
         scope.push("won", w.over == Some(Over::Won));
         scope.push("lost", if let Some(Over::Lost(why)) = &w.over { why.clone() } else { String::new() });
         scope
+    }
+}
+
+fn shown(v: &Dynamic) -> String {
+    match (v.as_immutable_string_ref(), v.as_float()) {
+        (Ok(text), _) => format!("\"{}\"", *text),
+        (_, Ok(n)) => Value::Float(n).to_string(),
+        _ if v.is::<Me>() => "a thing".into(),
+        _ if v.is_unit() => "nothing".into(),
+        _ => v.to_string(),
     }
 }
 
@@ -424,7 +496,7 @@ const CALLS: [(&str, &str, &[Names]); 15] = [
 const LANGUAGE: &str = " E PI abs acos acosh all append as_string asin asinh atan atanh bits blob bytes call ceiling chars chop clear contains cos \
 cosh crop curry debug dedup drain end ends_with exp extract fill_with filter find find_map floor for_each fraction get get_bit get_bits hypot \
 index_of insert int is_anonymous is_def_fn is_def_var is_empty is_even is_exclusive is_finite is_inclusive is_infinite is_nan is_odd is_shared \
-is_zero keys len ln log make_lower make_upper map max min mixin name order order_by order_desc pad parse_float parse_int pop print push range \
+is_zero keys len ln log make_lower make_upper map max min mixin name order order_by order_desc pad parse_float parse_int pop pow print push range \
 reduce reduce_rev remove replace retain reverse round set set_bit set_bits shift sign sin sinh some sort sort_by sort_desc splice split \
 split_rev sqrt start starts_with sub_string take tan tanh to_array to_binary to_chars to_debug to_degrees to_float to_hex to_int to_lower \
 to_octal to_radians to_string to_upper trim truncate type_of values zip Fn ";
@@ -583,7 +655,8 @@ impl Reading<'_> {
             return;
         };
         if args.len() != given {
-            if !in_language(name) {
+            // Lists have their own `remove` and `all`, which take more.
+            if !in_language(name) || given < args.len() {
                 self.out.push(line(at, format!("{name} takes {} values, not {given}: write {form}", args.len())));
             }
             return;

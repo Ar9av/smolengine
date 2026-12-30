@@ -77,7 +77,7 @@ fn parse_step(step: &str, actions: &[&str]) -> Result<Span, String> {
         return Err("write `hold <action> <from>-<to>` or `tap <action> <tick>`, and put `;` between steps".into());
     };
     if !actions.contains(&action) {
-        return Err(unknown("action", action, actions.iter().copied()));
+        return Err(unknown("control", action, actions.iter().copied()));
     }
     let (from, to) = match verb {
         "tap" => {

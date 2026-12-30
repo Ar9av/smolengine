@@ -1,0 +1,100 @@
+# Smolgine guide
+
+A game is a folder of text:
+
+- `game.json`: what exists, and where
+- `game.rhai`: the rules
+- `plays/<name>.json`: recorded plays that show the game works
+
+Work in a loop: edit, then `smolgine check <folder>` (finds mistakes), then `smolgine play <folder> "hold right 0-3s; tap jump 45"` (plays it and says what happened, in words). `smolgine play <folder>` runs every recorded play.
+
+## game.json
+
+```json
+{
+  "smolgine": 1,
+  "name": "Ember Steps",
+  "controls": { "left": "A", "right": "D", "jump": "Space" },
+  "game": { "score": 0, "need": 3 },
+  "sounds": { "ping": "sine 880>1760 .15" },
+  "kinds": {
+    "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 8 } },
+    "coin": { "shape": "cylinder .3 .08", "color": "#ffd34d", "glow": 2, "body": "trigger" },
+    "floor": { "shape": "box 6 1 4", "color": "#4a5068", "pattern": "bricks", "body": "fixed" }
+  },
+  "levels": {
+    "cave": [
+      { "kind": "floor", "at": [0, -0.5, 0] },
+      { "kind": "player", "at": [-2, 0.8, 0], "speed": 6 },
+      { "kind": "coin", "at": [0, 1, 0] }
+    ]
+  },
+  "hud": [{ "text": "{score} / {need}", "at": "top left" }]
+}
+```
+
+- `at` is the centre of the shape: x right, y up, z toward the viewer. This floor's top is at 0, so the player stands at 0.8.
+- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `capsule <radius> <height>`, `cylinder <radius> <height>`, `cone <radius> <height>`, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `plane <width> <depth>`.
+- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. `none` (no shape needed) only runs rules.
+- `bounce` 0 to 1 and `friction` are for `dynamic` bodies.
+- `gravity` is 20 unless set. A jump with `vy = 8` rises 8 * 8 / (2 * 20) = 1.6 units and lasts 0.8 seconds.
+- `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
+- With more than one level, `"first": "cave"` names the one to start in.
+- Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has no hertz.
+- `budget` limits one tick: `{ "draws": 100, "triangles": 200000, "script": 50000 }`.
+
+## Rules
+
+A function named `<kind>_<event>` runs by itself:
+
+- `coin_start(g, me)` once, just before its first tick
+- `coin_tick(g, me)` 60 times a second, for each coin
+- `coin_touch(g, me, other)` on every tick that something touches a coin; the other thing's touch rule runs too
+
+Each tick runs the tick rules, then moves everything, then runs the touch rules.
+
+`g` is the game, `me` is the thing the rule is for, `other` is what it touches. Set a field and it is saved:
+`g.score += 1;` `other.hp -= 1;` `me.y = 2.0;`. An unknown name is an error.
+
+Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second), `turn` (degrees), `grounded` (true or false).
+
+| Write | Get |
+|---|---|
+| `held("right")` | 1 or 0, so test it with `== 1` |
+| `pressed("jump")` | true only on the tick it goes down |
+| `create("bat", x, y, z)`, `remove(me)` | work at once; `create` gives the new thing |
+| `count("bat")`, `all("bat")` | how many, and a list for `for b in all("bat") { ... }` |
+| `nearest(me, "bat")` | the closest one, or `()` if there is none |
+| `distance(me, other)` | between their centres |
+| `sound("ping")`, `burst(me)` | a sound, a puff of sparks |
+| `win()`, `lose("why")` | the tick finishes and the game stops |
+| `level("cave")` | goes there after this tick; `g` keeps its values |
+| `tick()`, `random()` | ticks since the start (the first is 0); a number from 0 to 1 |
+| `print("x is " + me.x)` | shows up in the report of `play` |
+
+The language is Rhai, close to JavaScript and Rust:
+
+```
+fn player_tick(g, me) {
+  me.vx = (held("right") - held("left")) * me.speed;
+  if pressed("jump") && me.grounded { me.vy = me.jump; }
+  if me.y < -6 { lose("fell"); }
+}
+
+fn coin_touch(g, me, other) {
+  if other.kind == "player" { g.score += 1; sound("ping"); remove(me); }
+}
+```
+
+`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. Whole numbers and fractions mix freely, but `7 / 2` is `3`: write `7.0 / 2`. For powers write `pow(x, 2)`; `sin` and `cos` take radians. Angles in `turn` are degrees.
+
+## Plays
+
+```json
+{ "input": "hold right 0-5s; tap jump 50", "until": "over", "expect": ["won", "score == 3"] }
+```
+
+- Times are ticks (60 a second), or seconds with an `s`. Put `;` between steps.
+- `until` stops the play when it is true, and fails if it never is. `"over"` means won or lost.
+- `expect` must be true at the end. Questions can use game fields, `won`, `lost` (the reason, or `""`), the first thing of a kind (`player.y > 2`), and `count("coin")`.
+- Also: `seed`, `level`, `ticks` (the most to run). The same play always ends the same way, on every computer.

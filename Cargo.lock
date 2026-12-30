@@ -691,6 +691,7 @@ dependencies = [
 name = "smolgine"
 version = "0.0.1"
 dependencies = [
+ "libm",
  "rapier3d",
  "rhai",
  "serde_json",

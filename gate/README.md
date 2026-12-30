@@ -62,4 +62,4 @@ Both agents listed what the guide left unclear, and the guide now answers it. Th
 | Packages in the Mac build | 141 | 170 |
 | Guide | under 300 words | 1,000 words |
 
-The room above today's numbers is for sound, model loading and text. A test will enforce the limits once the packages are in the engine itself.
+The room above today's numbers is for sound, model loading and text. [tests/limits.sh](../tests/limits.sh) and [tests/limits.rs](../tests/limits.rs) enforce the limits. The current numbers are in the [README](../README.md).

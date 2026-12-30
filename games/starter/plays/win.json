@@ -1,0 +1,1 @@
+{ "input": "hold right 0-5s; tap jump 50", "until": "over", "expect": ["won", "score == 3"] }
