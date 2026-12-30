@@ -10,14 +10,15 @@ trap 'rm -rf "$work"' EXIT
 # Rust's own strip step fails on some Mac toolchains, so the Mac program is stripped here.
 cargo build -q --release --config profile.release.strip=false & mac=$!
 cargo build -q --release --target x86_64-unknown-linux-musl --target-dir target/linux & linux=$!
-cargo build -q --release --target wasm32-unknown-unknown --target-dir target/web --example web & web=$!
+cargo build -q --release --target wasm32-unknown-unknown --target-dir target/web --example web --example web_draw & web=$!
 wait $mac; wait $linux; wait $web
 
 cp target/release/smolengine "$work/smolengine"
 /usr/bin/strip "$work/smolengine" 2>/dev/null
 codesign -s - -f "$work/smolengine" 2>/dev/null
 wasm=target/web/wasm32-unknown-unknown/release/examples/web.wasm
-gzip -9c $wasm > "$work/web.gz"
+# The one with graphics needs a browser, so it only counts for the size.
+gzip -9c ${wasm%web.wasm}web_draw.wasm > "$work/web.gz"
 
 failed=0
 limit() { # name, value, limit
@@ -34,7 +35,12 @@ limit "one tick of 500 things, microseconds" "$(awk '/ user / {print int($3 * 10
 "$work/smolengine" play games/starter win > "$work/starter"
 mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" | tr '\n' ' ')
 theirs=$(node -e '
-  const wasm = new WebAssembly.Instance(new WebAssembly.Module(require("fs").readFileSync(process.argv[1])), {});
+  const module = new WebAssembly.Module(require("fs").readFileSync(process.argv[1]));
+  // Some packages ask for browser functions. Playing must not need any, so each one here only fails.
+  const browser = {};
+  for (const { module: from, name } of WebAssembly.Module.imports(module))
+    (browser[from] ??= {})[name] = () => { throw new Error("a play called the browser: " + name) };
+  const wasm = new WebAssembly.Instance(module, browser);
   for (const play of ["busy", "starter"])
     process.stdout.write(BigInt.asUintN(64, wasm.exports[play]()).toString(16).padStart(16, "0") + " ");' $wasm)
 if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end both plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi

@@ -72,7 +72,33 @@ pub struct Kind {
     pub body: Body,
     pub bounce: f32,
     pub friction: f32,
+    pub paint: Paint,
     pub fields: Fields,
+}
+
+/// How a kind looks. Colors are linear light, not the numbers of the `#rrggbb` text.
+#[derive(Clone, Copy, Debug)]
+pub struct Paint {
+    pub color: [f32; 3],
+    pub glow: f32,
+    pub metal: f32,
+    pub rough: f32,
+    /// How far its light reaches. 0 is no light.
+    pub light: f32,
+    /// 0 is plain, the rest count from the start of `PATTERNS`.
+    pub pattern: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Look {
+    /// Where the sunlight comes from.
+    pub sun: [f32; 3],
+    pub sky: [f32; 3],
+    /// The distance at which most of a thing is hidden. 0 is no fog.
+    pub fog: f32,
+    /// Where the camera is, seen from what it follows.
+    pub camera: Option<[f32; 3]>,
+    pub follow: Option<usize>,
 }
 
 /// One thing in a level, as written.
@@ -99,6 +125,7 @@ pub struct Game {
     pub controls: Vec<(String, Vec<String>)>,
     pub fields: Fields,
     pub sounds: Vec<(String, String)>,
+    pub look: Look,
     pub budget: Budget,
     pub kinds: Vec<Kind>,
     pub levels: Vec<(String, Vec<Place>)>,
@@ -111,7 +138,7 @@ pub struct Game {
 /// What every thing has, on top of its declared fields.
 pub const BUILT_IN: [&str; 9] = ["x", "y", "z", "vx", "vy", "vz", "turn", "kind", "grounded"];
 const ANCHORS: [&str; 9] = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"];
-const PATTERNS: [&str; 1] = ["bricks"];
+const PATTERNS: [&str; 3] = ["bricks", "checks", "stripes"];
 const NAMED_KEYS: [&str; 11] = ["Space", "Enter", "Tab", "Escape", "Shift", "Control", "Alt", "Left", "Right", "Up", "Down"];
 
 impl Game {
@@ -223,15 +250,18 @@ impl Reader {
         }
     }
 
-    fn color(&mut self, at: &str, v: Option<&Json>) {
-        let Some(v) = v else { return };
-        let hex = v
-            .as_str()
-            .and_then(|s| s.strip_prefix('#'))
-            .is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-        if !hex {
+    fn color(&mut self, at: &str, v: Option<&Json>, default: [f32; 3]) -> [f32; 3] {
+        let Some(v) = v else { return default };
+        let hex =
+            v.as_str().and_then(|s| s.strip_prefix('#')).filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        let Some(n) = hex.and_then(|h| u32::from_str_radix(h, 16).ok()) else {
             self.say(at, "must be a color like \"#ff8a3d\"");
-        }
+            return default;
+        };
+        [n >> 16, n >> 8, n].map(|c| {
+            let c = (c & 255) as f32 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        })
     }
 
     fn one_of(&mut self, at: &str, what: &str, v: Option<&Json>, known: &[&str]) {
@@ -323,16 +353,6 @@ impl Reader {
             sounds.push((name.to_string(), text.to_string()));
         }
 
-        let look = get("look");
-        self.object("look", look, &["sun", "sky", "fog"]);
-        if let Some(sun) = look.and_then(|l| l.get("sun"))
-            && self.position("look.sun", Some(sun)) == [0.0; 3]
-        {
-            self.say("look.sun", "is where the sunlight comes from, like [-1, 2, 1], and cannot be all 0");
-        }
-        self.color("look.sky", look.and_then(|l| l.get("sky")));
-        self.number("look.fog", look.and_then(|l| l.get("fog")), 0.0, 0.0, 10000.0);
-
         let budget = get("budget");
         self.object("budget", budget, &["draws", "triangles", "script"]);
         let mut limit = |key: &str, default: f32, most: f32| {
@@ -352,6 +372,8 @@ impl Reader {
         if kinds.is_empty() {
             self.say("kinds", "a game needs at least one kind of thing");
         }
+
+        let look = self.look(get("look"), &kinds);
 
         let mut levels = Vec::new();
         for (name, v) in self.object("levels", get("levels"), &[]) {
@@ -388,14 +410,48 @@ impl Reader {
                     self.say(&format!("{at}.text"), unknown("game field", name, fields.iter().map(|f| f.0.as_str())));
                 }
             }
+            if let Some(c) = text.chars().find(|c| !crate::text::can_show(*c)) {
+                self.say(&format!("{at}.text"), format!("'{c}' cannot be drawn: use plain English letters, digits and signs"));
+            }
             self.one_of(&format!("{at}.at"), "place", v.get("at"), &ANCHORS);
             hud.push((text.to_string(), v.get("at").and_then(Json::as_str).unwrap_or("top left").to_string()));
         }
-        Game { name, gravity, controls, fields, sounds, budget, kinds, levels, first, hud, rules: String::new() }
+        Game { name, gravity, controls, fields, sounds, look, budget, kinds, levels, first, hud, rules: String::new() }
+    }
+
+    fn look(&mut self, v: Option<&Json>, kinds: &[Kind]) -> Look {
+        self.object("look", v, &["sun", "sky", "fog", "camera", "follow"]);
+        let get = |key: &str| v.and_then(|l| l.get(key));
+        let mut away = |key: &str, what: &str| {
+            let at = format!("look.{key}");
+            let p = get(key).map(|p| self.position(&at, Some(p)))?;
+            if p == [0.0; 3] {
+                self.say(&at, format!("is where {what}, and cannot be all 0"));
+            }
+            Some(p)
+        };
+        let sun = away("sun", "the sunlight comes from, like [-1, 2, 1]").unwrap_or([-1.0, 2.0, 1.0]);
+        let camera = away("camera", "the camera is, seen from what it follows, like [0, 4, 14]");
+        let follow = get("follow").and_then(|f| {
+            let name = self.text("look.follow", Some(f));
+            let found = kinds.iter().position(|k| k.name == name);
+            if found.is_none() && !name.is_empty() {
+                self.say("look.follow", unknown("kind", name, kinds.iter().map(|k| k.name.as_str())));
+            }
+            found
+        });
+        Look {
+            sun,
+            sky: self.color("look.sky", get("sky"), [0.25, 0.47, 0.73]),
+            fog: self.number("look.fog", get("fog"), 0.0, 0.0, 10000.0),
+            camera,
+            follow,
+        }
     }
 
     fn kind(&mut self, name: &str, v: &Json) -> Kind {
-        const KNOWN: [&str; 8] = ["shape", "color", "glow", "pattern", "body", "bounce", "friction", "fields"];
+        const KNOWN: [&str; 11] =
+            ["shape", "color", "glow", "metal", "rough", "light", "pattern", "body", "bounce", "friction", "fields"];
         let at = format!("kinds.{name}");
         self.name(&at, name);
         if ["won", "lost"].contains(&name) {
@@ -409,9 +465,15 @@ impl Reader {
         if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty()).map(|s| mesh::parse(s)) {
             self.say(&format!("{at}.shape"), e);
         }
-        self.color(&format!("{at}.color"), v.get("color"));
-        self.number(&format!("{at}.glow"), v.get("glow"), 0.0, 0.0, 100.0);
         self.one_of(&format!("{at}.pattern"), "pattern", v.get("pattern"), &PATTERNS);
+        let paint = Paint {
+            color: self.color(&format!("{at}.color"), v.get("color"), [0.6; 3]),
+            glow: self.number(&format!("{at}.glow"), v.get("glow"), 0.0, 0.0, 100.0),
+            metal: self.number(&format!("{at}.metal"), v.get("metal"), 0.0, 0.0, 1.0),
+            rough: self.number(&format!("{at}.rough"), v.get("rough"), 0.7, 0.0, 1.0),
+            light: self.number(&format!("{at}.light"), v.get("light"), 0.0, 0.0, 100.0),
+            pattern: PATTERNS.iter().position(|p| v.get("pattern").is_some_and(|v| v == p)).map_or(0, |i| i + 1),
+        };
         let names = BODIES.map(|b| b.0);
         self.one_of(&format!("{at}.body"), "body", v.get("body"), &names);
         let body = v.get("body").and_then(|b| BODIES.iter().find(|known| b == known.0)).map(|b| b.1);
@@ -426,6 +488,7 @@ impl Reader {
             body: body.unwrap_or(Body::None),
             bounce: self.number(&format!("{at}.bounce"), v.get("bounce"), 0.0, 0.0, 1.0),
             friction: self.number(&format!("{at}.friction"), v.get("friction"), 0.5, 0.0, 10.0),
+            paint,
             fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
         }
     }

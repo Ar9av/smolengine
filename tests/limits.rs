@@ -34,6 +34,7 @@ fn the_command_line_fails_when_something_is_wrong() {
         &["play", "games/starter"],
         &["play", "games/starter", "lose"],
         &["guide"],
+        &["guide", "look"],
         &["play", "games/starter", "hold right 0-9"],
     ] {
         assert!(run(good), "{good:?}");
@@ -44,6 +45,9 @@ fn the_command_line_fails_when_something_is_wrong() {
         &["play", "games/starter", "nope"],
         &["play", "games/starter", "", "--until", "won"],
         &["plya"],
+        &["guide", "nope"],
+        &["play", "games/starter", "win", "--labels"],
+        &["play", "games/starter", "win", "--film", "no/such/folder/a.png"],
     ] {
         assert!(!run(bad), "{bad:?}");
     }

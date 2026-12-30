@@ -74,6 +74,8 @@ pub struct Report {
     /// The world at the end, in words.
     pub end: String,
     pub hash: u64,
+    /// The tick at which it stopped.
+    pub ticks: u32,
     /// The most that any one tick needed.
     pub draws: usize,
     pub triangles: usize,
@@ -96,6 +98,11 @@ struct Walk {
 
 /// Plays a game from its start. An error means the play itself could not be read.
 pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
+    play_seen(game, play, &mut |_| {})
+}
+
+/// The same, and shows the world to `see` at the start and after each tick.
+pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> Result<Report, Vec<String>> {
     let actions: Vec<&str> = game.controls.iter().map(|c| c.0.as_str()).collect();
     let input = Inputs::parse(&play.input, &actions)?;
     let level = match &play.level {
@@ -133,6 +140,7 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
     let player =
         |w: &World| w.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character).map(|t| watch(t, w.tick));
     let mut walk = player(&sim.world());
+    see(&sim.world());
     let mut reached = false;
     let mut lost_things = BTreeSet::new();
     while !reached && sim.world().over.is_none() && sim.world().tick < last {
@@ -157,6 +165,7 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
             }
         }
         let w = sim.world();
+        see(&w);
         for t in &w.things {
             if t.at[1] < -1000.0 && lost_things.insert(t.kind) {
                 r.notes.push(format!("a {} fell out of the world at {}", game.kinds[t.kind].name, seconds(w.tick)));
@@ -241,7 +250,7 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
         }
     }
     r.story.extend(events(game, &sim));
-    (r.end, r.hash) = (describe(game, &w), w.hash());
+    (r.end, r.hash, r.ticks) = (describe(game, &w), w.hash(), w.tick);
     Ok(r)
 }
 

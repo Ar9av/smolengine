@@ -1,0 +1,187 @@
+//! Checks what is on the screen by the color of single spots. Without a graphics card these tests have nothing to check.
+#![cfg(not(target_env = "musl"))]
+
+use smolengine::film::{Film, film};
+use smolengine::render::{Extra, Renderer};
+use smolengine::run::{Play, play};
+use smolengine::sim::Sim;
+use smolengine::world::Game;
+use std::rc::Rc;
+
+const SIZE: (u32, u32) = (321, 181);
+
+struct Picture(Vec<u8>);
+
+impl Picture {
+    /// Red, green and blue at a place given from 0 to 1, from the top left.
+    fn at(&self, x: f32, y: f32) -> [i32; 3] {
+        let i = ((y * SIZE.1 as f32) as usize * SIZE.0 as usize + (x * SIZE.0 as f32) as usize) * 4;
+        [0, 1, 2].map(|c| self.0[i + c].into())
+    }
+
+    fn light(&self, x: f32, y: f32) -> i32 {
+        self.at(x, y).iter().sum()
+    }
+}
+
+/// A game that shows `things` from straight ahead, 10 away. The view is then 8.3 high.
+fn game(look: &str, kinds: &str, things: &str, hud: &str) -> Rc<Game> {
+    let json = format!(
+        r##"{{ "smolengine": 1, "name": "T", "look": {{ "camera": [0, 0, 10], "follow": "aim", "sun": [0, 1, 2] {look} }},
+            "game": {{ "score": 7 }}, "kinds": {{ "aim": {{ "body": "none" }}, {kinds} }},
+            "levels": {{ "a": [ {{ "kind": "aim", "at": [0, 0, 0] }}, {things} ] }}, "hud": [{hud}] }}"##
+    );
+    Rc::new(Game::parse(&json, "").unwrap_or_else(|e| panic!("{e:?}")))
+}
+
+/// None without a graphics card. On a Mac there is always one, so there this must not pass by itself.
+fn look(game: &Rc<Game>, extra: &Extra) -> Option<Picture> {
+    let mut r = match pollster::block_on(Renderer::offscreen(game)) {
+        Ok(r) => r,
+        Err(e) if cfg!(target_os = "macos") => panic!("{e}"),
+        Err(_) => return None,
+    };
+    let sim = Sim::new(game, 1, 0).unwrap();
+    // Twice, because the second picture uses the textures and buffers of the first.
+    r.draw(game, &sim.world(), SIZE, extra);
+    r.draw(game, &sim.world(), SIZE, extra);
+    Some(Picture(r.pixels().unwrap()))
+}
+
+const BOX: &str = r##""red": { "shape": "box 2 2 2", "color": "#ff0000", "body": "none" }"##;
+
+#[test]
+fn a_thing_is_drawn_where_it_is_in_its_color() {
+    let Some(p) = look(&game(r##", "sky": "#0000ff""##, BOX, r#"{ "kind": "red", "at": [3, 2, 0] }"#, ""), &Extra::default())
+    else {
+        return;
+    };
+    // 3 of the 14.7 that the view is wide to the right, 2 of 8.3 up.
+    let [r, g, b] = p.at(0.72, 0.24);
+    assert!(r > 150 && g < 60 && b < 90, "the box: {r} {g} {b}");
+    for (x, y) in [(0.28, 0.24), (0.72, 0.76), (0.5, 0.5)] {
+        let [r, _, b] = p.at(x, y);
+        assert!(b > 150 && r < 90, "sky at {x} {y}: {r} {b}");
+    }
+}
+
+#[test]
+fn near_things_hide_far_ones_and_turned_things_are_drawn_turned() {
+    let kinds = format!(r##"{BOX}, "bar": {{ "shape": "box .4 1 6", "color": "#00ff00", "body": "none" }}"##);
+    let things = r#"{ "kind": "red", "at": [0, 0, 3] }, { "kind": "bar", "at": [0, 0, -3], "turn": 90 }"#;
+    let Some(p) = look(&game(r##", "sky": "#0000ff""##, &kinds, things, ""), &Extra::default()) else { return };
+    let ([r, g, _], [side, green, _]) = (p.at(0.5, 0.5), p.at(0.37, 0.5));
+    assert!(r > 150 && g < 60, "the red box is in front");
+    assert!(green > 100 && side < 90, "the bar lies across, so its end shows beside the box: {side} {green}");
+}
+
+#[test]
+fn things_throw_shadows() {
+    let kinds = r##""ground": { "shape": "box 40 1 40", "color": "#cccccc", "body": "fixed" }, "roof": { "shape": "box 3 .2 3", "body": "fixed" }"##;
+    let lit = |things: &str| {
+        // The sun is straight above: the case in which a camera has no obvious "up".
+        let json = game("", kinds, things, "");
+        let mut g = (*json).clone();
+        (g.look.sun, g.look.camera) = ([0.0, 1.0, 0.0], Some([0.0, 6.0, 10.0]));
+        look(&Rc::new(g), &Extra::default()).map(|p| (p.light(0.5, 0.5), p.light(0.1, 0.5)))
+    };
+    let ground = r#"{ "kind": "ground", "at": [0, -0.5, 0] }"#;
+    let (Some(open), Some(under)) = (lit(ground), lit(&format!(r#"{ground}, {{ "kind": "roof", "at": [0, 4, 0] }}"#))) else {
+        return;
+    };
+    assert!((open.0 - open.1).abs() < 25, "open ground is evenly lit, without stripes: {open:?}");
+    assert!(under.0 < open.0 * 3 / 4, "under the roof it is darker: {under:?} against {open:?}");
+    assert!((under.1 - open.1).abs() < 5, "beside the roof nothing changes");
+}
+
+#[test]
+fn glow_light_and_fog_do_what_they_say() {
+    let wall = |color: &str, extra: &str| {
+        format!(
+            r##""red": {{ "shape": "box 1 1 1", "color": "{color}", "body": "none" {extra} }}, "back": {{ "shape": "box 40 40 1", "color": "#606060", "body": "none" }}"##
+        )
+    };
+    let things = r#"{ "kind": "red", "at": [0, 0, 0] }, { "kind": "back", "at": [0, 0, -1.5] }"#;
+    let see = |look_: &str, color: &str, extra: &str| look(&game(look_, &wall(color, extra), things, ""), &Extra::default());
+    let (Some(plain), Some(glow), Some(dark), Some(light), Some(fog)) = (
+        see("", "#808080", ""),
+        see("", "#808080", r#", "glow": 5"#),
+        see("", "#ffffff", ""),
+        see("", "#ffffff", r#", "light": 6"#),
+        see(r##", "fog": 3, "sky": "#00ff00""##, "#808080", ""),
+    ) else {
+        return;
+    };
+    assert!(glow.light(0.5, 0.5) > plain.light(0.5, 0.5) + 100, "glowing things are brighter");
+    assert!(glow.light(0.55, 0.5) > plain.light(0.55, 0.5) + 10, "and shine over their edge");
+    assert!(light.light(0.6, 0.5) > dark.light(0.6, 0.5) + 20, "a light reaches the wall behind");
+    let [r, g, b] = fog.at(0.1, 0.5);
+    assert!(g > 200 && r < 60 && b < 60, "far things take the color of the sky: {r} {g} {b}");
+}
+
+#[test]
+fn the_hud_labels_and_mistakes_are_drawn() {
+    let blank = game(r##", "sky": "#000000""##, BOX, r#"{ "kind": "red", "at": [0, 0, 0] }"#, "");
+    let score = game(
+        r##", "sky": "#000000""##,
+        BOX,
+        r#"{ "kind": "red", "at": [0, 0, 0] }"#,
+        r#"{ "text": "{score}{score}{score}", "at": "top left" }"#,
+    );
+    let white = |p: &Picture, x: [f32; 2], y: [f32; 2]| {
+        let spots = (0..60)
+            .flat_map(|i| (0..60).map(move |k| (x[0] + (x[1] - x[0]) * i as f32 / 60.0, y[0] + (y[1] - y[0]) * k as f32 / 60.0)));
+        spots.filter(|(x, y)| p.light(*x, *y) > 600).count()
+    };
+    let extra = Extra { labels: true, caption: "tick 1".into(), ..Extra::default() };
+    let alarm = Extra { alarm: "broken ".repeat(30), ..Extra::default() };
+    let (Some(a), Some(b), Some(c), Some(d)) =
+        (look(&blank, &Extra::default()), look(&score, &Extra::default()), look(&blank, &extra), look(&blank, &alarm))
+    else {
+        return;
+    };
+    let corner = ([0.0, 0.2], [0.0, 0.2]);
+    assert!(white(&a, corner.0, corner.1) == 0 && white(&b, corner.0, corner.1) > 50, "the score is at the top left");
+    assert!(white(&c, [0.0, 0.2], [0.8, 1.0]) > 50, "the caption is at the bottom left");
+    let above = ([0.42, 0.55], [0.24, 0.35]);
+    assert!(white(&a, above.0, above.1) == 0 && white(&c, above.0, above.1) > 10, "a name is above the box");
+    let [r, g, _] = d.at(0.001, 0.02);
+    assert!(r > 60 && g < 30, "a mistake is on red");
+}
+
+/// Looking must not change anything, or a film would show another game than the one that was played.
+#[test]
+fn filming_changes_nothing() {
+    let read = |f: &str| std::fs::read_to_string(format!("{}/games/starter/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let game = Rc::new(Game::parse(&read("game.json"), &read("game.rhai")).unwrap());
+    let one = Play::parse("win", &read("plays/win.json")).unwrap();
+    let before = play(&game, &one).unwrap();
+    let filmed = match film(&game, &one, &before, &Film::default()) {
+        Err(e) if cfg!(target_os = "macos") => panic!("{e}"),
+        filmed => filmed,
+    };
+    if let Ok((png, ticks)) = filmed {
+        assert_eq!((ticks.len(), ticks[0], ticks[5]), (6, 0, before.ticks));
+        assert!(png.starts_with(b"\x89PNG") && png.len() > 10_000);
+        // Late and repeated ticks are not an error.
+        let few = film(&game, &one, &before, &Film { at: vec![9999, 10, 10], labels: true }).unwrap();
+        assert_eq!(few.1, [10, before.ticks]);
+    }
+    assert_eq!(play(&game, &one).unwrap().hash, before.hash);
+}
+
+/// The budget in `game.json` is checked without drawing, so it must count what is really drawn.
+#[test]
+fn the_budget_counts_what_is_drawn() {
+    let kinds = format!(r##"{BOX}, "ball": {{ "shape": "sphere 1", "body": "none" }}"##);
+    let g = game(
+        "",
+        &kinds,
+        r#"{ "kind": "red", "at": [0, 0, 0] }, { "kind": "red", "at": [2, 0, 0] }, { "kind": "ball", "at": [1, 0, 0] }"#,
+        "",
+    );
+    let Ok(mut r) = pollster::block_on(Renderer::offscreen(&g)) else { return };
+    r.draw(&g, &Sim::new(&g, 1, 0).unwrap().world(), SIZE, &Extra::default());
+    let said = play(&g, &Play { ticks: Some(1), ..Play::default() }).unwrap();
+    assert_eq!((r.draws, r.triangles), (said.draws, said.triangles));
+}

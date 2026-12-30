@@ -6,7 +6,7 @@ A game is a folder of text:
 - `game.rhai`: the rules
 - `plays/<name>.json`: recorded plays that show the game works
 
-Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 0-3s; tap jump 45"` (plays it and says what happened, in words). `smolengine play <folder>` runs every recorded play.
+Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 0-3s; tap jump 45"` (plays it and says what happened). Add `--film out.png` to see it. `smolengine play <folder>` runs every recorded play. `smolengine guide look` explains camera, light, colors and film.
 
 ## game.json
 
@@ -35,11 +35,11 @@ Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `s
 
 - `at` is the centre of the shape: x right, y up, z toward the viewer. This floor's top is at 0, so the player stands at 0.8.
 - Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `capsule <radius> <height>`, `cylinder <radius> <height>`, `cone <radius> <height>`, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `plane <width> <depth>`. Sizes go up to 500.
-- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. Nothing is crushed: a lift that comes down on a character passes through it, so test for that in a rule. `none` (no shape needed) only runs rules.
+- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. Nothing is crushed: a lift passes through a character below it. `none` (no shape needed) only runs rules.
 - `bounce` 0 to 1 and `friction` are for `dynamic` bodies.
 - `gravity` is 20 unless set. A jump with `vy = 8` rises 8 * 8 / (2 * 20) = 1.6 units and lasts 0.8 seconds.
 - `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
-- With more than one level, `"first": "cave"` names the one to start in.
+- With several levels, `"first": "cave"` is the one to start in.
 - Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has no hertz.
 - `budget` limits one tick: `{ "draws": 100, "triangles": 200000, "script": 50000 }`. Over it, `play` stops and fails.
 
@@ -70,7 +70,7 @@ Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second
 | `win()`, `lose("why")` | the tick finishes and the game stops |
 | `level("cave")` | goes there after this tick; `g` keeps its values |
 | `tick()`, `random()` | ticks since the start (the first is 0); a number from 0 to 1 |
-| `print("x is " + me.x)` | shows up in the report of `play` |
+| `print("x is " + me.x)` | shows up in the report |
 
 The language is Rhai, close to JavaScript and Rust:
 

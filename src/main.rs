@@ -12,6 +12,7 @@ macro_rules! say {
 const HELP: &str = "smolengine: a tiny 3D game engine for agents
 
   smolengine guide                        how to write a game, on one page
+  smolengine guide look                   camera, light, colors, text and film
   smolengine check <folder>               find mistakes without playing
   smolengine play <folder>                run every play in <folder>/plays
   smolengine play <folder> <name>         run one of them, and describe how it ends
@@ -19,6 +20,9 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --until \"score == 3\"   stop when this is true, and fail if it never is (\"over\": won or lost)
       --expect \"won\"         must be true at the end; can be given more than once
       --level cave  --seed 7  --ticks 600
+      --film out.png         save six moments as one picture
+      --at 30,45,60          film these ticks instead
+      --labels               film with a box and a name around everything
 
 It exits with 1 when something is wrong.";
 
@@ -51,14 +55,32 @@ fn show(r: &Report) {
     say!("most script steps in one tick: {}, world hash {:016x}\n\n{}", r.script, r.hash, r.end.trim_end());
 }
 
+#[cfg(not(target_env = "musl"))]
+use smolengine::film::{Film, film as filmed};
+
+/// Stands in for the real one where there is no graphics.
+#[cfg(target_env = "musl")]
+#[derive(Default)]
+struct Film {
+    at: Vec<u32>,
+    labels: bool,
+}
+
+#[cfg(target_env = "musl")]
+fn filmed(_: &Rc<Game>, _: &Play, _: &Report, _: &Film) -> Result<(Vec<u8>, Vec<u32>), String> {
+    Err("this build has no graphics".into())
+}
+
 fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
     let (mut words, mut flags) = (Vec::new(), Vec::new());
+    let (mut film, mut to) = (Film::default(), None);
     let mut args = args.iter();
     while let Some(a) = args.next() {
         match a.strip_prefix("--") {
             None => words.push(a.as_str()),
+            Some("labels") => film.labels = true,
             Some(name) => {
-                const FLAGS: [&str; 5] = ["until", "expect", "level", "seed", "ticks"];
+                const FLAGS: [&str; 8] = ["until", "expect", "level", "seed", "ticks", "film", "at", "labels"];
                 if !FLAGS.contains(&name) {
                     return Err(vec![unknown("option", name, FLAGS)]);
                 }
@@ -99,12 +121,31 @@ fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
             "expect" => one.expect.push(value),
             "level" => one.level = Some(value),
             "seed" => one.seed = number()?,
+            "film" => to = Some(value),
+            "at" => {
+                let ticks: Result<Vec<u32>, _> = value.split(',').map(|t| t.trim().parse()).collect();
+                film.at = ticks
+                    .ok()
+                    .filter(|t| t.len() <= 12)
+                    .ok_or_else(|| vec!["--at needs up to 12 ticks, like 30,45,60".into()])?;
+            }
             _ => one.ticks = Some(number()?.try_into().unwrap_or(u32::MAX)),
         }
     }
     let mut r = play(&game, &one)?;
     if what.is_empty() {
         r.notes.push("no keys were given, so nothing was pressed; without options, this runs the saved plays".into());
+    }
+    match &to {
+        Some(to) => match filmed(&game, &one, &r, &film) {
+            Ok((png, ticks)) => match fs::write(to, png) {
+                Ok(()) => r.notes.push(format!("filmed ticks {ticks:?} in {to}")),
+                Err(e) => r.failures.push(format!("cannot write {to}: {e}")),
+            },
+            Err(e) => r.notes.push(format!("no film: {e}; the world is described below instead")),
+        },
+        None if film.labels || !film.at.is_empty() => return Err(vec!["--at and --labels need --film out.png".into()]),
+        None => {}
     }
     show(&r);
     Ok(r.failures.is_empty())
@@ -113,10 +154,17 @@ fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.first().map(String::as_str) {
-        Some("guide") => {
-            say!("{}", include_str!("../GUIDE.md").trim_end());
-            Ok(true)
-        }
+        Some("guide") => match args.get(1).map(String::as_str) {
+            None => {
+                say!("{}", include_str!("../GUIDE.md").trim_end());
+                Ok(true)
+            }
+            Some("look") => {
+                say!("{}", include_str!("../guide/look.md").trim_end());
+                Ok(true)
+            }
+            Some(topic) => Err(vec![unknown("topic", topic, ["look"])]),
+        },
         Some("check") if args.len() == 2 => read(&args[1]).and_then(|f| check(&f.game, &f.rules, &f.plays)).map(|text| {
             say!("{text}");
             true
