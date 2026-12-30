@@ -31,9 +31,11 @@ limit "web build gzipped, bytes" "$(stat -f %z "$work/web.gz")" 1500000
 limit "memory with 500 things, bytes" "$(awk '/maximum resident/ {print $1}' "$work/time")" 64000000
 limit "one tick of 500 things, microseconds" "$(awk '/ user / {print int($3 * 1000000 / 600)}' "$work/time")" 4000
 
-mine=$(sed -n 's/.*world hash //p' "$work/busy")
+"$work/smolengine" play games/starter win > "$work/starter"
+mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" | tr '\n' ' ')
 theirs=$(node -e '
   const wasm = new WebAssembly.Instance(new WebAssembly.Module(require("fs").readFileSync(process.argv[1])), {});
-  console.log(BigInt.asUintN(64, wasm.exports.busy()).toString(16).padStart(16, "0"));' $wasm)
-if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end in the same world: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
+  for (const play of ["busy", "starter"])
+    process.stdout.write(BigInt.asUintN(64, wasm.exports[play]()).toString(16).padStart(16, "0") + " ");' $wasm)
+if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end both plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
 exit $failed

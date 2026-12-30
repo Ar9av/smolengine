@@ -34,14 +34,14 @@ Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `s
 ```
 
 - `at` is the centre of the shape: x right, y up, z toward the viewer. This floor's top is at 0, so the player stands at 0.8.
-- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `capsule <radius> <height>`, `cylinder <radius> <height>`, `cone <radius> <height>`, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `plane <width> <depth>`.
-- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. `none` (no shape needed) only runs rules.
+- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `capsule <radius> <height>`, `cylinder <radius> <height>`, `cone <radius> <height>`, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `plane <width> <depth>`. Sizes go up to 500.
+- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. Nothing is crushed: a lift that comes down on a character passes through it, so test for that in a rule. `none` (no shape needed) only runs rules.
 - `bounce` 0 to 1 and `friction` are for `dynamic` bodies.
 - `gravity` is 20 unless set. A jump with `vy = 8` rises 8 * 8 / (2 * 20) = 1.6 units and lasts 0.8 seconds.
 - `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
 - With more than one level, `"first": "cave"` names the one to start in.
 - Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has no hertz.
-- `budget` limits one tick: `{ "draws": 100, "triangles": 200000, "script": 50000 }`.
+- `budget` limits one tick: `{ "draws": 100, "triangles": 200000, "script": 50000 }`. Over it, `play` stops and fails.
 
 ## Rules
 
@@ -87,7 +87,7 @@ fn coin_touch(g, me, other) {
 }
 ```
 
-`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. A text or list holds up to 10,000 letters or values. Whole numbers and fractions mix freely, but `7 / 2` is `3`: write `7.0 / 2`. For powers write `pow(x, 2)`; `sin` and `cos` take radians. Angles in `turn` are degrees.
+`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. A text or list holds up to 10,000 letters or values, and a text in a thing's field 1,000. Whole numbers and fractions mix freely, but `7 / 2` is `3`: write `7.0 / 2`. For powers write `pow(x, 2)`; `sin` and `cos` take radians. Angles in `turn` are degrees.
 
 ## Plays
 
@@ -96,6 +96,6 @@ fn coin_touch(g, me, other) {
 ```
 
 - Times are ticks (60 a second), or seconds with an `s`. Put `;` between steps.
-- `until` stops the play when it is true, and fails if it never is. `"over"` means won or lost.
-- `expect` must be true at the end. Questions can use game fields, `won`, `lost` (the reason, or `""`), the first thing of a kind (`player.y > 2`), and `count("coin")`.
+- `until` stops the play when it is true, and fails if it never is. `"over"` means won or lost. A play needs `until` or `expect`.
+- `expect` must be true at the end. Questions can use game fields, `level`, `won`, `lost` (the reason, or `""`), the first thing of a kind (`player.y > 2`; if there may be none, `count("bat") > 0 && bat.y > 2`), and `count("coin")`.
 - Also: `seed`, `level`, `ticks` (the most to run). The same play always ends the same way, on every computer.

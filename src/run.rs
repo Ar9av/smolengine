@@ -3,6 +3,7 @@
 use crate::describe::{describe, point};
 use crate::mesh;
 use crate::play::{Inputs, TICKS_PER_SECOND};
+use crate::rules::{GONE, MOST_EVENTS};
 use crate::sim::{Over, Sim, Thing, What, World};
 use crate::world::{Body, Game, Reader, unknown};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,7 +51,11 @@ impl Play {
                 String::new()
             }),
         };
-        let expect = r.list("expect", root.get("expect")).iter().map(|v| r.text("expect", Some(v)).to_string()).collect();
+        let expect: Vec<String> =
+            r.list("expect", root.get("expect")).iter().map(|v| r.text("expect", Some(v)).to_string()).collect();
+        if until.is_none() && expect.is_empty() {
+            r.say("expect", "this or \"until\" is needed, or the play passes whatever happens");
+        }
         r.finish(Self { input, until, expect, seed, level, ticks: ticks.map(|t| t as u32) })
     }
 }
@@ -79,7 +84,7 @@ fn seconds(tick: u32) -> String {
     format!("tick {tick} ({:.1} s)", f64::from(tick) / f64::from(TICKS_PER_SECOND))
 }
 
-/// Keeps a character's longest stretch of pressing keys and going nowhere.
+/// Keeps the player's longest stretch of pressing keys and going nowhere.
 struct Walk {
     id: u32,
     kind: usize,
@@ -124,13 +129,12 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
         .collect();
     let watch =
         |t: &Thing, tick| Walk { id: t.id, kind: t.kind, from: t.at, now: t.at, still: (tick, t.at), longest: (0, 0, t.at) };
-    let walks_here = |w: &World| -> Vec<Walk> {
-        w.things.iter().filter(|t| game.kinds[t.kind].body == Body::Character).map(|t| watch(t, w.tick)).collect()
-    };
-    let mut walks = walks_here(&sim.world());
+    // The first character is taken for the player, as in the description of the world.
+    let player =
+        |w: &World| w.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character).map(|t| watch(t, w.tick));
+    let mut walk = player(&sim.world());
     let mut reached = false;
     let mut lost_things = BTreeSet::new();
-    let mut levels = vec![level];
     while !reached && sim.world().over.is_none() && sim.world().tick < last {
         let tick = sim.world().tick;
         let keys = input.keys(tick);
@@ -139,10 +143,11 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
             r.failures.push(e);
             break;
         }
-        r.script = r.script.max(sim.shared.steps.get());
         if let Some(until) = &until {
             match sim.rules.is_true(until) {
                 Ok(yes) => reached = yes,
+                // It may come later, or in another level.
+                Err(e) if e == GONE => {}
                 Err(e) => {
                     r.failures.push(format!("until: `{}`: {e}", play.until.as_deref().unwrap_or_default()));
                     break;
@@ -150,32 +155,49 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
             }
         }
         let w = sim.world();
-        if levels.last() != Some(&w.level) {
-            levels.push(w.level);
-            r.story.push(format!("level \"{}\" at {}", game.levels[w.level].0, seconds(w.tick)));
-            walks = walks_here(&w);
-        }
-        let shown: Vec<usize> = w.things.iter().filter(|t| triangles[t.kind] > 0).map(|t| t.kind).collect();
-        r.draws = r.draws.max(shown.iter().collect::<BTreeSet<_>>().len());
-        r.triangles = r.triangles.max(shown.iter().map(|k| triangles[*k]).sum());
         for t in &w.things {
             if t.at[1] < -1000.0 && lost_things.insert(t.kind) {
                 r.notes.push(format!("a {} fell out of the world at {}", game.kinds[t.kind].name, seconds(w.tick)));
             }
-            if game.kinds[t.kind].body != Body::Character {
-                continue;
+        }
+        let entered = sim.shared.events.borrow().last().is_some_and(|e| e.tick == w.tick && matches!(e.what, What::Level(_)));
+        walk = match walk.take().filter(|_| !entered) {
+            None => player(&w),
+            Some(mut k) => match w.things.iter().find(|t| t.id == k.id) {
+                Some(t) => {
+                    k.now = t.at;
+                    if !pressing || (0..3).any(|n| (t.at[n] - k.still.1[n]).abs() > 0.05) {
+                        k.still = (w.tick, t.at);
+                    }
+                    if w.tick - k.still.0 > k.longest.1 - k.longest.0 {
+                        k.longest = (k.still.0, w.tick, t.at);
+                    }
+                    Some(k)
+                }
+                // A rule removed it, and may have made another.
+                None => Some(w.things.iter().find(|t| t.kind == k.kind).map_or(k, |t| watch(t, w.tick))),
+            },
+        };
+
+        let shown: Vec<usize> = w.things.iter().filter(|t| triangles[t.kind] > 0).map(|t| t.kind).collect();
+        let draws = shown.iter().collect::<BTreeSet<_>>().len();
+        let corners: usize = shown.iter().map(|k| triangles[*k]).sum();
+        let steps = sim.shared.steps.get();
+        (r.script, r.draws, r.triangles) = (r.script.max(steps), r.draws.max(draws), r.triangles.max(corners));
+        let b = &game.budget;
+        for (used, limit, what, key) in [
+            (steps, b.script, "script steps in one tick", "script"),
+            (draws as u64, b.draws as u64, "kinds drawn at once", "draws"),
+            (corners as u64, b.triangles as u64, "triangles", "triangles"),
+        ] {
+            if used > limit {
+                r.failures
+                    .push(format!("{used} {what}, over the limit of {limit} (budget.{key} in game.json) at tick {}", w.tick));
             }
-            let Some(walk) = walks.iter_mut().find(|k| k.id == t.id) else {
-                walks.push(watch(t, w.tick));
-                continue;
-            };
-            walk.now = t.at;
-            if !pressing || (0..3).any(|k| (t.at[k] - walk.still.1[k]).abs() > 0.05) {
-                walk.still = (w.tick, t.at);
-            }
-            if w.tick - walk.still.0 > walk.longest.1 - walk.longest.0 {
-                walk.longest = (walk.still.0, w.tick, t.at);
-            }
+        }
+        // A game that is too heavy would only get slower.
+        if !r.failures.is_empty() {
+            break;
         }
     }
 
@@ -199,14 +221,17 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
                 Err(e) => r.failures.push(format!("expect: `{text}`: {e}")),
             }
         }
-        if r.script > game.budget.script {
-            r.failures.push(over_budget("script steps in one tick", r.script, game.budget.script, "script"));
-        }
     }
     if matches!(w.over, Some(Over::Lost(_))) && w.tick <= TICKS_PER_SECOND {
         r.notes.push("lost within the first second: does the player start in danger?".into());
     }
-    for k in &walks {
+    if w.tick == last && last > 0 && last < input.end() {
+        r.notes.push(format!("the keys go on to tick {}, but the play stops at tick {last}", input.end()));
+    }
+    if sim.shared.events.borrow().len() >= MOST_EVENTS {
+        r.notes.push(format!("this list holds {MOST_EVENTS} events, so later sounds and prints are missing"));
+    }
+    if let Some(k) = &walk {
         let name = &game.kinds[k.kind].name;
         r.story.push(format!("{name} went from {} to {}", point(k.from), point(k.now)));
         let (from, to, at) = k.longest;
@@ -214,13 +239,13 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
             r.notes.push(format!("{name} did not move from tick {from} to {to} at {}, while a key was held", point(at)));
         }
     }
-    r.story.extend(events(game, &sim, &w));
+    r.story.extend(events(game, &sim));
     (r.end, r.hash) = (describe(game, &w), w.hash());
     Ok(r)
 }
 
 /// Sounds, creations, removals and printed lines, each group on one line.
-fn events(game: &Game, sim: &Sim, w: &World) -> Vec<String> {
+fn events(game: &Game, sim: &Sim) -> Vec<String> {
     let mut groups: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let mut printed = Vec::new();
     for e in sim.shared.events.borrow().iter() {
@@ -229,6 +254,7 @@ fn events(game: &Game, sim: &Sim, w: &World) -> Vec<String> {
             What::Created(kind) => format!("created {}", game.kinds[*kind].name),
             What::Removed(kind) => format!("removed {}", game.kinds[*kind].name),
             What::Burst(_) => "burst".to_string(),
+            What::Level(i) => format!("level \"{}\"", game.levels[*i].0),
             What::Print(text) => {
                 printed.push(format!("printed at tick {}: {text}", e.tick));
                 continue;
@@ -242,16 +268,13 @@ fn events(game: &Game, sim: &Sim, w: &World) -> Vec<String> {
         let more = if ticks.len() > 8 { format!(" and {} more times", ticks.len() - 8) } else { String::new() };
         out.push(format!("{what} at tick {}{more}", some.join(", ")));
     }
-    let hidden = printed.len().saturating_sub(20);
-    out.extend(printed.into_iter().take(20));
-    if hidden > 0 {
-        out.push(format!("and {hidden} more printed lines before tick {}", w.tick));
+    // The first lines and the last ones, which are usually the ones to look at.
+    if printed.len() > 20 {
+        let hidden = printed.len() - 20;
+        printed.splice(10..10 + hidden, [format!("and {hidden} more printed lines here")]);
     }
+    out.extend(printed);
     out
-}
-
-fn over_budget(what: &str, used: impl std::fmt::Display, limit: impl std::fmt::Display, key: &str) -> String {
-    format!("{used} {what}, over the limit of {limit} (budget.{key} in game.json)")
 }
 
 /// Finds every mistake it can: in the files, in how each level starts, and in one second of each level without any keys.
@@ -272,16 +295,13 @@ pub fn check(json: &str, rules: &str, plays: &[(String, String)]) -> Result<Stri
         let idle = Play { seed: 1, level: Some(name.clone()), ticks: Some(TICKS_PER_SECOND), ..Play::default() };
         let r = play(&game, &idle)?;
         wrong.extend(r.failures.into_iter().map(|e| format!("level \"{name}\": {e}")));
+        if r.result.starts_with("won") {
+            notes.push(format!("note: level \"{name}\": won without any keys"));
+        }
         notes.extend(r.notes.into_iter().map(|n| format!("note: level \"{name}\": {n}")));
         most = (most.0.max(r.draws), most.1.max(r.triangles), most.2.max(r.script));
     }
     let b = &game.budget;
-    if most.0 > b.draws {
-        wrong.push(over_budget("kinds drawn at once", most.0, b.draws, "draws"));
-    }
-    if most.1 > b.triangles {
-        wrong.push(over_budget("triangles", most.1, b.triangles, "triangles"));
-    }
     for (name, text) in plays {
         let file = format!("plays/{name}.json");
         // Zero ticks: reads the keys and the questions, but plays nothing.

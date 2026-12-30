@@ -102,7 +102,10 @@ fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
             _ => one.ticks = Some(number()?.try_into().unwrap_or(u32::MAX)),
         }
     }
-    let r = play(&game, &one)?;
+    let mut r = play(&game, &one)?;
+    if what.is_empty() {
+        r.notes.push("no keys were given, so nothing was pressed; without options, this runs the saved plays".into());
+    }
     show(&r);
     Ok(r.failures.is_empty())
 }

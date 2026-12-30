@@ -335,12 +335,13 @@ impl Reader {
 
         let budget = get("budget");
         self.object("budget", budget, &["draws", "triangles", "script"]);
-        let mut limit =
-            |key: &str, default: f32| self.number(&format!("budget.{key}"), budget.and_then(|b| b.get(key)), default, 1.0, 1e9);
+        let mut limit = |key: &str, default: f32, most: f32| {
+            self.number(&format!("budget.{key}"), budget.and_then(|b| b.get(key)), default, 1.0, most)
+        };
         let budget = Budget {
-            draws: limit("draws", 100.0) as usize,
-            triangles: limit("triangles", 200_000.0) as usize,
-            script: limit("script", 50_000.0) as u64,
+            draws: limit("draws", 100.0, 1e9) as usize,
+            triangles: limit("triangles", 200_000.0, 1e9) as usize,
+            script: limit("script", 50_000.0, crate::rules::ENDLESS as f32) as u64,
         };
 
         let members = self.object("kinds", get("kinds"), &[]);

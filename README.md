@@ -11,7 +11,7 @@
 - **A game is a folder of text.** Shapes, sounds, levels and rules. No editor, no binary assets, and nothing to compile.
 - **Mistakes are loud.** A misspelled field, action or rule is an error that says what you probably meant.
 - **Few calls, small guide.** An agent gets three tools: `guide`, `check` and `play`. It edits files the way it already does.
-- **Small is tested.** Program size, package count, memory, speed and guide length have limits that fail the build.
+- **Small is tested.** Package count and guide length have limits that fail `cargo test`. Program size, memory and speed have limits that fail [tests/limits.sh](tests/limits.sh).
 - **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. On Linux it is one 4 MB file to copy, and a play ends in exactly the same world there as on a Mac or on the web.
 
 ## Try it
@@ -43,17 +43,17 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --t
 | [run.rs](src/run.rs) | `check` and `play`, with a report in words |
 | [describe.rs](src/describe.rs) | The world in words |
 
-`cargo test` runs the tests. [tests/limits.sh](tests/limits.sh) checks the limits on release builds; it needs a Mac, Node and two extra Rust targets.
+`cargo test` runs the tests. One of them compares how two plays end with recorded numbers, so it fails on any system that ends them differently. [tests/limits.sh](tests/limits.sh) checks the limits on release builds; it needs a Mac, Node and two extra Rust targets.
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 3.0 MB | 5 MB |
-| Linux program, one file | 4.3 MB | 6 MB |
-| Web build, gzipped | 1.06 MB | 1.5 MB |
+| Mac program, stripped | 3.1 MB | 5 MB |
+| Linux program, one file | 4.4 MB | 6 MB |
+| Web build, gzipped | 1.09 MB | 1.5 MB |
 | Packages in the Mac build | 68 | 170 |
 | Memory, 500 busy things | 6 MB | 64 MB |
-| Time per tick, 500 busy things, Apple M4 Pro | 0.9 ms | 4 ms |
-| Guide | 900 words | 1,000 words |
+| Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |
+| Guide | 970 words | 1,000 words |
 
 [The gate](gate/README.md) records why the rules are written in Rhai and where the limits come from.
 

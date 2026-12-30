@@ -31,6 +31,9 @@ pub const SHAPES: [(&str, &[&str]); 7] = [
     ("plane", &["width", "depth"]),
 ];
 
+/// Small things fall through shapes that are 1,000 wide, because the physics engine counts in 32-bit numbers.
+const LARGEST: f32 = 500.0;
+
 /// Splits a shape's text into its name and sizes, or says how to write it.
 pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
     let mut words = text.split_whitespace();
@@ -38,7 +41,7 @@ pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
     let Some((name, sizes)) = SHAPES.iter().find(|(n, _)| *n == name) else {
         return Err(unknown("shape", name, SHAPES.iter().map(|s| s.0)));
     };
-    let given: Vec<Option<f32>> = words.map(|w| w.parse().ok().filter(|v| (0.001..=10000.0).contains(v))).collect();
+    let given: Vec<Option<f32>> = words.map(|w| w.parse().ok().filter(|v| (0.001..=LARGEST).contains(v))).collect();
     match given.iter().copied().collect::<Option<Vec<f32>>>() {
         Some(n) if *name == "capsule" && n.len() == 2 && n[1] < n[0] * 2.0 => {
             Err(format!("\"{text}\": a capsule's height must be at least twice its radius"))
@@ -47,7 +50,7 @@ pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
         _ => {
             let example = ["1", "2", "1"][..sizes.len()].join(" ");
             Err(format!(
-                "\"{text}\": {name} takes {}, each from 0.001 to 10000, with spaces between: \"{name} {example}\"",
+                "\"{text}\": {name} takes {}, each from 0.001 to {LARGEST}, with spaces between: \"{name} {example}\"",
                 sizes.join(", ")
             ))
         }

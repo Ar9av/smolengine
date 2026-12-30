@@ -74,6 +74,13 @@ fn mistakes_in_rules_say_where_and_what_to_write() {
         ("other.kind == \"player\"", "other.kind in [\"plyer\", \"coin\"]", "unknown kind \"plyer\", did you mean \"player\"?"),
         ("me.turn += 3.0", "if me.grounded { me.turn += 3.0; }", "only a \"character\" has it, and coin is not one"),
         ("coin_tick", "coin_update", "nothing ever calls coin_update"),
+        ("me.turn += 3.0;", "if me.turn > 9 { g.score == 1; }", "game.rhai:8: == only compares"),
+        ("me.turn += 3.0", "me.turn = sin(PI)", "write PI()"),
+        (
+            "fn coin_tick(g, me) {",
+            "fn hurt(who, n) { who.y -= n; }\nfn coin_tick(g, me) { me.hurt(1);",
+            "write hurt(me, ...), not me.hurt(...)",
+        ),
         ("coin_tick", "bat_tick", "nothing ever calls bat_tick"),
         ("g.score += 1;", "g.score += 1", "game.rhai:12: "),
     ] {
@@ -107,7 +114,11 @@ fn mistakes_while_running_say_when() {
         ("me.turn += 3.0", "g.need = me", "not a thing"),
         ("me.turn += 3.0", "loop { print(\"hello\"); }", "this looks like a loop that never ends"),
         ("me.turn += 3.0", "loop { }", "this looks like a loop that never ends (in coin_tick, tick 0)"),
-        ("me.turn += 3.0", "for i in 0..9999 { me.turn += 1; }", "budget.script"),
+        (
+            "me.turn += 3.0",
+            "for i in 0..9999 { me.turn += 1; }",
+            "over the limit of 20000 (budget.script in game.json) at tick 1",
+        ),
         ("if pressed(\"jump\") && me.grounded", "if held(\"jump\")", "write held(...) == 1"),
     ] {
         let said = check(JSON, &edited(RULES, from, to), &plays()).expect_err(to).join("\n");
@@ -125,6 +136,7 @@ fn mistakes_in_the_game_file_say_where_and_what_to_write() {
             "game.json: kinds.coin.shape: unknown shape \"cylindr\", did you mean \"cylinder\"?",
         ),
         ("capsule .4 1.6", "capsule .4", "kinds.player.shape"),
+        ("box 6 1 4", "box 900 1 4", "each from 0.001 to 500"),
         ("\"body\": \"character\"", "\"body\": \"charcter\"", "did you mean \"character\"?"),
         ("\"kind\": \"coin\"", "\"kind\": \"cion\"", "game.json: levels.cave[3]: unknown kind \"cion\", did you mean \"coin\"?"),
         ("\"at\": [0, 1, 0]", "\"at\": [0, 1]", "game.json: levels.cave[3].at: must be [x, y, z]"),
@@ -148,6 +160,7 @@ fn mistakes_in_the_game_file_say_where_and_what_to_write() {
         ("\"box 6 1 4\"", "[6, 1, 4]", "game.json: kinds.floor.shape: must be text, like \"box 1 1 1\""),
         ("#ff8a3d", "orange", "must be a color like \"#ff8a3d\""),
         ("\"draws\": 50", "\"draws\": 3", "4 kinds drawn at once, over the limit of 3 (budget.draws in game.json)"),
+        ("\"script\": 20000", "\"script\": 9000000", "game.json: budget.script: must be a number from 1 to 500000"),
         ("\"name\"", "name", "game.json: not valid JSON"),
     ] {
         let said = check(&edited(JSON, from, to), RULES, &plays()).expect_err(to).join("\n");
@@ -162,6 +175,11 @@ fn mistakes_in_plays_say_what_to_write() {
         ("score == 3", "scoer == 3", "plays/win.json: expect: `scoer == 3`: unknown name \"scoer\", did you mean \"score\"?"),
         ("score == 3", "player.yy > 3", "unknown field on player \"yy\""),
         ("score == 3", "win()", "a question can only look"),
+        (
+            "\"until\": \"over\", \"expect\": [\"won\", \"score == 3\"]",
+            "\"seed\": 2",
+            "plays/win.json: expect: this or \"until\" is needed",
+        ),
         ("\"until\"", "\"untill\"", "plays/win.json: untill: unknown setting \"untill\", did you mean \"until\"?"),
     ] {
         let said = check(JSON, RULES, &[("win".into(), edited(WIN, from, to))]).expect_err(to).join("\n");
@@ -202,6 +220,64 @@ fn a_play_points_out_what_is_usually_not_meant() {
     }
 }
 
+fn quick(json: &str, rules: &str, play_: Play) -> smolengine::run::Report {
+    play(&Rc::new(Game::parse(json, rules).unwrap_or_else(|e| panic!("{e:?}"))), &play_).unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+#[test]
+fn a_play_fails_when_it_goes_over_any_budget() {
+    let rules = edited(RULES, "me.turn += 3.0", "if tick() == 70 { for i in 0..30 { create(\"door\", 0, 0, 0); } }");
+    let json = edited(JSON, "\"triangles\": 50000", "\"triangles\": 1000");
+    let r = quick(&json, &rules, Play { ticks: Some(90), ..Play::default() });
+    assert!(r.failures.iter().any(|f| f.contains("budget.triangles")), "{r:?}");
+}
+
+#[test]
+fn until_waits_for_a_thing_that_comes_later() {
+    let rules = edited(RULES, "me.turn += 3.0", "if tick() == 50 && count(\"door\") == 0 { create(\"door\", 0, 9, 0); }");
+    let json = edited(JSON, "{ \"kind\": \"door\"", "{ \"kind\": \"coin\"");
+    let until = |text: &str| Play { until: Some(text.into()), ticks: Some(90), ..Play::default() };
+    let r = quick(&json, &rules, until("door.y > 4"));
+    assert!(r.failures.is_empty() && r.result.contains("tick 51"), "{r:?}");
+    let r = quick(&json, &rules, until("level == \"cave\" && score == 0"));
+    assert!(r.failures.is_empty() && r.result.contains("tick 1 "), "{r:?}");
+    let r = quick(&json, &rules, until("door.y > 40"));
+    assert!(r.failures[0].contains("never true by tick 90 (1.5 s): door.y is 9"), "{r:?}");
+    let r = quick(&json, RULES, until("door.y > 4"));
+    assert!(r.failures[0].contains("door.y is nothing, no such thing is there"), "{r:?}");
+}
+
+#[test]
+fn a_report_says_everything_that_matters_and_not_more() {
+    // Restarting the same level is told, and only the first character is followed.
+    let rules = edited(RULES, "me.turn += 3.0", "if tick() % 20 == 5 { level(\"cave\"); } print(tick())");
+    let guard = "{ \"kind\": \"player\", \"at\": [2, 9, 0] }, { \"kind\": \"coin\"";
+    let json = JSON.replacen("{ \"kind\": \"coin\"", guard, 1);
+    let r = quick(&json, &rules, Play { input: "hold right 0-1s".into(), ticks: Some(60), ..Play::default() });
+    let said = r.story.join("\n");
+    assert!(said.contains("level \"cave\" at tick 6, 26, 46"), "{said}");
+    assert_eq!(said.matches("player went from").count(), 1, "{said}");
+    // The first and the last lines that were printed, not the middle.
+    assert!(said.contains("printed at tick 0: 0") && said.contains("printed at tick 59: 59"), "{said}");
+    assert!(said.contains("more printed lines"), "{said}");
+    // Only so much is kept, and the report says so.
+    let r = quick(
+        JSON,
+        &edited(RULES, "me.turn += 3.0", "for i in 0..400 { burst(me); }"),
+        Play { ticks: Some(99), ..Play::default() },
+    );
+    assert!(r.notes.iter().any(|n| n.contains("later sounds and prints are missing")), "{:?}", r.notes);
+    // Keys after the last tick do nothing.
+    let r = quick(JSON, RULES, Play { input: "hold right 0-3s".into(), ticks: Some(60), ..Play::default() });
+    assert!(r.notes.iter().any(|n| n.contains("the keys go on to tick 180")), "{:?}", r.notes);
+}
+
+#[test]
+fn check_points_out_a_level_that_wins_itself() {
+    let said = check(JSON, &edited(RULES, "me.turn += 3.0", "win()"), &plays()).unwrap();
+    assert!(said.contains("note: level \"cave\": won without any keys"), "{said}");
+}
+
 /// Refusing a rule that is right would be worse than missing one that is wrong.
 #[test]
 fn ordinary_rules_are_not_refused() {
@@ -229,6 +305,8 @@ fn ordinary_rules_are_not_refused() {
           let nested = [#{ kind: "boss", pos: #{ q: 1 } }];
           if nested[0].kind == "boss" && nested[0].pos.q == 1 { d.b = 2; }
           try { throw "odd"; } catch (e) { print(e); }
+          let same = d.b == 2;
+          if floor(3) + round(2) == 5 && (d.b == 2) == same { d.b = 3; }
           for me in all("coin") { me.turn += 0; me.y += 0; }
           let low = all("coin").filter(Fn("is_low")).len();
           if "coin" in ["coin", "bat"] && type_of(me.x) == "f64" { g.score += 0; }

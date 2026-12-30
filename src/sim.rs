@@ -6,7 +6,7 @@ use crate::play::Keys;
 use crate::rules::{Rules, Shared};
 use crate::world::{Body, Game, Value};
 use rapier3d::parry::query::{
-    ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, distance,
+    ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, contact, distance,
 };
 use rapier3d::prelude::*;
 use std::cell::Ref;
@@ -49,14 +49,23 @@ pub fn hash(bytes: &[u8]) -> u64 {
 }
 
 /// The way out of `b` for `a`, and how far apart they are (below 0 when they overlap). `None` when further than `within`.
-/// The physics engine's simpler `contact` sometimes points the wrong way, down through a wide floor.
+/// On very wide floors each of the physics engine's answers is sometimes a long way out, sideways or down through the floor.
+/// So when one is longer than `a` itself, this asks for the others too and takes the shortest.
 fn way_out(a: (&Pose, &dyn Shape), b: (&Pose, &dyn Shape), within: f32) -> Option<(Vector, f32)> {
-    let mut found: Vec<ContactManifold<(), ()>> = Vec::new();
-    let between = b.0.inverse() * *a.0;
-    DefaultQueryDispatcher.contact_manifolds(&between, b.1, a.1, within, &mut found, &mut None).ok()?;
-    let nearest =
-        found.iter().filter_map(|m| Some((m.local_n1, m.find_deepest_contact()?.dist))).min_by(|a, b| a.1.total_cmp(&b.1))?;
-    (nearest.1 < within).then(|| (b.0.rotation * nearest.0, nearest.1))
+    let ask = |a: (&Pose, &dyn Shape), b: (&Pose, &dyn Shape)| {
+        let mut found: Vec<ContactManifold<(), ()>> = Vec::new();
+        let between = b.0.inverse() * *a.0;
+        DefaultQueryDispatcher.contact_manifolds(&between, b.1, a.1, within, &mut found, &mut None).ok()?;
+        let deepest = found.iter().filter_map(|m| Some((m.local_n1, m.find_deepest_contact()?.dist)));
+        deepest.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| (b.0.rotation * n.0, n.1))
+    };
+    let mut out = ask(a, b)?;
+    if out.1 < -2.0 * a.1.compute_local_bounding_sphere().radius {
+        let turned = ask(b, a).map(|n| (-n.0, n.1));
+        let simple = contact(b.0, b.1, a.0, a.1, within).ok().flatten().map(|c| (c.normal1, c.dist));
+        out = [turned, simple].into_iter().flatten().fold(out, |best, n| if n.1 > best.1 { n } else { best });
+    }
+    (out.1 < within).then_some(out)
 }
 
 /// Too steep to walk on, but still facing up.
@@ -337,7 +346,9 @@ impl World {
     }
 
     /// Moves everything by one tick.
-    fn advance(&mut self, game: &Game, shapes: &Shapes) {
+    /// Moves everything, and returns where each thing was before.
+    fn advance(&mut self, game: &Game, shapes: &Shapes) -> Vec<[f32; 3]> {
+        let was = self.things.iter().map(|t| t.at).collect();
         let physics = &mut self.physics.0;
         for t in self.things.iter_mut().filter(|t| t.alive) {
             let body = game.kinds[t.kind].body;
@@ -375,6 +386,7 @@ impl World {
                 self.walk(i, game, shapes);
             }
         }
+        was
     }
 
     /// Moves a character: it falls, slides along walls, climbs small steps, rides lifts and pushes loose things.
@@ -451,11 +463,11 @@ impl World {
 
     /// Pairs of things that touch, in the order they were created. Only pairs that a touch rule wants.
     /// ponytail: compares every pair. Fine for hundreds of things; use the physics engine's tree for thousands.
-    fn touching(&self, game: &Game, shapes: &Shapes, wants: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+    /// `was` is where they were before they moved, because fast things also touch what they passed.
+    fn touching(&self, was: &[[f32; 3]], game: &Game, shapes: &Shapes, wants: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
         struct Solid<'a> {
             i: usize,
             pose: Pose,
-            /// How far a trigger moved in this tick. It must also touch what it passed.
             moved: Vector,
             shape: &'a SharedShape,
             area: Aabb,
@@ -468,13 +480,14 @@ impl World {
                 let (body, shape) =
                     (game.kinds[t.kind].body, shapes[t.kind].as_ref().filter(|_| game.kinds[t.kind].body != Body::None)?);
                 let pose = t.pose();
-                let moved = if body == Body::Trigger { Vector::from(t.vel) * DT } else { Vector::ZERO };
+                let moved = pose.translation - Vector::from(was[i]);
                 let area = shape.compute_swept_aabb(&start(&pose, moved), &pose).loosened(TOUCH);
                 Some(Solid { i, pose, moved, shape, area, wants: wants(t.kind), fixed: body == Body::Fixed })
             })
             .collect();
         let meet = |a: &Solid, b: &Solid| {
-            let options = ShapeCastOptions::with_max_time_of_impact(1.0);
+            // Leaving something is not touching it again, or a ball that bounces off a wall would stick to it.
+            let options = ShapeCastOptions { stop_at_penetration: false, ..ShapeCastOptions::with_max_time_of_impact(1.0) };
             distance(&a.pose, &**a.shape, &b.pose, &**b.shape).is_ok_and(|d| d.distance <= TOUCH)
                 || a.moved != b.moved
                     && cast_shapes(
@@ -508,7 +521,8 @@ impl World {
             let (Some(sa), Some(sb)) = (&shapes[a.kind], &shapes[b.kind]) else { return 0.0 };
             way_out((&a.pose(), &**sa), (&b.pose(), &**sb), 0.0).map_or(0.0, |c| -c.1)
         };
-        let pairs = self.touching(game, shapes, |_| true);
+        let still: Vec<_> = self.things.iter().map(|t| t.at).collect();
+        let pairs = self.touching(&still, game, shapes, |_| true);
         pairs.into_iter().filter(|&(i, j)| (loose(i) || loose(j)) && solid(i) && solid(j) && depth(i, j) > 0.05).collect()
     }
 
@@ -545,6 +559,8 @@ pub enum What {
     Created(usize),
     Removed(usize),
     Print(String),
+    /// A level began, by a rule.
+    Level(usize),
 }
 
 /// A running game.
@@ -594,8 +610,8 @@ impl Sim {
             }
             i += 1;
         }
-        s.world.borrow_mut().advance(&s.game, &s.shapes);
-        let pairs = s.world.borrow().touching(&s.game, &s.shapes, |kind| self.rules.has(kind, 2));
+        let was = s.world.borrow_mut().advance(&s.game, &s.shapes);
+        let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, |kind| self.rules.has(kind, 2));
         for (a, b) in pairs {
             if alive(a) && alive(b) {
                 self.rules.call(2, a, Some(b))?;
@@ -609,6 +625,8 @@ impl Sim {
         w.things.retain(|t| t.alive);
         if let Some(level) = w.next_level.take() {
             w.enter(&s.game, &s.shapes, level)?;
+            drop(w);
+            s.log(What::Level(level));
         }
         Ok(())
     }

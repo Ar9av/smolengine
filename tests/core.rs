@@ -77,6 +77,26 @@ fn ramps_are_climbed_unless_they_are_steep() {
     }
 }
 
+/// The physics engine's first answer here is a way out at the far edge of the floor.
+#[test]
+fn characters_stand_on_the_widest_floors() {
+    for (floor, middle, hero, height, x, turn) in [
+        ("plane 200 200", 0.0, "box .3 .3 .3", 0.15, 0.5, 0),
+        ("plane 500 500", 0.0, "box .3 .3 .3", 0.15, 0.0, 0),
+        ("cylinder 250 1", -0.5, "cone .5 1.6", 0.8, 0.0, 45),
+    ] {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "wide", "kinds": {{ "floor": {{ "shape": "{floor}", "body": "fixed" }},
+            "hero": {{ "shape": "{hero}", "body": "character" }} }}, "levels": {{ "one": [
+            {{ "kind": "floor", "at": [0, {middle}, 0], "turn": {turn} }}, {{ "kind": "hero", "at": [{x}, {height}, {x}] }} ] }} }}"#
+        );
+        let s = Sim::new(&Rc::new(Game::parse(&json, "").unwrap()), 1, 0).unwrap();
+        run(&s, "", 90);
+        let w = s.world();
+        assert!(w.things[1].grounded && (w.things[1].at[1] - height).abs() < 0.02, "{hero} on {floor}: {:?}", w.things[1].at);
+    }
+}
+
 /// Every kind of level starts on a floor, and an earlier version fell through some wide ones.
 #[test]
 fn characters_stand_on_floors_of_every_size() {
@@ -210,6 +230,56 @@ fn fast_triggers_touch_what_they_pass() {
     );
     run(&s, "", 30);
     assert_eq!(s.world().game[0], Value::Int(11), "it passes one bat and hits the wall, once each");
+}
+
+#[test]
+fn a_trigger_that_turns_around_leaves_what_it_hit() {
+    let kinds = r#""ball": { "shape": "sphere .3", "body": "trigger" }, "wall": { "shape": "box 1 4 4", "body": "fixed" }"#;
+    let things =
+        r#"{ "kind": "ball", "at": [0, 2, 0] }, { "kind": "wall", "at": [-5, 2, 0] }, { "kind": "wall", "at": [5, 2, 0] }"#;
+    for speed in [5, 8, 12, 20, 40] {
+        let rules = format!(
+            "fn ball_start(g, me) {{ me.vx = {speed}; }} fn ball_touch(g, me, other) {{ g.score += 1; me.vx = -me.vx; }}"
+        );
+        let s = sim(kinds, things, &rules);
+        run(&s, "", 600);
+        let Value::Int(touches) = s.world().game[0] else { panic!() };
+        // The walls are 8.4 apart for the middle of the ball.
+        let expected = f64::from(speed) * 10.0 / 8.4;
+        assert!((touches as f64 - expected).abs() < 2.0 + expected * 0.1, "speed {speed}: {touches} touches, not {expected}");
+    }
+}
+
+#[test]
+fn a_thin_goal_line_sees_whatever_crosses_it() {
+    for (body, shape) in [("dynamic", "sphere .2"), ("character", "capsule .2 .8"), ("moving", "box .3 .3 .3")] {
+        for start in 0..10 {
+            let kinds = format!(
+                r#""ball": {{ "shape": "{shape}", "body": "{body}" }}, "line": {{ "shape": "box .1 9 9", "body": "trigger" }}"#
+            );
+            let things = format!(r#"{{ "kind": "ball", "at": [0.{start}, 2, 0] }}, {{ "kind": "line", "at": [9, 2, 0] }}"#);
+            let rules = "fn ball_tick(g, me) { me.vx = 100; if tick() == 20 { me.x = -50; } } fn line_touch(g, me, other) { if other.kind == \"ball\" { g.score += 1; } }";
+            let s = sim(&kinds, &things, rules);
+            run(&s, "", 15);
+            let touches = s.world().game[0].clone();
+            assert!([Value::Int(1), Value::Int(2)].contains(&touches), "{body} from 0.{start}: {touches:?}");
+            // Put back by a rule, it does not cross the line on the way.
+            run(&s, "", 15);
+            assert_eq!(s.world().game[0], touches, "{body} from 0.{start}");
+        }
+    }
+}
+
+/// Thousands of things with long texts would fill a small server.
+#[test]
+fn a_thing_keeps_only_short_texts() {
+    let kinds = r#""note": { "body": "none", "fields": { "text": "" } }"#;
+    let write = |n: u32| {
+        let rules = format!("fn note_tick(g, me) {{ let s = \"a\"; s.pad({n}, \"b\"); me.text = s; }}");
+        sim(kinds, r#"{ "kind": "note", "at": [0, 0, 0] }"#, &rules).step(Default::default())
+    };
+    assert_eq!(write(1000), Ok(()));
+    assert!(write(1001).unwrap_err().contains("cannot set \"text\": it has 1001 letters, and a thing's field holds up to 1000"));
 }
 
 #[test]

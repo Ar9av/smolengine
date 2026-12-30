@@ -11,11 +11,14 @@ use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc};
 type Res<T> = Result<T, Box<EvalAltResult>>;
 
 /// Script steps in one tick that can only mean a loop that never ends.
-const ENDLESS: u64 = 5_000_000;
+/// ponytail: sorting or splitting something long counts as one step, so the worst tick still takes 10 s. Count those if it matters.
+pub const ENDLESS: u64 = 500_000;
 const LONGEST_TEXT: usize = 10_000;
+/// Letters in a field of a thing. There can be thousands of things.
+const LONGEST_FIELD: usize = 1_000;
 const LONGEST_LIST: usize = 10_000;
 /// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
-const MOST_EVENTS: usize = 50_000;
+pub const MOST_EVENTS: usize = 50_000;
 pub const EVENTS: [&str; 3] = ["start", "tick", "touch"];
 
 /// A thing, as rules see it: its place in the list. That place only changes between ticks, when no rule runs.
@@ -50,7 +53,7 @@ impl Shared {
         })
     }
 
-    fn log(&self, what: What) {
+    pub fn log(&self, what: What) {
         let mut events = self.events.borrow_mut();
         if events.len() < MOST_EVENTS {
             events.push(Event { tick: self.world.borrow().tick, what });
@@ -109,8 +112,13 @@ fn coordinate(v: &Dynamic) -> Result<f32, String> {
     if n.abs() <= 1e6 { Ok(n as f32) } else { Err(format!("{n} is too large, the limit is 1000000")) }
 }
 
-fn set(slot: &mut Value, name: &str, v: &Dynamic) -> Res<()> {
-    let new = from_script(v).and_then(|new| slot.accepts(&new).map(|()| new));
+fn set(slot: &mut Value, name: &str, v: &Dynamic, longest: usize) -> Res<()> {
+    let new = from_script(v).and_then(|new| slot.accepts(&new).map(|()| new)).and_then(|new| match &new {
+        Value::Text(t) if t.chars().count() > longest => {
+            Err(format!("it has {} letters, and a thing's field holds up to {longest}", t.chars().count()))
+        }
+        _ => Ok(new),
+    });
     // A field declared as 0.0 stays a fraction, or `me.time / 2` would sometimes round.
     let new = new.map(|new| if let (Value::Float(_), Value::Int(n)) = (&*slot, &new) { Value::Float(*n as f64) } else { new });
     *slot = new.map_err(|e| format!("cannot set \"{name}\": {e}"))?;
@@ -167,6 +175,9 @@ fn engine(s: &Rc<Shared>) -> Engine {
     for (name, f) in TWO_NUMBERS {
         e.register_fn(name, move |x: f64, y: f64| f(x, y));
         e.register_fn(name, move |x: Dynamic, y: Dynamic| -> Res<f64> { Ok(f(number(&x)?, number(&y)?)) });
+    }
+    for name in ["floor", "ceiling", "round"] {
+        e.register_fn(name, |x: i64| x);
     }
     e.register_type_with_name::<Me>("thing").register_type_with_name::<G>("game");
     e.register_fn("==", |a: Me, b: Me| a == b).register_fn("!=", |a: Me, b: Me| a != b);
@@ -237,7 +248,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
             return Err(format!("\"{name}\" {how}").into());
         }
         let i = kind.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing(kind, &name))?;
-        set(&mut t.fields[i], &name, &v)
+        set(&mut t.fields[i], &name, &v, LONGEST_FIELD)
     });
     let c = s.clone();
     e.register_indexer_get(move |_: &mut G, name: ImmutableString| -> Res<Dynamic> {
@@ -247,7 +258,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.register_indexer_set(move |_: &mut G, name: ImmutableString, v: Dynamic| -> Res<()> {
         let i = c.game.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing_game(&c.game, &name))?;
-        set(&mut c.world.borrow_mut().game[i], &name, &v)
+        set(&mut c.world.borrow_mut().game[i], &name, &v, LONGEST_TEXT)
     });
 
     let action = |s: &Shared, name: &str| -> Res<()> {
@@ -324,6 +335,9 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e
 }
 
+/// Why a question about a thing has no answer.
+pub const GONE: &str = "no such thing is there (count(\"...\") > 0 can ask that first)";
+
 /// The rules of one game, ready to run.
 pub struct Rules {
     engine: Engine,
@@ -340,6 +354,7 @@ impl Rules {
         let ast = engine.compile(&shared.game.rules).map_err(|e| {
             let hint = match e.err_type() {
                 rhai::ParseErrorType::VariableUndefined(name) if name == "other" => " (only a touch rule has it: fn coin_touch(g, me, other))",
+                rhai::ParseErrorType::VariableUndefined(name) if name == "PI" => " (write PI())",
                 rhai::ParseErrorType::VariableUndefined(_) => " (a rule sees only its parameters and its own `let`s; keep shared values in game.json under game, and read them as g.name)",
                 rhai::ParseErrorType::Reserved(_) => " (the language keeps this word for itself)",
                 other if other.to_string().contains("'**") => " (write pow(x, 2))",
@@ -410,11 +425,12 @@ impl Rules {
         }
     }
 
+    /// The value of a question now. The error is `GONE` when it asks about a thing that is not there.
     pub fn answer(&self, question: &AST) -> Result<Dynamic, String> {
         self.shared.steps.set(0);
         let answer = self.engine.eval_ast_with_scope::<Dynamic>(&mut self.names(), question);
         self.shared.call.set(0);
-        answer.map_err(|e| explain(*e).1).map_err(|e| if e.contains("'()'") { "no thing of that kind is left".into() } else { e })
+        answer.map_err(|e| explain(*e).1).map_err(|e| if e.contains("'()'") { GONE.into() } else { e })
     }
 
     /// Whether a question is true now.
@@ -434,20 +450,24 @@ impl Rules {
     pub fn parts(&self, text: &str) -> String {
         let mut out: Vec<String> = Vec::new();
         for part in text.split(['=', '<', '>', '!', '&', '|']).map(str::trim).filter(|p| p.contains(char::is_alphabetic)) {
-            let value = self.question(part).and_then(|q| self.answer(&q));
-            if let Some(v) =
-                value.ok().map(|v| format!("{part} is {}", shown(&v))).filter(|v| !part.starts_with('"') && !out.contains(v))
-            {
-                out.push(v);
+            let text = match self.question(part).and_then(|q| self.answer(&q)) {
+                Ok(v) => format!("{part} is {}", shown(&v)),
+                Err(e) if e == GONE => format!("{part} is nothing, {e}"),
+                Err(_) => continue,
+            };
+            if !part.starts_with('"') && !out.contains(&text) {
+                out.push(text);
             }
         }
         out.join(", ")
     }
 
-    /// What a question can name: game fields, `won`, `lost`, and each kind that has a thing alive (the first one).
+    /// What a question can name: `level`, game fields, `won`, `lost`, and each kind that has a thing alive (the first one).
     fn names(&self) -> Scope<'static> {
         let (game, w) = (&self.shared.game, self.shared.world.borrow());
         let mut scope = Scope::new();
+        // First, so that a game field with this name wins.
+        scope.push("level", game.levels[w.level].0.clone());
         for (i, kind) in game.kind_names().enumerate() {
             scope.push_dynamic(kind, w.alive(i).next().map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))));
         }
@@ -611,6 +631,7 @@ impl Reading<'_> {
                         format!("{} never runs: the body of {} is \"none\"", f.name, self.game.kinds[kind].name),
                     ));
                 }
+                body.statements().iter().for_each(|s| self.lost_answers(s));
                 for (p, role) in f.params.iter().zip([Role::Game, Role::Kind(kind), Role::Thing]) {
                     roles.insert(p.to_string(), role);
                 }
@@ -654,6 +675,21 @@ impl Reading<'_> {
         self.out
     }
 
+    /// `g.score == 1;` where `=` was meant: it compares, and nothing uses the answer.
+    fn lost_answers(&mut self, s: &Stmt) {
+        s.walk(&mut Vec::new(), &mut |path: &[ASTNode]| {
+            let alone = path.iter().all(|n| matches!(n, ASTNode::Stmt(_)));
+            if let Some(ASTNode::Stmt(Stmt::FnCall(call, at))) = path.last()
+                && alone
+                && call.op_token.is_some()
+                && call.name == "=="
+            {
+                self.out.push(line(*at, "== only compares, and nothing uses the answer: write = to set it"));
+            }
+            true
+        });
+    }
+
     fn walk(&mut self, s: &Stmt, roles: &HashMap<String, Role>) {
         s.walk(&mut Vec::new(), &mut |path: &[ASTNode]| {
             match path.last() {
@@ -665,7 +701,9 @@ impl Reading<'_> {
                     self.used.extend(v.clone().try_cast::<rhai::FnPtr>().map(|f| f.fn_name().to_string()));
                 }
                 // A function can also be handed over by name.
-                Some(ASTNode::Expr(Expr::Variable(v, _, _))) => self.used.push(v.1.to_string()),
+                Some(ASTNode::Expr(Expr::Variable(v, _, _))) if self.functions.contains_key(v.1.as_str()) => {
+                    self.used.push(v.1.to_string());
+                }
                 Some(ASTNode::Expr(Expr::Dot(pair, _, _))) => {
                     if let (Some(owner), Some((name, at))) = (self.owner(&pair.lhs, roles), property(&pair.rhs)) {
                         self.property(owner, name, at);
@@ -745,7 +783,12 @@ impl Reading<'_> {
             // In `me.hurt(1)` the thing before the dot becomes `this`, and is not counted.
             let given = call.args.len();
             if !counts.contains(&given) && !in_language(name) {
-                self.out.push(line(at, format!("{name} takes {} values, not {given}", counts[0])));
+                let how = if receiver == 1 && counts.contains(&(given + 1)) {
+                    format!(": write {name}(me, ...), not me.{name}(...)")
+                } else {
+                    String::new()
+                };
+                self.out.push(line(at, format!("{name} takes {} values, not {given}{how}", counts[0])));
             }
             return;
         }
