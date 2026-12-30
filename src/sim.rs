@@ -510,15 +510,15 @@ impl World {
             }
         }
         t.at = pose.translation.into();
-        t.grounded = ground.is_some();
-        t.ride = ground.map(|c| physics.colliders[c].user_data as u32);
-        let id = t.ride;
+        let id = ground.map(|c| physics.colliders[c].user_data as u32);
         let lift = id.and_then(|id| find(&self.things, id)).map_or(0.0, |n| self.things[n].vel[1].max(0.0));
         let t = &mut self.things[i];
+        // Faster upward than what it touches: it is leaving, and must not be carried or jump again.
+        t.ride = id.filter(|_| t.vel[1] <= lift);
+        t.grounded = t.ride.is_some();
         if t.grounded {
             t.stood = Some(tick);
-            // Slower than the lift that caught up with it means landed. Faster, and it is on its way up.
-            t.vel[1] = if t.vel[1] <= lift { 0.0 } else { t.vel[1] };
+            t.vel[1] = 0.0;
         } else if hits.iter().any(|h| h.away.y < -WALKABLE) {
             t.vel[1] = t.vel[1].min(0.0);
         }
