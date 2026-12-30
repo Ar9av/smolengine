@@ -81,6 +81,12 @@ fn the_report_tells_falls_throws_and_teleports_apart() {
     assert!(s.contains("without a jump") && s.contains("landed on big at tick") && s.contains("199.41 lower"), "{s}");
     let s = story(walk, -900.0, "hold right 0-60; tap jump 15");
     assert!(s.contains("player jumped at tick 15") && s.contains("far at (9, -0.5, 0)"), "not the tiles it came from: {s}");
+    let put =
+        |y: f32| format!("{walk} fn big_tick(g, me) {{ if tick() == 30 {{ let p = nearest(me, \"player\"); p.y = {y:.1}; }} }}");
+    let s = story(&put(20.0), -9.0, "tap jump 33");
+    assert!(s.contains("player was put in the air at tick 30 from (0, 19.99, 0): rose 0, crossed 0, landed on tile"), "{s}");
+    let s = story(&put(2.0), -9.0, "");
+    assert!(s.contains("was put in the air"), "a fall of 1.2 takes a while: {s}");
     let s = story("fn player_tick(g, me) { if pressed(\"jump\") { me.vy = leap(2); } }", -9.0, "tap jump 5");
     assert!(s.contains("player went up at tick 5 from (0, 0.81, 0): rose 2, crossed 0, landed on tile"), "{s}");
 }

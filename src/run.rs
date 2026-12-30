@@ -135,7 +135,11 @@ impl Flights {
         let gravity = game.gravity / TICKS_PER_SECOND as f32;
         let fastest = (apart(t.vel, [0.0; 3]).max(apart(speed, [0.0; 3]) + gravity) + 30.0) / TICKS_PER_SECOND as f32;
         if apart(t.at, before) > fastest + 0.5 {
-            return self.end("then a rule put it somewhere else");
+            self.end("then a rule put it somewhere else");
+            if !t.grounded {
+                self.now = Some(Flight { tick: now, from: t.at, top: t.at[1], up: Some("was put in the air"), near: None });
+            }
+            return;
         }
         if stood && !t.grounded {
             self.now = Some(Flight { tick: now, from: before, top: before[1], up: None, near: None });
@@ -156,8 +160,8 @@ impl Flights {
         }
         let on = w.things.iter().find(|o| Some(o.id) == t.ride).map_or("the ground", |o| &game.kinds[o.kind].name);
         let far = apart([t.at[0], 0.0, t.at[2]], [f.from[0], 0.0, f.from[2]]);
-        // A step down is not worth a line.
-        if f.up.is_some() || now - f.tick >= 6 {
+        // A step down is not worth a line, nor is a new start just above the ground.
+        if f.up.is_some_and(|up| !up.starts_with("was put")) || now - f.tick >= 6 {
             let height = round(t.at[1] - f.from[1]);
             let end = match height {
                 h if h.abs() < 0.05 => String::new(),
