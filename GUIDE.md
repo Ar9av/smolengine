@@ -15,7 +15,7 @@ Work in a loop: edit, then `smolgine check <folder>` (finds mistakes), then `smo
   "smolgine": 1,
   "name": "Ember Steps",
   "controls": { "left": "A", "right": "D", "jump": "Space" },
-  "game": { "score": 0, "need": 3 },
+  "game": { "score": 0, "need": 1 },
   "sounds": { "ping": "sine 880>1760 .15" },
   "kinds": {
     "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 8 } },
@@ -83,15 +83,16 @@ fn player_tick(g, me) {
 
 fn coin_touch(g, me, other) {
   if other.kind == "player" { g.score += 1; sound("ping"); remove(me); }
+  if g.score >= g.need { win(); }
 }
 ```
 
-`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. Whole numbers and fractions mix freely, but `7 / 2` is `3`: write `7.0 / 2`. For powers write `pow(x, 2)`; `sin` and `cos` take radians. Angles in `turn` are degrees.
+`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. A text or list holds up to 10,000 letters or values. Whole numbers and fractions mix freely, but `7 / 2` is `3`: write `7.0 / 2`. For powers write `pow(x, 2)`; `sin` and `cos` take radians. Angles in `turn` are degrees.
 
 ## Plays
 
 ```json
-{ "input": "hold right 0-5s; tap jump 50", "until": "over", "expect": ["won", "score == 3"] }
+{ "input": "hold right 0-2s", "until": "over", "expect": ["won", "score == 1"] }
 ```
 
 - Times are ticks (60 a second), or seconds with an `s`. Put `;` between steps.

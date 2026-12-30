@@ -12,6 +12,10 @@ type Res<T> = Result<T, Box<EvalAltResult>>;
 
 /// Script steps in one tick that can only mean a loop that never ends.
 const ENDLESS: u64 = 5_000_000;
+const LONGEST_TEXT: usize = 10_000;
+const LONGEST_LIST: usize = 10_000;
+/// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
+const MOST_EVENTS: usize = 50_000;
 pub const EVENTS: [&str; 3] = ["start", "tick", "touch"];
 
 /// A thing, as rules see it: its place in the list. That place only changes between ticks, when no rule runs.
@@ -47,7 +51,10 @@ impl Shared {
     }
 
     fn log(&self, what: What) {
-        self.events.borrow_mut().push(Event { tick: self.world.borrow().tick, what });
+        let mut events = self.events.borrow_mut();
+        if events.len() < MOST_EVENTS {
+            events.push(Event { tick: self.world.borrow().tick, what });
+        }
     }
 
     fn kind(&self, name: &str) -> Res<usize> {
@@ -91,6 +98,8 @@ fn coordinate(v: &Dynamic) -> Result<f32, String> {
 
 fn set(slot: &mut Value, name: &str, v: &Dynamic) -> Res<()> {
     let new = from_script(v).and_then(|new| slot.accepts(&new).map(|()| new));
+    // A field declared as 0.0 stays a fraction, or `me.time / 2` would sometimes round.
+    let new = new.map(|new| if let (Value::Float(_), Value::Int(n)) = (&*slot, &new) { Value::Float(*n as f64) } else { new });
     *slot = new.map_err(|e| format!("cannot set \"{name}\": {e}"))?;
     Ok(())
 }
@@ -134,6 +143,9 @@ const TWO_NUMBERS: [(&str, Two); 4] =
 fn engine(s: &Rc<Shared>) -> Engine {
     let mut e = Engine::new();
     e.set_strict_variables(true).set_fail_on_invalid_map_property(true).disable_symbol("eval");
+    // Small servers have little memory, and the language's own limits differ between test and release builds.
+    e.set_max_call_levels(32).set_max_expr_depths(64, 32);
+    e.set_max_string_size(LONGEST_TEXT).set_max_array_size(LONGEST_LIST).set_max_map_size(LONGEST_LIST);
     // The language would ask the system for these, and each system rounds them differently.
     e.disable_symbol("**").disable_symbol("**=");
     for (name, f) in ONE_NUMBER {
@@ -152,9 +164,9 @@ fn engine(s: &Rc<Shared>) -> Engine {
         (c.steps.get() + n > ENDLESS).then(|| "this looks like a loop that never ends".into())
     });
     let c = s.clone();
-    e.on_print(move |text| c.log(What::Print(text.into())));
+    e.on_print(move |text| c.log(What::Print(text.chars().take(500).collect())));
     let c = s.clone();
-    e.on_debug(move |text, _, _| c.log(What::Print(text.into())));
+    e.on_debug(move |text, _, _| c.log(What::Print(text.chars().take(500).collect())));
 
     for (i, name) in BUILT_IN[..7].iter().enumerate() {
         let c = s.clone();
@@ -317,7 +329,9 @@ impl Rules {
             };
             vec![line(e.position(), format!("{}{hint}", e.err_type()))]
         })?;
-        let mistakes = Reading { game: &shared.game, functions: functions(&ast), used: Vec::new(), out: Vec::new() }.rules(&ast);
+        let mistakes =
+            Reading { game: &shared.game, functions: functions(&ast), used: Vec::new(), out: Vec::new(), maps: self::maps(&ast) }
+                .rules(&ast);
         if !mistakes.is_empty() {
             return Err(mistakes);
         }
@@ -357,7 +371,8 @@ impl Rules {
             }
             e => format!("`{text}`: {e}"),
         })?;
-        let mut reading = Reading { game: &self.shared.game, functions: HashMap::new(), used: Vec::new(), out: Vec::new() };
+        let mut reading =
+            Reading { game: &self.shared.game, functions: HashMap::new(), used: Vec::new(), out: Vec::new(), maps: maps(&ast) };
         let roles =
             self.shared.game.kind_names().map(|k| (k.to_string(), Role::Kind(self.shared.game.kind(k).unwrap_or(0)))).collect();
         ast.statements().iter().for_each(|s| reading.walk(s, &roles));
@@ -443,11 +458,17 @@ fn line(at: Position, text: impl std::fmt::Display) -> String {
 
 /// Finds the innermost error, where the mistake is, and drops the language's own wrapping around it.
 fn explain(mut e: EvalAltResult) -> (Position, String) {
-    while let EvalAltResult::ErrorInFunctionCall(_, _, inner, _) = e {
+    let mut called_at = Position::NONE;
+    while let EvalAltResult::ErrorInFunctionCall(_, _, inner, at) = e {
         e = *inner;
+        called_at = if at.is_none() { called_at } else { at };
     }
-    let at = e.take_position();
+    let at = Some(e.take_position()).filter(|p| !p.is_none()).unwrap_or(called_at);
     let text = match e {
+        EvalAltResult::ErrorStackOverflow(_) => "functions call each other more than 32 deep".into(),
+        EvalAltResult::ErrorDataTooLarge(what, _) => {
+            format!("{what} is too large: a text holds up to {LONGEST_TEXT} letters, a list or map up to {LONGEST_LIST} values")
+        }
         EvalAltResult::ErrorRuntime(text, _) | EvalAltResult::ErrorTerminated(text, _) => text.to_string(),
         e => e.to_string(),
     };
@@ -505,6 +526,15 @@ fn in_language(name: &str) -> bool {
     LANGUAGE.contains(&format!(" {name} "))
 }
 
+fn maps(ast: &AST) -> bool {
+    let mut found = false;
+    ast.walk(&mut |path: &[ASTNode]| {
+        found |= matches!(path.last(), Some(ASTNode::Expr(Expr::Map(..) | Expr::DynamicConstant(..))));
+        !found
+    });
+    found
+}
+
 /// Function names, each with the parameter counts it is defined with. Unnamed inline functions are left out.
 fn functions(ast: &AST) -> HashMap<String, Vec<usize>> {
     let mut out: HashMap<String, Vec<usize>> = HashMap::new();
@@ -519,6 +549,8 @@ fn functions(ast: &AST) -> HashMap<String, Vec<usize>> {
 enum Role {
     Game,
     Kind(usize),
+    /// A thing of any kind.
+    Thing,
 }
 
 /// Reads rules without running them, so a mistake in a branch that rarely runs is still found.
@@ -527,6 +559,8 @@ struct Reading<'a> {
     functions: HashMap<String, Vec<usize>>,
     used: Vec<String>,
     out: Vec<String>,
+    /// Whether the rules make maps, `#{ ... }`.
+    maps: bool,
 }
 
 impl Reading<'_> {
@@ -551,7 +585,7 @@ impl Reading<'_> {
                         format!("{} never runs: the body of {} is \"none\"", f.name, self.game.kinds[kind].name),
                     ));
                 }
-                for (p, role) in f.params.iter().zip([Role::Game, Role::Kind(kind)]) {
+                for (p, role) in f.params.iter().zip([Role::Game, Role::Kind(kind), Role::Thing]) {
                     roles.insert(p.to_string(), role);
                 }
             } else if !f.name.starts_with("anon$") {
@@ -614,11 +648,11 @@ impl Reading<'_> {
             Some(Role::Kind(k)) => {
                 (!has(&game.kinds[k].fields) && !BUILT_IN.contains(&name)).then(|| missing(&game.kinds[k], name))
             }
-            None => {
-                let anywhere = has(&game.fields)
-                    || game.kinds.iter().any(|k| has(&k.fields))
-                    || BUILT_IN.contains(&name)
-                    || in_language(name);
+            // Maps have whatever keys the rules give them.
+            None if self.maps => None,
+            None | Some(Role::Thing) => {
+                let any = has(&game.fields) && owner.is_none();
+                let anywhere = any || game.kinds.iter().any(|k| has(&k.fields)) || BUILT_IN.contains(&name) || in_language(name);
                 let known = game.kinds.iter().flat_map(|k| &k.fields).map(|f| f.0.as_str()).chain(BUILT_IN);
                 (!anywhere).then(|| {
                     format!("{} (no kind declares it)", unknown("field", name, known.collect::<std::collections::BTreeSet<_>>()))
@@ -639,13 +673,15 @@ impl Reading<'_> {
                 call.args.iter().filter_map(|a| if let Expr::StringConstant(s, _) = a { Some(s.to_string()) } else { None }),
             );
         }
-        let given = call.args.len() + receiver;
         if let Some(counts) = self.functions.get(name) {
+            // In `me.hurt(1)` the thing before the dot becomes `this`, and is not counted.
+            let given = call.args.len();
             if !counts.contains(&given) && !in_language(name) {
                 self.out.push(line(at, format!("{name} takes {} values, not {given}", counts[0])));
             }
             return;
         }
+        let given = call.args.len() + receiver;
         let Some((_, form, args)) = CALLS.iter().find(|c| c.0 == name) else {
             if !in_language(name) && name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
                 let known = CALLS.iter().map(|c| c.0).chain(self.functions.keys().map(String::as_str));

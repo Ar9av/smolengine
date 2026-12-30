@@ -21,6 +21,13 @@ cargo run --release -- check games/starter
 cargo run --release -- play games/starter "hold right 0-5s; tap jump 50" --until over
 ```
 
+For a small server, build one file on your own computer and copy it over. Nothing needs to be installed or compiled there:
+
+```
+rustup target add x86_64-unknown-linux-musl
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --target x86_64-unknown-linux-musl
+```
+
 [GUIDE.md](GUIDE.md) is all an agent needs to write a game. `smolgine guide` prints it.
 
 ## What exists

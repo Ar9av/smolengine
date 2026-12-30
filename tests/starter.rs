@@ -12,6 +12,20 @@ fn plays() -> Vec<(String, String)> {
     vec![("lose".into(), LOSE.into()), ("win".into(), WIN.into())]
 }
 
+/// The guide is all an agent gets, so what it shows must work exactly as written.
+#[test]
+fn the_example_in_the_guide_works() {
+    let guide = include_str!("../GUIDE.md");
+    let blocks: Vec<&str> = guide.split("```").skip(1).step_by(2).collect();
+    let json: Vec<&str> = blocks.iter().filter_map(|b| b.strip_prefix("json")).collect();
+    let [game, one] = json[..] else { panic!("the guide should show one game and one play") };
+    let rules = blocks.iter().find(|b| b.contains("fn player_tick")).unwrap();
+    let plays = [("guide".to_string(), one.to_string())];
+    check(game, rules, &plays).unwrap_or_else(|e| panic!("{e:#?}"));
+    let r = play(&Rc::new(Game::parse(game, rules).unwrap()), &Play::parse("guide", one).unwrap()).unwrap();
+    assert!(r.failures.is_empty(), "{r:#?}");
+}
+
 /// The start game with one edit. The text to replace must be there.
 fn edited(text: &str, from: &str, to: &str) -> String {
     assert!(text.contains(from), "`{from}` is not in the sample game any more");
@@ -64,6 +78,15 @@ fn mistakes_while_running_say_when() {
     for (from, to, expected) in [
         ("me.turn += 3.0", "me.turn = 1.0 / (tick() - 5)", "(in coin_tick, tick 5)"),
         ("me.turn += 3.0", "me.turn = \"left\"", "game.rhai:8: cannot set \"turn\": needs a number"),
+        ("me.turn += 3.0", "let s = \"ab\"; loop { s += s; }", "a text holds up to 10000 letters"),
+        ("me.turn += 3.0", "let s = []; loop { s += [s, s]; }", "is too large"),
+        ("me.turn += 3.0", "let s = #{}; for i in 0..99999 { s[`k${i}`] = i; }", "is too large"),
+        (
+            "fn coin_tick(g, me) {",
+            "fn down(n) { down(n + 1); }\nfn coin_tick(g, me) { down(1);",
+            "functions call each other more than 32 deep",
+        ),
+        ("me.turn += 3.0", "loop { print(\"hello\"); }", "this looks like a loop that never ends"),
         ("me.turn += 3.0", "loop { }", "this looks like a loop that never ends (in coin_tick, tick 0)"),
         ("me.turn += 3.0", "for i in 0..9999 { me.turn += 1; }", "budget.script"),
         ("if pressed(\"jump\") && me.grounded", "if held(\"jump\")", "write held(...) == 1"),
@@ -138,9 +161,56 @@ fn a_failed_play_shows_what_was_true_instead() {
     {
         assert!(said.contains(expected), "no `{expected}` in:\n{said}");
     }
-    let stuck =
+    let lost =
         play(&game, &Play { input: "hold left 0-1s; hold right 1s-5s".into(), ticks: Some(400), ..Play::default() }).unwrap();
-    assert!(stuck.result.contains("lost") && stuck.end.contains("lost: fell"), "{stuck:?}");
+    assert!(lost.result.contains("lost") && lost.end.contains("lost: fell"), "{lost:?}");
+}
+
+#[test]
+fn a_play_points_out_what_is_usually_not_meant() {
+    let wall = edited(JSON, "{ \"kind\": \"coin\", \"at\": [0, 1, 0] }", "{ \"kind\": \"floor\", \"at\": [4, 0.5, 0] }");
+    let hole = edited(JSON, "\"at\": [-2, 1, 0]", "\"at\": [-9, -5, 0]");
+    for (json, expected) in [(wall, "player did not move from tick"), (hole, "lost within the first second")] {
+        let game = Rc::new(Game::parse(&json, RULES).unwrap());
+        let r = play(&game, &Play { input: "hold right 0-3s".into(), ..Play::default() }).unwrap();
+        assert!(r.notes.iter().any(|n| n.contains(expected)), "no `{expected}` in {:?}", r.notes);
+    }
+}
+
+/// Refusing a rule that is right would be worse than missing one that is wrong.
+#[test]
+fn ordinary_rules_are_not_refused() {
+    let rules = r#"
+        fn heal(n) { this.jump += n; }
+        fn far(a, b) { distance(a, b) > 3.0 }
+        fn best(list) { let top = (); for t in list { if top == () || t.x > top.x { top = t; } } top }
+        fn player_start(g, me) { me.speed = 3; }
+        fn player_tick(g, me) {
+          let d = #{ dx: 1, list: [1, 2, 3] };
+          d.extra = d.dx + d.list.len();
+          me.vx = (held("right") - held("left")) * me.speed;
+          me.heal(0);
+          let coins = all("coin").filter(|c| c.y > 1.5);
+          for c in coins { if far(me, c) { c.turn += 1; } }
+          let b = best(all("coin"));
+          if b != () && b.kind == "coin" { b.turn = min(b.turn, 90); }
+          let n = nearest(me, "coin");
+          if n != () && distance(me, n) < 0.5 { print(`near ${n.x} at ${tick()}`); }
+          switch g.score { 0 => (), 1 | 2 => { me.jump = 9; } _ => win() }
+          let s = "a,b".split(","); if s.len() != 2 || s[0] != "a" { lose("text"); }
+          me.turn = to_degrees(atan(1, 1)) + pow(2, 3) + max(1, 2.5) + abs(-1) + sqrt(4) + (7 % 4) + round(2.4);
+          if "coin" in ["coin", "bat"] && type_of(me.x) == "f64" { g.score += 0; }
+        }
+        fn coin_touch(g, me, other) { if other.kind == "player" && other.jump > 0 { g.score += 1; me.remove(); } }"#;
+    check(JSON, rules, &plays()).unwrap_or_else(|e| panic!("{e:#?}"));
+}
+
+#[test]
+fn a_fraction_field_stays_a_fraction() {
+    let json = edited(JSON, "\"speed\": 5", "\"speed\": 5.0");
+    let rules = "fn player_tick(g, me) { me.speed = 3; if me.speed / 2 == 1.5 { win(); } }";
+    let r = play(&Rc::new(Game::parse(&json, rules).unwrap()), &Play::default()).unwrap();
+    assert!(r.result.starts_with("won"), "{}", r.result);
 }
 
 /// A play must end the same way on every computer, so these numbers hold on Mac, Linux and the web alike.
