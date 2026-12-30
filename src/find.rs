@@ -3,7 +3,7 @@
 
 use crate::play::{Inputs, Keys};
 use crate::rules::GONE;
-use crate::run::{Play, level, play, question, seconds};
+use crate::run::{LONGEST, Play, level, play, question, seconds};
 use crate::sim::{Sim, Thing, World, hash};
 use crate::world::{Body, Game, Value};
 use rhai::AST;
@@ -78,33 +78,56 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
         from: Vec::new(),
     };
 
+    if before.end() > LONGEST / 2 {
+        return Err(one(format!("from: it lasts {}, the most is {}", seconds(before.end()), seconds(LONGEST / 2))));
+    }
+    let stays = |s: &Searcher| match (&search.stay, &s.stay) {
+        (Some(text), Some(q)) if !s.sim.rules.is_true(q).map_err(|e| one(format!("while: `{text}`: {e}")))? => {
+            let now = seconds(s.sim.world().tick);
+            Err(one(format!("while: `{text}` is false at {now}, before the search begins: {}", s.sim.rules.parts(text))))
+        }
+        _ => Ok(()),
+    };
+    let done = |s: &Searcher, n: usize| match s.sim.rules.is_true(&goals[n]) {
+        Err(e) if e != GONE => Err(one(format!("`{}`: {e}", search.goals[n]))),
+        answer => Ok(answer == Ok(true)),
+    };
+    // Mistakes in later goals are worth knowing now.
+    for n in 0..goals.len() {
+        done(&s, n)?;
+    }
+    stays(&s)?;
+    if before.end() == 0 && done(&s, 0)? {
+        let text = &search.goals[0];
+        return Err(one(format!("`{text}` is true before any key is pressed; ask for what must happen first, then for this")));
+    }
+    let mut at = Vec::new();
     for tick in 0..before.end() {
         s.sim.step(before.keys(tick)).map_err(|e| one(format!("from: {e}")))?;
+        stays(&s)?;
+        while at.len() < goals.len() && done(&s, at.len())? {
+            at.push(tick + 1);
+        }
+        if at.len() == goals.len() {
+            return Err(one(format!("nothing to find: these keys reach the last goal at {}", seconds(tick + 1))));
+        }
         if s.sim.world().over.is_some() {
             return Err(one(format!("from: the game is over at {}, before the search begins", seconds(tick + 1))));
         }
     }
     let mut held = if before.end() > 0 { before.keys(before.end() - 1).held } else { Vec::new() };
-    if let (Some(text), Some(q)) = (&search.stay, &s.stay)
-        && !s.sim.rules.is_true(q).map_err(|e| one(format!("while: `{text}`: {e}")))?
-    {
-        return Err(one(format!("while: `{text}` is false from the start: {}", s.sim.rules.parts(text))));
-    }
-    let mut at = Vec::new();
-    for (text, goal) in search.goals.iter().zip(&goals) {
-        let start = s.sim.snapshot();
-        match s.sim.rules.is_true(goal) {
-            Ok(true) if at.is_empty() && start.tick == 0 => {
-                return Err(one(format!(
-                    "`{text}` is true before any key is pressed; ask for what must happen first, then for this"
-                )));
-            }
-            Ok(true) => {
-                at.push(start.tick);
-                continue;
-            }
-            Err(e) if e != GONE => return Err(one(format!("`{text}`: {e}"))),
-            _ => {}
+    for (n, goal) in goals.iter().enumerate().skip(at.len()) {
+        let (start, text) = (s.sim.snapshot(), &search.goals[n]);
+        if start.tick > 0 && n > 0 && done(&s, n)? {
+            at.push(start.tick);
+            continue;
+        }
+        if start.over.is_some() {
+            let before = &search.goals[n - 1];
+            return Err(one(format!(
+                "the game is over at {} with `{before}`, so `{text}` cannot follow it",
+                seconds(start.tick)
+            )));
         }
         s.tried = 0;
         let named: Vec<usize> = words(text).filter_map(|w| game.kind(w)).collect();
@@ -134,20 +157,21 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
     }
 
     // The proof: these keys, from the start, as `play` reads them.
-    let (end, last) = (s.sim.snapshot(), search.goals[goals.len() - 1].clone());
-    let mut p = Play { input: write(&search.from, &s.from), seed: search.seed, level: search.level.clone(), ..Play::default() };
-    p.expect.extend(search.stay.clone());
-    p.until = Some(last.clone());
-    let mut r = play(game, &p)?;
-    if r.ticks != end.tick {
-        // It was true earlier too, so only the time says which one is meant.
-        p.until = None;
-        p.ticks = Some(end.tick);
-        p.expect.push(if last == "over" { "won || lost != \"\"".into() } else { last });
-        r = play(game, &p)?;
+    let end = s.sim.snapshot();
+    let p = Play {
+        input: write(&search.from, &s.from),
+        until: search.goals.clone(),
+        stay: search.stay.clone(),
+        seed: search.seed,
+        level: search.level.clone(),
+        ..Play::default()
+    };
+    let r = play(game, &p)?;
+    if !r.failures.is_empty() {
+        return Err([vec![format!("these keys reach the goal, but playing them fails: {}", p.input)], r.failures].concat());
     }
-    if r.hash != end.hash() || !r.failures.is_empty() {
-        return Err(vec![format!("a mistake in smolengine: it found `{}`, but playing that ends differently", p.input)]);
+    if r.hash != end.hash() {
+        return Err(one(format!("a mistake in smolengine: it found `{}`, but playing that ends differently", p.input)));
     }
     Ok(Found { play: p, at, result: r.result })
 }
@@ -188,11 +212,21 @@ fn write(from: &str, route: &Route) -> String {
         .join("; ")
 }
 
-/// The character that the keys move, or else what is called "player".
-fn player(game: &Game, w: &World) -> Option<usize> {
-    let character = w.things.iter().position(|t| t.alive && game.kinds[t.kind].body == Body::Character);
-    let named = || w.things.iter().position(|t| t.alive && game.kinds[t.kind].name == "player");
-    named().or(character)
+/// The controls for which rules ask when they go down. They must be let go before they work again.
+fn tapped(game: &Game) -> Vec<String> {
+    let calls = |name: &str| game.rules.split(name).skip(1).filter_map(|t| t.split(')').next()).collect::<Vec<_>>();
+    let asked = [calls("pressed("), calls("jump(")].concat();
+    // A name that is not written out can be any of them.
+    let any = asked.iter().any(|a| !a.contains('"'));
+    let names = game.controls.iter().map(|c| c.0.clone());
+    names.filter(|n| any || asked.iter().any(|a| a.contains(&format!("\"{n}\"")))).collect()
+}
+
+/// What the keys move: the thing itself, or after it was replaced one of its kind.
+fn player(w: &World, me: Option<(u32, usize)>) -> Option<usize> {
+    let (id, kind) = me?;
+    let find = |test: &dyn Fn(&Thing) -> bool| w.things.iter().position(|t| t.alive && test(t));
+    find(&|t| t.id == id).or_else(|| find(&|t| t.kind == kind))
 }
 
 /// Fields of the game (`None`) and of kinds, by number.
@@ -206,8 +240,12 @@ struct Seen {
     counting: BTreeSet<Slot>,
     /// Kinds that the start does not have. While they move, they are shots and the like, which say nothing about how far it got.
     shots: BTreeSet<usize>,
-    low: Option<[f32; 3]>,
-    high: [f32; 3],
+    /// The thing that the keys move, and its kind.
+    me: Option<(u32, usize)>,
+    /// The lowest and highest places of the player.
+    reach: Option<([f32; 3], [f32; 3])>,
+    /// Places were left out, because too many waited.
+    dropped: bool,
     why: String,
 }
 
@@ -237,9 +275,7 @@ impl Seen {
         }
         for (slot, value) in Self::fields(w) {
             let (known, most) = (self.values.entry(slot).or_default(), MOST_VALUES[usize::from(slot.0.is_some())]);
-            if known.len() <= most {
-                known.insert(value.clone());
-            }
+            known.insert(value.clone());
             if value == FRACTION {
                 self.counting.insert(slot);
             }
@@ -252,30 +288,46 @@ impl Seen {
     }
 
     fn at(&mut self, at: [f32; 3]) {
-        let low = self.low.get_or_insert(at);
-        if self.high == [0.0; 3] {
-            self.high = at;
-        }
+        let (low, high) = self.reach.get_or_insert((at, at));
         for n in 0..3 {
-            low[n] = low[n].min(at[n]);
-            self.high[n] = self.high[n].max(at[n]);
+            (low[n], high[n]) = (low[n].min(at[n]), high[n].max(at[n]));
         }
     }
 
     /// How far it got, in words.
     fn tell(&self, game: &Game) -> String {
         let mut parts = Vec::new();
-        if let Some(low) = self.low {
-            let axis = |n: usize| format!("{} {:.1} to {:.1}", ["x", "y", "z"][n], low[n], self.high[n]);
-            parts.push(format!("the player got to {}, {}, {}", axis(0), axis(1), axis(2)));
+        if let (Some((low, high)), Some((_, kind))) = (self.reach, self.me) {
+            let axis = |n: usize| format!("{} {:.1} to {:.1}", ["x", "y", "z"][n], low[n], high[n]);
+            parts.push(format!("the {} got to {}, {}, {}", game.kinds[kind].name, axis(0), axis(1), axis(2)));
+        } else {
+            parts.push("no key moved anything at the start".into());
         }
+        let ends = |values: &BTreeSet<String>| {
+            let all = values.iter().map(|v| v.parse::<f64>().ok()).collect::<Option<Vec<_>>>()?;
+            let (low, high) = all.iter().fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+            (low < high).then_some((low, high))
+        };
         for (i, (name, _)) in game.fields.iter().enumerate() {
             let Some(values) = self.values.get(&(None, i)) else { continue };
             let some: Vec<&str> = values.iter().take(6).map(String::as_str).collect();
-            let more = if values.len() > 6 { ", ..." } else { "" };
-            parts.push(format!("{name} was {}{more}", some.join(", ")));
+            parts.push(ends(values).map_or(format!("{name} was {}", some.join(", ")), |(l, h)| format!("{name} was {l} to {h}")));
         }
-        parts.join("; ")
+        let mut said = parts.join("; ");
+        // A goal on the way does for these what the search does not.
+        let most = |slot: &Slot| MOST_VALUES[usize::from(slot.0.is_some())];
+        let many = self.values.iter().filter(|(slot, v)| v.len() > most(slot) && !self.counting.contains(slot));
+        for ((kind, i), (low, high)) in many.filter_map(|(slot, v)| Some((*slot, ends(v)?))).take(3) {
+            let name = match kind {
+                Some(k) => format!("{}.{}", game.kinds[k].name, game.kinds[k].fields[i].0),
+                None => game.fields[i].0.clone(),
+            };
+            said.push_str(&format!(
+                "\n{name} was {low} to {high}, too many values to follow. If it matters, give a goal on the way: \"{name} == {}\"",
+                ((low + high) / 2.0).round()
+            ));
+        }
+        said
     }
 }
 
@@ -297,8 +349,8 @@ struct Situation {
 }
 
 /// How far the player is from what the goal names, in centimetres, so that it can be compared.
-fn far(game: &Game, w: &World, named: &[usize]) -> u32 {
-    let Some(me) = player(game, w) else { return 0 };
+fn far(w: &World, me: Option<(u32, usize)>, named: &[usize]) -> u32 {
+    let Some(me) = player(w, me) else { return 0 };
     let others = (0..w.things.len()).filter(|i| *i != me && w.things[*i].alive && named.contains(&w.things[*i].kind));
     others.map(|i| (w.distance(me, i) * 100.0) as u32).min().unwrap_or(0)
 }
@@ -380,7 +432,7 @@ impl Searcher {
         // Long stretches first: a detour is worth nothing in parts.
         for size in [8, 4, 2, 1] {
             let mut i = 0;
-            while i + size <= best.0.len() && self.tried < until {
+            while i + size <= best.0.len() && self.may_go_on(until) {
                 let mut without = best.0.clone();
                 let ticks: u32 = without.drain(i..i + size).map(|r| r.1).sum();
                 let mut given: Vec<Route> = vec![without.clone()];
@@ -398,7 +450,7 @@ impl Searcher {
         }
         // Keys that change nothing, like shooting at the air.
         for (i, key) in (0..best.0.len()).flat_map(|i| [(i, 0), (i, 1)]) {
-            if best.0.get(i).is_some_and(|r| r.0.len() == 2) && self.tried < until {
+            if best.0.get(i).is_some_and(|r| r.0.len() == 2) && self.may_go_on(until) {
                 let mut fewer = best.0.clone();
                 fewer[i].0.remove(key);
                 best = self.follow(start, held, goal, &fewer).filter(|f| f.1.tick <= best.1.tick).unwrap_or(best);
@@ -413,7 +465,7 @@ impl Searcher {
     fn place(&self, seen: &Seen, cell: f32, clock: Option<u32>, named: &[usize]) -> (String, bool) {
         let (w, game) = (self.sim.world(), &self.sim.shared.game);
         let block = |n: f32, size: f32| (n / size).floor() as i32;
-        let me = player(game, &w);
+        let me = player(&w, seen.me);
         let (mut all, mut lively) = (String::new(), clock.is_some());
         if let Some(t) = me.map(|i| &w.things[i]) {
             let way = i32::from(t.vel[1] > 1.0) - i32::from(t.vel[1] < -1.0);
@@ -451,17 +503,31 @@ impl Searcher {
             if self.broken.is_some() {
                 return None;
             }
-            let cell = self.cell(start, held, seen, look);
+            let (cell, walking) = self.cell(start, held, seen, look);
+            // First without the keys that do not move the player. Every shot that is left would double the places.
+            if clock.is_none() && walking.len() < self.combos.len() {
+                let all = (std::mem::replace(&mut self.combos, walking), self.most);
+                self.most /= 4;
+                let route = self.look(start, held, goal, named, seen, (look, clock, cell));
+                (self.combos, self.most) = all;
+                if route.is_some() || self.broken.is_some() {
+                    return route;
+                }
+            }
             if let Some(route) = self.look(start, held, goal, named, seen, (look, clock, cell)) {
                 return Some(route);
             }
             if self.spent() {
-                let time = if self.tried < self.most { "Its time was over, on this computer. " } else { "" };
-                seen.why = format!("{time}This proves nothing. Nearer goals before it make it easier: \"score == 1\" \"won\".");
+                let time = if self.tried < self.most { "The 90 s for all goals together are over. " } else { "" };
+                seen.why = format!(
+                    "{time}This proves nothing. Nearer goals before it make it easier, like \"score == 1\" or \"distance(player, crate) < 1\"."
+                );
                 return None;
             }
         }
-        seen.why = "It tried every place it could tell apart, so this may be impossible.".into();
+        let every = "It tried every place it could tell apart, so this may be impossible.";
+        seen.why =
+            if seen.dropped { "There were too many places to try them all, so this proves nothing." } else { every }.into();
         None
     }
 
@@ -470,6 +536,10 @@ impl Searcher {
         let all: Route = self.from.iter().cloned().chain(route).collect();
         let keys = write(&self.before, &all);
         self.broken = self.broken.take().map(|e| format!("a rule fails: {e}\nkeys that lead there: {keys}"));
+    }
+
+    fn may_go_on(&self, until: u32) -> bool {
+        self.tried < until && self.began.elapsed() < MOST_TIME
     }
 
     fn spent(&self) -> bool {
@@ -509,10 +579,12 @@ impl Searcher {
         None
     }
 
-    /// The size of a place: a little less than what the player walks between two looks. Also notes what just follows the keys.
-    fn cell(&mut self, start: &World, held: &[String], seen: &mut Seen, look: u32) -> f32 {
+    /// The size of a place: a little less than what the player walks between two looks, and the keys that move it. Also notes
+    /// what just follows the keys.
+    fn cell(&mut self, start: &World, held: &[String], seen: &mut Seen, look: u32) -> (f32, Vec<Vec<String>>) {
         let game = self.sim.shared.game.clone();
-        let (mut far, mut turns) = (0.0f32, BTreeMap::<Slot, BTreeSet<String>>::new());
+        let mut ends = Vec::new();
+        let mut turns = BTreeMap::<Slot, BTreeSet<String>>::new();
         for keys in self.combos.clone() {
             self.sim.restore(start);
             let mut before = held.to_vec();
@@ -529,14 +601,35 @@ impl Searcher {
             for (a, b) in Seen::fields(start).zip(Seen::fields(&w)).filter(|(a, b)| a.0 == b.0 && a.1 != b.1) {
                 turns.entry(a.0).or_default().insert(b.1);
             }
-            let at = |w: &World| player(&game, w).map(|i| w.things[i].at);
-            if let (Some(a), Some(b)) = (at(start), at(&w)) {
-                far = far.max((a[0] - b[0]).hypot(a[2] - b[2]));
+            ends.push(w.things.iter().filter(|t| t.alive).map(|t| (t.id, t.at)).collect::<BTreeMap<_, _>>());
+        }
+        // What the keys move is elsewhere than when nothing is pressed. An enemy that follows it differs less, and what it
+        // carries comes later in the list or differs as much.
+        let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let mut best = 0.0;
+        for t in start.things.iter().filter(|t| t.alive) {
+            let Some(idle) = ends[0].get(&t.id) else { continue };
+            let moved =
+                ends.iter().filter_map(|e| e.get(&t.id)).map(|at| flat(*at, *idle) + (at[1] - idle[1]).abs()).sum::<f32>();
+            let named = game.kinds[t.kind].name == "player";
+            if moved > 0.01 && (named || moved > best * 1.05) {
+                (best, seen.me) = (if named { f32::MAX } else { moved }, Some((t.id, t.kind)));
             }
         }
+        // Without any effect, as in an opening scene, names and bodies must do.
+        let by = |test: &dyn Fn(&Thing) -> bool| start.things.iter().find(|t| t.alive && test(t)).map(|t| (t.id, t.kind));
+        seen.me = seen.me.or_else(|| by(&|t| game.kinds[t.kind].name == "player"));
+        seen.me = seen.me.or_else(|| by(&|t| game.kinds[t.kind].body == Body::Character));
+        let ways = seen
+            .me
+            .and_then(|me| Some((ends.iter().filter_map(move |e| e.get(&me.0)), start.things.iter().find(|t| t.id == me.0)?.at)));
+        let far = ways.map_or(0.0, |(ends, from)| ends.map(|at| flat(*at, from)).fold(0.0, f32::max));
         // Other keys, other values.
         seen.counting.extend(turns.into_iter().filter(|t| t.1.len() > 1).map(|t| t.0));
-        if far > 0.1 { (far * 0.9).min(4.0) } else { 1.0 }
+        let place = |n: usize| seen.me.and_then(|me| ends[n].get(&me.0).copied());
+        let moves = |key: &String| (0..ends.len()).any(|n| self.combos[n] == [key.clone()] && place(n) != place(0));
+        let walking = self.combos.iter().filter(|c| c.iter().all(moves)).cloned().collect();
+        (if far > 0.1 { (far * 0.9).min(4.0) } else { 1.0 }, walking)
     }
 
     fn look(
@@ -553,10 +646,17 @@ impl Searcher {
         let mut nodes = vec![Node { parent: 0, held: held.to_vec(), ticks: 0, far: 0, world: Some(start.clone()) }];
         let mut situations = BTreeMap::from([(seen.situation(start), Situation { tries: 0, open: BTreeSet::from([(0, 0)]) })]);
         let mut known = BTreeSet::new();
-        let game = self.sim.shared.game.clone();
-        let here = |w: &World| player(&game, w).map(|i| w.things[i].at);
+        let (me, tapped) = (seen.me, tapped(&self.sim.shared.game));
+        let here = |w: &World| player(w, me).map(|i| w.things[i].at);
+        // A key that is still down does nothing new, so letting it go leads to another place. That doubles the places, so the
+        // first look goes without.
+        let down = |keys: &[String]| {
+            keys.iter().filter(|k| clock.is_some() && tapped.contains(k)).cloned().collect::<Vec<_>>().join(",")
+        };
+        // Long enough for the clock to count on.
+        let longest = (look * 5).max(clock.unwrap_or(0) + look);
         let mut open = 1;
-        let ways = if far(&game, start, named) > 0 { 3 } else { 2 };
+        let ways = if far(start, seen.me, named) > 0 { 3 } else { 2 };
         for turn in 0.. {
             // In turn: the situation tried least, the earliest place, and the one nearest to what the goal names. With only the
             // first, a game with endless new situations would hide what is near.
@@ -578,13 +678,14 @@ impl Searcher {
             let mut combos = self.combos.clone();
             combos.sort_by_key(|c| *c != nodes[from].held);
             self.sim.restore(&world);
-            let source = hash(format!("{} {}", seen.situation(&world), self.place(seen, cell, clock, named).0).as_bytes());
+            let place = self.place(seen, cell, clock, named).0;
+            let source = hash(format!("{} {place} {}", seen.situation(&world), down(&nodes[from].held)).as_bytes());
             for keys in combos {
                 self.sim.restore(&world);
                 let mut before = nodes[from].held.clone();
                 let mut last = here(&world);
                 // Slow walkers need more than one look to reach another place.
-                for n in 1..=look * 5 {
+                for n in 1..=longest {
                     let after = self.tick(&keys, &before, goal);
                     before.clone_from(&keys);
                     if after == After::Goal {
@@ -604,15 +705,15 @@ impl Searcher {
                     }
                     let (place, lively) = self.place(seen, cell, clock, named);
                     let w = self.sim.world();
-                    if let Some(i) = player(&self.sim.shared.game, &w) {
+                    if let Some(i) = player(&w, seen.me) {
                         seen.at(w.things[i].at);
                     }
                     let situation = seen.situation(&w);
-                    let key = hash(format!("{situation} {place}").as_bytes());
+                    let key = hash(format!("{situation} {place} {}", down(&keys)).as_bytes());
                     if known.contains(&key) {
                         // Still where it began: go on, unless a wall stops it or nothing goes on here.
                         let now = here(&w);
-                        if key == source && (now != last || lively) {
+                        if key == source && (now != last || lively && (keys.is_empty() || clock.is_some())) {
                             last = now;
                             continue;
                         }
@@ -624,12 +725,14 @@ impl Searcher {
                             parent: from,
                             held: keys.clone(),
                             ticks: n,
-                            far: far(&game, &w, named),
+                            far: far(&w, seen.me, named),
                             world: Some(w.clone()),
                         });
                         let new = Situation { tries: 0, open: BTreeSet::new() };
                         situations.entry(situation).or_insert(new).open.insert((w.tick, nodes.len() - 1));
                         open += 1;
+                    } else {
+                        seen.dropped = true;
                     }
                     break;
                 }

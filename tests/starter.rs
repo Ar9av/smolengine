@@ -285,7 +285,7 @@ fn a_failed_play_shows_what_was_true_instead() {
     let game = Rc::new(Game::parse(JSON, RULES).unwrap());
     let wrong = Play {
         input: "hold right 0-1s".into(),
-        until: Some("score == 2".into()),
+        until: vec!["score == 2".into()],
         expect: vec!["count(\"coin\") == 0".into(), "coin.y < 2".into(), "lost".into()],
         ticks: Some(100),
         ..Play::default()
@@ -325,7 +325,7 @@ fn a_play_fails_when_it_goes_over_any_budget() {
     assert!(r.failures.iter().any(|f| f.contains("budget.triangles")), "{r:?}");
     // Asking `until` after each tick runs script too, and must not hide what the rules used.
     let rules = edited(RULES, "me.turn += 3.0", "if tick() == 70 { for i in 0..9999 { me.turn += 1; } }");
-    let r = quick(JSON, &rules, Play { until: Some("over".into()), ticks: Some(90), ..Play::default() });
+    let r = quick(JSON, &rules, Play { until: vec!["over".into()], ticks: Some(90), ..Play::default() });
     assert!(r.failures.iter().any(|f| f.contains("budget.script") && f.contains("tick 71")), "{r:?}");
     let r = quick(JSON, RULES, Play::parse("win", WIN).unwrap());
     assert!(r.failures.is_empty() && r.script > 20, "{r:?}");
@@ -335,7 +335,7 @@ fn a_play_fails_when_it_goes_over_any_budget() {
 fn until_waits_for_a_thing_that_comes_later() {
     let rules = edited(RULES, "me.turn += 3.0", "if tick() == 50 && count(\"door\") == 0 { create(\"door\", 0, 9, 0); }");
     let json = edited(JSON, "{ \"kind\": \"door\"", "{ \"kind\": \"coin\"");
-    let until = |text: &str| Play { until: Some(text.into()), ticks: Some(90), ..Play::default() };
+    let until = |text: &str| Play { until: vec![text.into()], ticks: Some(90), ..Play::default() };
     let r = quick(&json, &rules, until("door.y > 4"));
     assert!(r.failures.is_empty() && r.result.contains("tick 51"), "{r:?}");
     let r = quick(&json, &rules, until("level == \"cave\" && score == 0"));

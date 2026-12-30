@@ -468,7 +468,9 @@ impl Rules {
         self.shared.steps.set(0);
         let answer = self.engine.eval_ast_with_scope::<Dynamic>(&mut self.names(), question);
         self.shared.call.set(0);
-        answer.map_err(|e| explain(*e).1).map_err(|e| if e.contains("'()'") { GONE.into() } else { e })
+        answer
+            .map_err(|e| explain(*e).1)
+            .map_err(|e| if ["'()'", "(()", ", ()"].iter().any(|gone| e.contains(gone)) { GONE.into() } else { e })
     }
 
     /// Whether a question is true now.

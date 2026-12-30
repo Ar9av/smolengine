@@ -47,7 +47,38 @@ fn finds_a_detour_and_saves_it_as_a_play() {
 fn reaches_goals_in_order() {
     // The second is true at the start too, so only the first makes it mean something.
     let found = look(RULES, &["bat.angry", "!bat.angry && lives == 3"], |_| {}).unwrap();
-    assert!(found.at[0] < found.at[1] && found.play.until.is_none() && found.play.ticks == Some(found.at[1]), "{found:?}");
+    assert!(found.at[0] < found.at[1] && found.play.json().contains(r#""until": ["bat.angry", "!bat.angry"#), "{found:?}");
+}
+
+#[test]
+fn a_saved_play_checks_every_goal() {
+    let found = look(RULES, &["bat.angry", "!bat.angry"], |s| s.stay = Some("lives == 3".into())).unwrap();
+    let saved = Play::parse("plays/escape.json", &found.play.json()).unwrap();
+    let with = |rules: &str| play(&Rc::new(Game::parse(GAME, rules).unwrap()), &saved).unwrap().failures;
+    assert_eq!(with(RULES), Vec::<String>::new());
+    // A bat that never gets angry, and a game that takes a life on the way.
+    assert!(with(&RULES.replace("< 3.5", "< 0.0"))[0].contains("until: `bat.angry` was never true"));
+    assert!(with(&RULES.replace("g.clock += 1;", "g.clock += 1; if g.clock == 5 { g.lives = 2; }"))[0].starts_with("while: "));
+}
+
+/// One press is one step, and the door is eight steps away. The first character is a guard, and nothing is called player.
+#[test]
+fn finds_single_presses_and_who_the_keys_move() {
+    let rules = r#"
+fn hero_tick(g, me) { if pressed("right") { me.x += 1.0; } if pressed("left") { me.x -= 1.0; } if me.x > 7.5 { win(); } }"#;
+    let game = r#"{ "smolengine": 1, "name": "Steps", "controls": { "left": "A", "right": "D" },
+  "kinds": { "guard": { "shape": "sphere .4", "body": "character" }, "hero": { "shape": "box 1 1 1", "body": "none" },
+    "floor": { "shape": "box 40 1 4", "body": "fixed" } },
+  "levels": { "one": [ { "kind": "floor", "at": [0, -0.5, 0] }, { "kind": "guard", "at": [-9, 0.4, 0] }, { "kind": "hero", "at": [0, 0.5, 0] } ] } }"#;
+    let search = Search { goals: vec!["won".into()], seed: 1, ..Search::default() };
+    let found = find(&Rc::new(Game::parse(game, rules).unwrap()), &search);
+    assert!(found.is_ok(), "{found:?}");
+}
+
+#[test]
+fn says_that_nothing_follows_the_end() {
+    let e = look(RULES, &["won", "keys == 9"], |_| {}).unwrap_err();
+    assert!(e.contains("the game is over at") && e.contains("cannot follow"), "{e}");
 }
 
 #[test]
@@ -71,7 +102,7 @@ fn refuses_questions_that_mean_nothing() {
         (&[], None, "what should become true"),
         (&["wno"], None, "wno"),
         (&["lives"], None, "not true or false"),
-        (&["won"], Some("lives == 2"), "false from the start"),
+        (&["won"], Some("lives == 2"), "false at tick 0"),
     ] {
         let e = look(RULES, goals, |s| s.stay = stay.map(str::to_string)).unwrap_err();
         assert!(e.contains(part), "{part}: {e}");

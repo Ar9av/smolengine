@@ -39,3 +39,7 @@ fn eye_tick(g, me) {
 ## Text on the screen: `hud`
 
 `{ "text": "{score} / {need}", "at": "top left" }` with the names of `game` fields in `{ }`. Places: `top left`, `top`, `top right`, `left`, `center`, `right`, `bottom left`, `bottom`, `bottom right`. Texts in the same place go below each other. Long texts are not wrapped: one of the six moments is about 38 letters wide. Plain English letters, digits and signs only.
+
+## Limits
+
+`"budget": { "draws": 100, "triangles": 200000, "script": 50000 }` in game.json limits one tick: kinds drawn, triangles, and script steps. Over it, `play` stops and fails.

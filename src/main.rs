@@ -19,7 +19,9 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
   smolengine play <folder>                run every play in <folder>/plays
   smolengine play <folder> <name>         run one of them, and describe how it ends
   smolengine play <folder> \"hold right 3s; tap jump 45\"
-      --until \"score == 3\"   stop when this is true, and fail if it never is (\"over\": won or lost)
+      --until \"score == 3\"   stop when this is true, and fail if it never is (\"over\": won or lost);
+                             more than one must become true in turn
+      --while \"lives == 3\"  must stay true all the time
       --expect \"won\"         must be true at the end; can be given more than once
       --level cave  --seed 7  --ticks 600
       --film out.png         save six moments as one picture
@@ -27,7 +29,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --labels               film with a box and a name around everything
 
   smolengine find <folder> \"score == 1\" \"won\"
-                                          find keys that make these true, one after the other
+                                          find keys that make these true in turn, in up to 90 s
       --while \"lives == 3\"  must stay true all the time
       --save win             keep the keys as plays/win.json
       --from \"hold up 2s\"   press this first; also --level and --seed
@@ -160,7 +162,7 @@ fn run_find(args: &[String]) -> Result<bool, Vec<String>> {
 }
 
 fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
-    let (words, flags) = options(args, &["until", "expect", "level", "seed", "ticks", "film", "at", "labels"])?;
+    let (words, flags) = options(args, &["until", "while", "expect", "level", "seed", "ticks", "film", "at", "labels"])?;
     let (mut film, mut to) = (Film::default(), None);
     let [folder, what @ ..] = &words[..] else { return Err(vec!["which folder? smolengine play <folder>".into()]) };
     let files = read(folder)?;
@@ -191,7 +193,8 @@ fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
     for (name, value) in flags {
         match name {
             "labels" => film.labels = true,
-            "until" => one.until = Some(value),
+            "until" => one.until.push(value),
+            "while" => one.stay = Some(value),
             "expect" => one.expect.push(value),
             "level" => one.level = Some(value),
             "seed" => one.seed = whole(name, &value)?,

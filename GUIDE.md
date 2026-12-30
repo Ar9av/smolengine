@@ -10,7 +10,7 @@ Edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <
 
 `smolengine find <folder> "score == 1" "won" --while "lives == 3" --save win`
 
-It makes these true in turn, and keeps the keys as `plays/win.json`. It also finds how to lose, or to meet an enemy and escape: `"bat.angry" "!bat.angry"`.
+It makes these true in turn, in up to 90 seconds, and keeps the keys and the goals as `plays/win.json`. Far goals need nearer ones before them. It also finds how to lose, or to meet an enemy and escape: `"bat.angry" "!bat.angry"`.
 
 This page is enough for most games. More: `smolengine guide look` (light, materials, film), `smolengine guide move` (jumps, enemies, lifts).
 
@@ -48,8 +48,7 @@ This page is enough for most games. More: `smolengine guide look` (light, materi
 - `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
 - `camera` is where it is, seen from the player; it follows.
 - `"first": "cave"` is the level to start in.
-- Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has no hertz.
-- `budget` limits one tick: `{ "draws": 100, "triangles": 200000, "script": 50000 }`.
+- Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has none.
 
 ## Rules
 
@@ -97,7 +96,7 @@ fn coin_touch(g, me, other) {
 }
 ```
 
-`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. Whole numbers and fractions mix, but `7 / 2` is `3`: write `7.0 / 2`. Powers: `pow(x, 2)`; `sin` and `cos` take radians.
+`let` lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. `7 / 2` is `3`: write `7.0 / 2`. Powers: `pow(x, 2)`; `sin` and `cos` take radians.
 
 ## Plays
 
@@ -106,6 +105,6 @@ fn coin_touch(g, me, other) {
 ```
 
 - Times are ticks (60 a second), or seconds: `2s`. Each step starts when those before it are over, unless it says when: `hold right 0-90`, `tap jump 45`. The report tells where keys took the player.
-- `until` stops the play when true, and fails if it never is. `"over"` means won or lost. A play needs `until` or `expect`.
+- `until` stops the play when true, and fails if it never is; a list must become true in turn. `"over"` means won or lost. `while` must stay true. A play needs `until` or `expect`.
 - `expect` must be true at the end. Questions can use game fields, `level`, `won`, `lost` (the reason, or `""`), the first thing of a kind (`player.y > 2`; if there may be none, `count("bat") > 0 && bat.y > 2`), and `count("coin")`.
 - Also: `seed`, `level`, `ticks` (the most to run).

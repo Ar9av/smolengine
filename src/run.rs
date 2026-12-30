@@ -14,7 +14,7 @@ const PATIENCE: u32 = 600;
 /// The most places of the player in a report.
 const MOST_PLACES: usize = 40;
 /// Half an hour. A longer play is a typo.
-const LONGEST: u32 = 30 * 60 * TICKS_PER_SECOND;
+pub(crate) const LONGEST: u32 = 30 * 60 * TICKS_PER_SECOND;
 /// Holding a key this long without moving counts as stuck.
 const STUCK: u32 = TICKS_PER_SECOND;
 
@@ -22,7 +22,10 @@ const STUCK: u32 = TICKS_PER_SECOND;
 #[derive(Clone, Debug, Default)]
 pub struct Play {
     pub input: String,
-    pub until: Option<String>,
+    /// These must become true in turn. The play stops at the last one.
+    pub until: Vec<String>,
+    /// Must be true after every tick.
+    pub stay: Option<String>,
     pub expect: Vec<String>,
     pub seed: u64,
     pub level: Option<String>,
@@ -33,7 +36,7 @@ impl Play {
     /// Reads a file from the `plays` folder.
     pub fn parse(file: &str, json: &str) -> Result<Self, Vec<String>> {
         let (mut r, root) = Reader::open(file, json)?;
-        r.only(&root, &["input", "until", "expect", "seed", "level", "ticks"]);
+        r.only(&root, &["input", "until", "while", "expect", "seed", "level", "ticks"]);
         let mut whole = |key: &str, most: u64| {
             let v = root.get(key)?;
             let n = v.as_u64().filter(|n| *n <= most);
@@ -44,7 +47,7 @@ impl Play {
         };
         let (seed, ticks) = (whole("seed", u64::MAX).unwrap_or(1), whole("ticks", LONGEST.into()));
         let mut text = |key: &str| root.get(key).map(|v| r.text(key, Some(v)).to_string());
-        let (until, level) = (text("until"), text("level"));
+        let (stay, level) = (text("while"), text("level"));
         // An empty text means pressing nothing, which is a fair thing to test.
         let input = match root.get("input") {
             None => String::new(),
@@ -55,10 +58,15 @@ impl Play {
         };
         let expect: Vec<String> =
             r.list("expect", root.get("expect")).iter().map(|v| r.text("expect", Some(v)).to_string()).collect();
-        if until.is_none() && expect.is_empty() {
+        // One goal, or a list of them.
+        let until: Vec<String> = match root.get("until") {
+            Some(v) if !v.is_array() => vec![r.text("until", Some(v)).to_string()],
+            list => r.list("until", list).iter().map(|v| r.text("until", Some(v)).to_string()).collect(),
+        };
+        if until.is_empty() && expect.is_empty() {
             r.say("expect", "this or \"until\" is needed, or the play passes whatever happens");
         }
-        r.finish(Self { input, until, expect, seed, level, ticks: ticks.map(|t| t as u32) })
+        r.finish(Self { input, until, stay, expect, seed, level, ticks: ticks.map(|t| t as u32) })
     }
 }
 
@@ -70,9 +78,15 @@ impl Play {
         parts.extend(self.level.iter().map(|l| format!("\"level\": {}", quoted(l))));
         parts.extend(Some(self.seed).filter(|s| *s != 1).map(|s| format!("\"seed\": {s}")));
         parts.extend(self.ticks.map(|t| format!("\"ticks\": {t}")));
-        parts.extend(self.until.iter().map(|u| format!("\"until\": {}", quoted(u))));
+        parts.extend(self.stay.iter().map(|s| format!("\"while\": {}", quoted(s))));
+        let list = |all: &[String]| format!("[{}]", all.iter().map(quoted).collect::<Vec<_>>().join(", "));
+        match &self.until[..] {
+            [] => {}
+            [one] => parts.push(format!("\"until\": {}", quoted(one))),
+            all => parts.push(format!("\"until\": {}", list(all))),
+        }
         if !self.expect.is_empty() {
-            parts.push(format!("\"expect\": [{}]", self.expect.iter().map(quoted).collect::<Vec<_>>().join(", ")));
+            parts.push(format!("\"expect\": {}", list(&self.expect)));
         }
         format!("{{ {} }}\n", parts.join(", "))
     }
@@ -250,13 +264,15 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     let actions: Vec<&str> = game.controls.iter().map(|c| c.0.as_str()).collect();
     let input = Inputs::parse(&play.input, &actions)?;
     let sim = Sim::new(game, play.seed, level(game, play.level.as_deref())?)?;
-    let until = play.until.as_ref().map(|text| question(&sim, text)).transpose().map_err(|e| vec![format!("until: {e}")])?;
+    let ask = |what: &str, text: &String| question(&sim, text).map_err(|e| vec![format!("{what}: {e}")]);
+    let until = play.until.iter().map(|text| ask("until", text)).collect::<Result<Vec<_>, _>>()?;
+    let stay = play.stay.as_ref().map(|text| Ok::<_, Vec<String>>((text, ask("while", text)?))).transpose()?;
     let questions: Vec<_> = play.expect.iter().map(|text| (text, sim.rules.question(text))).collect();
     let wrong: Vec<String> = questions.iter().filter_map(|q| q.1.as_ref().err()).map(|e| format!("expect: {e}")).collect();
     if !wrong.is_empty() {
         return Err(wrong);
     }
-    let last = play.ticks.unwrap_or(input.end().saturating_add(if until.is_some() { PATIENCE } else { TICKS_PER_SECOND }));
+    let last = play.ticks.unwrap_or(input.end().saturating_add(if until.is_empty() { TICKS_PER_SECOND } else { PATIENCE }));
     if last > LONGEST {
         return Err(vec![format!("this play lasts {}, the limit is {}", seconds(last), seconds(LONGEST))]);
     }
@@ -283,9 +299,9 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     let changes = input.changes();
     let (mut path, mut whose) = (Vec::new(), walk.as_ref().map(|k| k.id));
     see(&sim.world());
-    let mut reached = false;
+    let mut reached = 0;
     let mut lost_things = BTreeSet::new();
-    while !reached && sim.world().over.is_none() && sim.world().tick < last {
+    while (until.is_empty() || reached < until.len()) && sim.world().over.is_none() && sim.world().tick < last {
         let tick = sim.world().tick;
         let keys = input.keys(tick);
         let pressing = !keys.held.is_empty();
@@ -295,15 +311,21 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         }
         // Questions run script too, so this must be read before `until` asks one.
         let steps = sim.shared.steps.get();
-        if let Some(until) = &until {
-            match sim.rules.is_true(until) {
-                Ok(yes) => reached = yes,
+        if let Some((text, stay)) = &stay
+            && !sim
+                .rules
+                .is_true(stay)
+                .or_else(|e| if e == GONE { Ok(false) } else { Err(vec![format!("while: `{text}`: {e}")]) })?
+        {
+            r.failures.push(format!("while: `{text}` is false at {}: {}", seconds(sim.world().tick), sim.rules.parts(text)));
+        }
+        while let Some(next) = until.get(reached).filter(|_| r.failures.is_empty()) {
+            match sim.rules.is_true(next) {
+                Ok(true) => reached += 1,
+                Ok(false) => break,
                 // It may come later, or in another level.
-                Err(e) if e == GONE => {}
-                Err(e) => {
-                    r.failures.push(format!("until: `{}`: {e}", play.until.as_deref().unwrap_or_default()));
-                    break;
-                }
+                Err(e) if e == GONE => break,
+                Err(e) => r.failures.push(format!("until: `{}`: {e}", play.until[reached])),
             }
         }
         let w = sim.world();
@@ -365,7 +387,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         None => format!("stopped at {}", seconds(w.tick)),
     };
     if r.failures.is_empty() {
-        if let Some(until) = play.until.as_ref().filter(|_| !reached) {
+        if let Some(until) = play.until.get(reached) {
             let now = if until == "over" { "nobody won or lost".into() } else { sim.rules.parts(until) };
             r.failures.push(format!("until: `{until}` was never true by {}: {now}", seconds(w.tick)));
         }
