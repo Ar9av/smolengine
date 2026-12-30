@@ -230,6 +230,12 @@ fn a_play_fails_when_it_goes_over_any_budget() {
     let json = edited(JSON, "\"triangles\": 50000", "\"triangles\": 1000");
     let r = quick(&json, &rules, Play { ticks: Some(90), ..Play::default() });
     assert!(r.failures.iter().any(|f| f.contains("budget.triangles")), "{r:?}");
+    // Asking `until` after each tick runs script too, and must not hide what the rules used.
+    let rules = edited(RULES, "me.turn += 3.0", "if tick() == 70 { for i in 0..9999 { me.turn += 1; } }");
+    let r = quick(JSON, &rules, Play { until: Some("over".into()), ticks: Some(90), ..Play::default() });
+    assert!(r.failures.iter().any(|f| f.contains("budget.script") && f.contains("tick 71")), "{r:?}");
+    let r = quick(JSON, RULES, Play::parse("win", WIN).unwrap());
+    assert!(r.failures.is_empty() && r.script > 20, "{r:?}");
 }
 
 #[test]
@@ -255,7 +261,7 @@ fn a_report_says_everything_that_matters_and_not_more() {
     let json = JSON.replacen("{ \"kind\": \"coin\"", guard, 1);
     let r = quick(&json, &rules, Play { input: "hold right 0-1s".into(), ticks: Some(60), ..Play::default() });
     let said = r.story.join("\n");
-    assert!(said.contains("level \"cave\" at tick 6, 26, 46"), "{said}");
+    assert!(said.contains("level \"cave\" at tick 5, 25, 45"), "{said}");
     assert_eq!(said.matches("player went from").count(), 1, "{said}");
     // The first and the last lines that were printed, not the middle.
     assert!(said.contains("printed at tick 0: 0") && said.contains("printed at tick 59: 59"), "{said}");

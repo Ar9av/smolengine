@@ -424,6 +424,17 @@ fn rewinding_forgets_what_happened_later() {
 }
 
 #[test]
+fn rewinding_to_the_start_of_a_level_remembers_that_it_began() {
+    let s = sim(HERO, r#"{ "kind": "hero", "at": [0, 0.81, 0] }"#, "fn hero_tick(g, me) { if tick() == 5 { level(\"one\"); } }");
+    run(&s, "", 6);
+    let (then, events) = (s.snapshot(), s.shared.events.borrow().clone());
+    assert_eq!(events.len(), 1, "{events:?}");
+    run(&s, "", 10);
+    s.restore(&then);
+    assert_eq!(*s.shared.events.borrow(), events);
+}
+
+#[test]
 fn levels_change_and_keep_the_game_fields() {
     let json = r#"{ "smolengine": 1, "name": "two", "game": { "score": 0 }, "first": "one", "kinds": { "door": {} },
         "levels": { "one": [{ "kind": "door", "at": [1, 0, 0] }], "two": [{ "kind": "door", "at": [2, 0, 0] }, { "kind": "door", "at": [3, 0, 0] }] } }"#;

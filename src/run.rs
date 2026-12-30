@@ -143,6 +143,8 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
             r.failures.push(e);
             break;
         }
+        // Questions run script too, so this must be read before `until` asks one.
+        let steps = sim.shared.steps.get();
         if let Some(until) = &until {
             match sim.rules.is_true(until) {
                 Ok(yes) => reached = yes,
@@ -160,7 +162,7 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
                 r.notes.push(format!("a {} fell out of the world at {}", game.kinds[t.kind].name, seconds(w.tick)));
             }
         }
-        let entered = sim.shared.events.borrow().last().is_some_and(|e| e.tick == w.tick && matches!(e.what, What::Level(_)));
+        let entered = sim.shared.events.borrow().last().is_some_and(|e| e.tick + 1 == w.tick && matches!(e.what, What::Level(_)));
         walk = match walk.take().filter(|_| !entered) {
             None => player(&w),
             Some(mut k) => match w.things.iter().find(|t| t.id == k.id) {
@@ -182,7 +184,6 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
         let shown: Vec<usize> = w.things.iter().filter(|t| triangles[t.kind] > 0).map(|t| t.kind).collect();
         let draws = shown.iter().collect::<BTreeSet<_>>().len();
         let corners: usize = shown.iter().map(|k| triangles[*k]).sum();
-        let steps = sim.shared.steps.get();
         (r.script, r.draws, r.triangles) = (r.script.max(steps), r.draws.max(draws), r.triangles.max(corners));
         let b = &game.budget;
         for (used, limit, what, key) in [

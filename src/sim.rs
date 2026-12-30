@@ -45,7 +45,11 @@ impl Rng {
 
 /// FNV-1a. Compares two runs; it is not for security.
 pub fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+    hash_more(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+fn hash_more(so_far: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(so_far, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// The way out of `b` for `a`, and how far apart they are (below 0 when they overlap). `None` when further than `within`.
@@ -533,15 +537,19 @@ impl World {
         b.extend(self.rng.0.to_le_bytes());
         b.extend(self.next_id.to_le_bytes());
         b.extend(format!("{} {:?} {:?}", self.level, self.over, self.game).bytes());
+        let mut h = hash(&b);
         for t in &self.things {
+            // One thing at a time, because all their texts together can be large.
+            b.clear();
             b.extend(t.id.to_le_bytes());
             let spin = t.body.and_then(|h| self.physics.0.bodies.get(h)).map_or([0.0; 3], |b| b.angvel().into());
             for n in t.at.iter().chain(&t.vel).chain([&t.turn]).chain(t.rot.iter().flatten()).chain(&spin) {
                 b.extend(n.to_bits().to_le_bytes());
             }
             b.extend(format!("{} {} {:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
+            h = hash_more(h, &b);
         }
-        hash(&b)
+        h
     }
 }
 
@@ -620,13 +628,16 @@ impl Sim {
                 }
             }
         }
+        // Still in this tick, so that rewinding to the start of the level keeps it.
+        let next = s.world.borrow().next_level;
+        if let Some(level) = next {
+            s.log(What::Level(level));
+        }
         let mut w = s.world.borrow_mut();
         w.tick += 1;
         w.things.retain(|t| t.alive);
         if let Some(level) = w.next_level.take() {
             w.enter(&s.game, &s.shapes, level)?;
-            drop(w);
-            s.log(What::Level(level));
         }
         Ok(())
     }
