@@ -77,6 +77,141 @@ fn ramps_are_climbed_unless_they_are_steep() {
     }
 }
 
+/// Every kind of level starts on a floor, and an earlier version fell through some wide ones.
+#[test]
+fn characters_stand_on_floors_of_every_size() {
+    for (radius, height) in [(0.4, 1.6), (0.5, 2.0), (0.3, 1.0), (0.4, 1.8)] {
+        for width in [6, 10, 20, 40, 80, 100, 120, 200, 400] {
+            for (x, above) in [(0.0, 0.0), (0.0, 0.01), (0.0, 0.05), (1.3, 0.0)] {
+                let y = height / 2.0 + above;
+                let json = format!(
+                    r#"{{ "smolgine": 1, "name": "floor", "kinds": {{ "floor": {{ "shape": "box {width} 1 {width}", "body": "fixed" }},
+                    "hero": {{ "shape": "capsule {radius} {height}", "body": "character" }} }},
+                    "levels": {{ "one": [ {{ "kind": "floor", "at": [0, -0.5, 0] }}, {{ "kind": "hero", "at": [{x}, {y}, 0] }} ] }} }}"#
+                );
+                let g = Rc::new(Game::parse(&json, "").unwrap());
+                let s = Sim::new(&g, 1, 0).unwrap();
+                let case = format!("capsule {radius} {height} at {x}, {y} on a floor {width} wide");
+                assert!(s.world().stuck_together(&g, &s.shared.shapes).is_empty(), "{case} is called stuck");
+                run(&s, "", 20);
+                let w = s.world();
+                assert!(w.things[1].grounded && (w.things[1].at[1] - height / 2.0).abs() < 0.02, "{case}: {:?}", w.things[1]);
+            }
+        }
+    }
+}
+
+#[test]
+fn steep_sides_hold_a_character_that_fits_between_them() {
+    let valley = r#"{ "kind": "ramp", "at": [0, 3, -2] }, { "kind": "ramp", "at": [0, 3, 2], "turn": 180 }"#;
+    let gap = |half: f32| {
+        format!(r#"{{ "kind": "slab", "at": [{}, 1, 0] }}, {{ "kind": "slab", "at": [{}, 1, 0] }}"#, 2.0 + half, -2.0 - half)
+    };
+    let kinds = format!(
+        r#"{HERO}, "ramp": {{ "shape": "wedge 4 6 4", "body": "fixed" }}, "slab": {{ "shape": "box 4 1 4", "body": "fixed" }}"#
+    );
+    for (things, lowest) in [(valley.to_string(), 0.8), (gap(0.3), 1.8), (gap(0.35), 1.8), (gap(0.39), 1.8)] {
+        let s = sim(&kinds, &format!(r#"{{ "kind": "hero", "at": [0.1, 4, 0.1] }}, {things}"#), WALK);
+        run(&s, "", 200);
+        let before = at(&s, 1);
+        assert!(before[1] > lowest && s.world().things[1].grounded, "{things}: {before:?}");
+        run(&s, "", 100);
+        assert!((at(&s, 1)[1] - before[1]).abs() < 0.01, "{things}: it moved from {before:?} to {:?}", at(&s, 1));
+        run(&s, "tap jump 300", 15);
+        assert!(at(&s, 1)[1] > before[1] + 0.5, "{things}: it should be able to jump out");
+    }
+}
+
+#[test]
+fn a_steep_ramp_does_not_shake_who_pushes_against_it() {
+    let kinds = format!(r#"{HERO}, "ramp": {{ "shape": "wedge 4 4.2 4", "body": "fixed" }}"#);
+    let things = r#"{ "kind": "hero", "at": [0, 0.81, 3.5] }, { "kind": "ramp", "at": [0, 2.1, 0] }"#;
+    let s = sim(&kinds, things, "fn hero_tick(g, me) { me.vz = -3; }");
+    run(&s, "", 60);
+    for tick in 0..120 {
+        run(&s, "", 1);
+        assert!(at(&s, 1)[1] < 0.9, "tick {tick}: {:?}", at(&s, 1));
+    }
+}
+
+#[test]
+fn a_step_behind_a_thin_wall_does_not_let_anyone_through() {
+    let kinds = format!(
+        r#"{HERO}, "wall": {{ "shape": "box .1 4 4", "body": "fixed" }}, "step": {{ "shape": "box 4 .2 4", "body": "fixed" }}"#
+    );
+    let things =
+        r#"{ "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "wall", "at": [5, 2, 0] }, { "kind": "step", "at": [7.1, 0.1, 0] }"#;
+    for speed in [5, 20, 40, 60, 100, 200] {
+        let s = sim(&kinds, things, &format!("fn hero_tick(g, me) {{ me.vx = {speed}; }}"));
+        run(&s, "", 80);
+        assert!(at(&s, 1)[0] < 4.6, "speed {speed}: {:?}", at(&s, 1));
+    }
+}
+
+#[test]
+fn a_wall_beside_a_slope_does_not_lift_the_feet() {
+    let kinds = format!(
+        r#"{HERO}, "ramp": {{ "shape": "wedge 4 4 8", "body": "fixed" }}, "wall": {{ "shape": "box 1 9 20", "body": "fixed" }}"#
+    );
+    let things =
+        r#"{ "kind": "hero", "at": [0, 4.6, -2.5] }, { "kind": "ramp", "at": [0, 2, 0] }, { "kind": "wall", "at": [1, 4, 0] }"#;
+    let s = sim(&kinds, things, "fn hero_tick(g, me) { me.vz = 3; me.vx = 2; }");
+    run(&s, "", 30);
+    let in_air = (0..60)
+        .filter(|_| {
+            run(&s, "", 1);
+            !s.world().things[1].grounded
+        })
+        .count();
+    assert!(in_air < 5 && at(&s, 1)[1] < 3.0, "in the air for {in_air} of 60 ticks, at {:?}", at(&s, 1));
+}
+
+#[test]
+fn characters_see_each_other_where_they_are_now() {
+    // Walking into each other: they stop, two radiuses apart, and do not shake.
+    for speed in [2, 5, 8] {
+        let rules = format!(
+            "fn hero_start(g, me) {{ me.dir = if me.x < 0 {{ 1 }} else {{ -1 }}; }} fn hero_tick(g, me) {{ me.vx = me.dir * {speed}; }}"
+        );
+        let hero = r#""hero": { "shape": "capsule .4 1.6", "body": "character", "fields": { "dir": 0 } }"#;
+        let s = sim(hero, r#"{ "kind": "hero", "at": [-3, 0.81, 0] }, { "kind": "hero", "at": [3, 0.81, 0] }"#, &rules);
+        run(&s, "", 120);
+        for _ in 0..60 {
+            run(&s, "", 1);
+            let apart = at(&s, 2)[0] - at(&s, 1)[0];
+            assert!((0.8..0.83).contains(&apart), "speed {speed}: {apart} apart");
+        }
+    }
+    // Made at the same place: they move apart, not away together.
+    let s = sim(HERO, r#"{ "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "hero", "at": [0, 0.81, 0] }"#, "");
+    run(&s, "", 120);
+    let (a, b) = (at(&s, 1), at(&s, 2));
+    assert!(s.world().distance(1, 2) > 0.79 && a.iter().chain(&b).all(|n| n.abs() < 3.0), "{a:?} {b:?}");
+    // Moved by a rule from beside a crate: the crate stays.
+    let kinds = format!(r#"{HERO}, "crate": {{ "shape": "box 1 1 1", "body": "dynamic" }}"#);
+    let s = sim(
+        &kinds,
+        r#"{ "kind": "hero", "at": [0, 0.81, 0] }, { "kind": "crate", "at": [1.2, 0.5, 0] }"#,
+        "fn hero_tick(g, me) { if tick() == 30 { me.x = 10; } }",
+    );
+    run(&s, "", 60);
+    assert!((at(&s, 2)[0] - 1.2).abs() < 0.05 && at(&s, 1)[0] > 9.0, "{:?}", at(&s, 2));
+}
+
+/// A bullet moves further in one tick than its own size.
+#[test]
+fn fast_triggers_touch_what_they_pass() {
+    let kinds = r#""bullet": { "shape": "sphere .1", "body": "trigger" }, "wall": { "shape": "box .2 4 4", "body": "fixed" }, "bat": { "shape": "sphere .2", "body": "trigger" }"#;
+    let rules = r#"fn bullet_start(g, me) { me.vx = 90; } fn bullet_touch(g, me, other) { if other.kind == "bat" { g.score += 1; } if other.kind == "wall" { g.score += 10; remove(me); } }"#;
+    let s = sim(
+        kinds,
+        r#"{ "kind": "bullet", "at": [0.3, 2, 0] }, { "kind": "wall", "at": [9, 2, 0] }, { "kind": "bat", "at": [4.05, 2, 0] }, { "kind": "bat", "at": [5, 2, 3] }"#,
+        rules,
+    );
+    run(&s, "", 30);
+    assert_eq!(s.world().game[0], Value::Int(11), "it passes one bat and hits the wall, once each");
+}
+
 #[test]
 fn nothing_is_too_fast_for_a_wall() {
     let kinds = format!(r#"{HERO}, "wall": {{ "shape": "box .2 4 4", "body": "fixed" }}"#);
@@ -201,6 +336,21 @@ fn rewinding_in_the_middle_of_a_collision_replays_exactly() {
         run(&s, keys, 350);
         assert_eq!(s.world().hash(), end);
     }
+}
+
+#[test]
+fn rewinding_forgets_what_happened_later() {
+    let s =
+        sim(HERO, r#"{ "kind": "hero", "at": [0, 0.81, 0] }"#, "fn hero_tick(g, me) { if tick() % 5 == 0 { sound(\"ping\"); } }");
+    run(&s, "", 3);
+    let start = s.snapshot();
+    let ticks = |s: &Sim| s.shared.events.borrow().iter().map(|e| e.tick).collect::<Vec<_>>();
+    run(&s, "", 10);
+    assert_eq!(ticks(&s), [0, 5, 10]);
+    s.restore(&start);
+    assert_eq!(ticks(&s), [0]);
+    run(&s, "", 10);
+    assert_eq!(ticks(&s), [0, 5, 10]);
 }
 
 #[test]

@@ -5,7 +5,9 @@ use crate::mesh;
 use crate::play::Keys;
 use crate::rules::{Rules, Shared};
 use crate::world::{Body, Game, Value};
-use rapier3d::parry::query::{Ray, ShapeCastOptions, contact, distance};
+use rapier3d::parry::query::{
+    ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, distance,
+};
 use rapier3d::prelude::*;
 use std::cell::Ref;
 use std::rc::Rc;
@@ -46,6 +48,30 @@ pub fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// The way out of `b` for `a`, and how far apart they are (below 0 when they overlap). `None` when further than `within`.
+/// The physics engine's simpler `contact` sometimes points the wrong way, down through a wide floor.
+fn way_out(a: (&Pose, &dyn Shape), b: (&Pose, &dyn Shape), within: f32) -> Option<(Vector, f32)> {
+    let mut found: Vec<ContactManifold<(), ()>> = Vec::new();
+    let between = b.0.inverse() * *a.0;
+    DefaultQueryDispatcher.contact_manifolds(&between, b.1, a.1, within, &mut found, &mut None).ok()?;
+    let nearest =
+        found.iter().filter_map(|m| Some((m.local_n1, m.find_deepest_contact()?.dist))).min_by(|a, b| a.1.total_cmp(&b.1))?;
+    (nearest.1 < within).then(|| (b.0.rotation * nearest.0, nearest.1))
+}
+
+/// Too steep to walk on, but still facing up.
+fn is_steep(away: Vector) -> bool {
+    (0.15..=WALKABLE).contains(&away.y)
+}
+
+/// Something a character met while moving.
+struct Hit {
+    away: Vector,
+    other: ColliderHandle,
+    /// Whether the character can stand on it.
+    holds: bool,
+}
+
 /// What a character can bump into, seen from its shape.
 struct Space<'a> {
     physics: &'a PhysicsWorld,
@@ -54,35 +80,43 @@ struct Space<'a> {
 }
 
 impl Space<'_> {
-    /// Everything closer than `GAP`: how to get away from it, what it is, and how far it is (below 0 when overlapping).
-    fn near(&self, pose: &Pose) -> Vec<(Vector, ColliderHandle, f32)> {
+    /// Everything closer than `within`: how to get away from it, what it is, and how far it is (below 0 when overlapping).
+    fn near(&self, pose: &Pose, within: f32) -> Vec<(Vector, ColliderHandle, f32)> {
         let queries = self.physics.query_pipeline_with_filter(self.filter);
-        let area = self.shape.compute_aabb(pose).loosened(GAP);
+        let area = self.shape.compute_aabb(pose).loosened(within);
         let near = queries.intersect_aabb_conservative(area).filter_map(|(handle, other)| {
-            let c = contact(pose, self.shape, other.position(), other.shape(), GAP).ok()??;
-            Some((-c.normal1, handle, c.dist))
+            let (away, distance) = way_out((pose, self.shape), (other.position(), other.shape()), within)?;
+            Some((away, handle, distance))
         });
         near.collect()
     }
 
     /// Moves the pose out of everything it overlaps, deepest first, and notes what it met.
-    fn push_out(&self, pose: &mut Pose, hits: &mut Vec<(Vector, ColliderHandle)>) {
+    fn push_out(&self, pose: &mut Pose, hits: &mut Vec<Hit>) {
         for _ in 0..8 {
-            let deepest = self.near(pose).into_iter().filter(|n| n.2 < GAP - 1e-4).min_by(|a, b| a.2.total_cmp(&b.2));
+            let deepest = self.near(pose, GAP).into_iter().filter(|n| n.2 < GAP - 1e-4).min_by(|a, b| a.2.total_cmp(&b.2));
             let Some((away, other, distance)) = deepest else { return };
             // Straight up on ground that can be walked on, or a character would creep down every slope.
-            // Straight back from a steep slope, or it would be pushed up the slope.
+            // Straight back from a steep slope, or it would be pushed up the slope. Up again between two that face each other.
+            let holds = away.y > WALKABLE || self.wedged(pose, away);
             let way = match away.y {
-                y if y > WALKABLE => Vector::Y,
+                _ if holds => Vector::Y,
                 y if y > 0.0 => Vector::new(away.x, 0.0, away.z).normalize(),
                 _ => away,
             };
             pose.translation += way * ((GAP - distance) / away.dot(way));
-            hits.push((away, other));
+            hits.push(Hit { away, other, holds });
         }
     }
 
+    /// Whether another steep side faces this one, so that the character rests between them.
+    fn wedged(&self, pose: &Pose, away: Vector) -> bool {
+        let opposite = |o: Vector| is_steep(o) && o.x * away.x + o.z * away.z < 0.0;
+        is_steep(away) && self.near(pose, GAP * 4.0).iter().any(|n| opposite(n.0))
+    }
+
     /// Where a blocked character ends up if what blocks it is a low step with room on top.
+    /// ponytail: faster than its own radius per tick (24 units per second for .4) it cannot tell a step from a wall, so it stops.
     fn step_up(&self, from: &Pose, flat: Vector) -> Option<Pose> {
         let area = self.shape.compute_aabb(from);
         let (dir, half) = (flat.normalize_or_zero(), area.half_extents());
@@ -92,7 +126,9 @@ impl Space<'_> {
         let (_, hit) = self.physics.cast_ray_and_get_normal(&Ray::new(above, -Vector::Y), STEP, true, self.filter)?;
         let mut up = *from;
         up.translation += flat + Vector::Y * (STEP - hit.time_of_impact + GAP);
-        (hit.normal.y > WALKABLE && self.near(&up).iter().all(|n| n.2 >= 0.0)).then_some(up)
+        // At 0 the ray began inside something, which is then no step.
+        let step = hit.time_of_impact > 0.0 && hit.normal.y > WALKABLE && flat.length() < half.min_element();
+        (step && self.near(&up, GAP).iter().all(|n| n.2 >= 0.0)).then_some(up)
     }
 }
 
@@ -168,6 +204,17 @@ impl Clone for Physics {
             ccd_solver: p.ccd_solver.clone(),
             ..PhysicsWorld::default()
         })
+    }
+}
+
+impl Physics {
+    /// Moves a character's body at once, without waiting for the next physics step.
+    fn place(&mut self, body: RigidBodyHandle, pose: Pose) {
+        let Some(b) = self.0.bodies.get_mut(body) else { return };
+        b.set_position(pose, false);
+        for c in b.colliders().to_vec() {
+            self.0.colliders[c].set_position(pose);
+        }
     }
 }
 
@@ -309,7 +356,7 @@ impl World {
             if matches!(body, Body::None | Body::Trigger | Body::Moving) {
                 (0..3).for_each(|i| t.at[i] += t.vel[i] * DT);
             }
-            if matches!(body, Body::Moving | Body::Character)
+            if body == Body::Moving
                 && let Some(b) = t.body.and_then(|b| physics.bodies.get_mut(b))
             {
                 b.set_next_kinematic_position(t.pose());
@@ -332,11 +379,14 @@ impl World {
 
     /// Moves a character: it falls, slides along walls, climbs small steps, rides lifts and pushes loose things.
     /// Written here because the physics engine's own controller let a character that stands still sink into the floor.
+    /// ponytail: nothing crushes a character yet. A lift carries it through a ceiling, and closing walls squeeze it out.
     fn walk(&mut self, i: usize, game: &Game, shapes: &Shapes) {
         let find = |things: &[Thing], id: u32| things.iter().position(|t| t.id == id && t.alive);
         let ride = self.things[i].ride.and_then(|id| find(&self.things, id)).map_or(Vector::ZERO, |n| self.things[n].vel.into());
         let t = &mut self.things[i];
         let (Some(shape), Some(body)) = (&shapes[t.kind], t.body) else { return };
+        // The others must meet it where it is now, not where it was in the last tick.
+        self.physics.place(body, t.pose());
         let physics = &self.physics.0;
         let space = Space { physics, filter: QueryFilter::default().exclude_rigid_body(body), shape: &**shape };
         let was_grounded = t.grounded;
@@ -356,23 +406,24 @@ impl World {
             pose.translation += by / steps;
             space.push_out(&mut pose, &mut hits);
         }
-        let blocked = hits.iter().any(|(away, _)| away.y.abs() <= WALKABLE && away.dot(flat) < 0.0);
+        let blocked = hits.iter().any(|h| h.away.y.abs() <= WALKABLE && h.away.dot(flat) < 0.0);
         if blocked
             && was_grounded
             && let Some(up) = space.step_up(&from, flat)
         {
             pose = up;
         }
-        let mut ground = hits.iter().find(|h| h.0.y > WALKABLE).map(|h| h.1);
+        let mut ground = hits.iter().find(|h| h.holds).map(|h| h.other);
         if ground.is_none() && was_grounded && velocity.y <= 0.0 {
             // Keeps the feet down on the way down a slope or a step.
-            let options = ShapeCastOptions { target_distance: GAP, ..ShapeCastOptions::with_max_time_of_impact(STEP) };
+            // No target distance here: a wall closer than that would count as ground.
+            let options = ShapeCastOptions::with_max_time_of_impact(STEP + GAP);
             if let Some((c, hit)) = physics.cast_shape(&pose, -Vector::Y, space.shape, options, space.filter) {
                 let mut down = pose;
-                down.translation.y -= hit.time_of_impact;
+                down.translation.y -= hit.time_of_impact - GAP;
                 let other = &physics.colliders[c];
-                let facing = contact(&down, space.shape, other.position(), other.shape(), GAP * 2.0).ok().flatten();
-                if facing.is_some_and(|f| -f.normal1.y > WALKABLE) {
+                let facing = way_out((&down, space.shape), (other.position(), other.shape()), GAP * 2.0);
+                if facing.is_some_and(|f| f.0.y > WALKABLE) {
                     (pose, ground) = (down, Some(c));
                 }
             }
@@ -382,12 +433,12 @@ impl World {
         t.ride = ground.map(|c| physics.colliders[c].user_data as u32);
         if t.grounded {
             t.vel[1] = t.vel[1].max(0.0);
-        } else if hits.iter().any(|h| h.0.y < -WALKABLE) {
+        } else if hits.iter().any(|h| h.away.y < -WALKABLE) {
             t.vel[1] = t.vel[1].min(0.0);
         }
 
-        for (away, c) in hits.iter().filter(|h| h.0.y.abs() <= WALKABLE) {
-            let c = &physics.colliders[*c];
+        for Hit { away, other, .. } in hits.iter().filter(|h| h.away.y.abs() <= WALKABLE) {
+            let c = &physics.colliders[*other];
             let Some(b) = c.parent().and_then(|b| physics.bodies.get(b)).filter(|b| b.is_dynamic()) else { continue };
             let into = -Vector::new(away.x, 0.0, away.z).normalize_or_zero();
             let faster = (velocity - b.linvel()).dot(into).max(0.0) * CHARACTER_MASS / (CHARACTER_MASS + b.mass());
@@ -395,29 +446,53 @@ impl World {
                 self.things[n].vel = (b.linvel() + into * faster).into();
             }
         }
+        self.physics.place(body, pose);
     }
 
     /// Pairs of things that touch, in the order they were created. Only pairs that a touch rule wants.
     /// ponytail: compares every pair. Fine for hundreds of things; use the physics engine's tree for thousands.
     fn touching(&self, game: &Game, shapes: &Shapes, wants: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
-        let solid: Vec<(usize, Pose, &SharedShape, Aabb, bool, bool)> = self
-            .things
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.alive)
+        struct Solid<'a> {
+            i: usize,
+            pose: Pose,
+            /// How far a trigger moved in this tick. It must also touch what it passed.
+            moved: Vector,
+            shape: &'a SharedShape,
+            area: Aabb,
+            wants: bool,
+            fixed: bool,
+        }
+        let start = |pose: &Pose, moved: Vector| Pose::from_parts(pose.translation - moved, pose.rotation);
+        let all: Vec<Solid> = (self.things.iter().enumerate().filter(|(_, t)| t.alive))
             .filter_map(|(i, t)| {
-                let (body, shape) = (game.kinds[t.kind].body, shapes[t.kind].as_ref()?);
+                let (body, shape) =
+                    (game.kinds[t.kind].body, shapes[t.kind].as_ref().filter(|_| game.kinds[t.kind].body != Body::None)?);
                 let pose = t.pose();
-                (body != Body::None)
-                    .then(|| (i, pose, shape, shape.compute_aabb(&pose).loosened(TOUCH), wants(t.kind), body == Body::Fixed))
+                let moved = if body == Body::Trigger { Vector::from(t.vel) * DT } else { Vector::ZERO };
+                let area = shape.compute_swept_aabb(&start(&pose, moved), &pose).loosened(TOUCH);
+                Some(Solid { i, pose, moved, shape, area, wants: wants(t.kind), fixed: body == Body::Fixed })
             })
             .collect();
+        let meet = |a: &Solid, b: &Solid| {
+            let options = ShapeCastOptions::with_max_time_of_impact(1.0);
+            distance(&a.pose, &**a.shape, &b.pose, &**b.shape).is_ok_and(|d| d.distance <= TOUCH)
+                || a.moved != b.moved
+                    && cast_shapes(
+                        &start(&a.pose, a.moved),
+                        a.moved,
+                        &**a.shape,
+                        &start(&b.pose, b.moved),
+                        b.moved,
+                        &**b.shape,
+                        options,
+                    )
+                    .is_ok_and(|hit| hit.is_some())
+        };
         let mut out = Vec::new();
-        for (n, a) in solid.iter().enumerate() {
-            for b in &solid[n + 1..] {
-                let near = (a.4 || b.4) && !(a.5 && b.5) && a.3.intersects(&b.3);
-                if near && distance(&a.1, &**a.2, &b.1, &**b.2).is_ok_and(|d| d.distance <= TOUCH) {
-                    out.push((a.0, b.0));
+        for (n, a) in all.iter().enumerate() {
+            for b in &all[n + 1..] {
+                if (a.wants || b.wants) && !(a.fixed && b.fixed) && a.area.intersects(&b.area) && meet(a, b) {
+                    out.push((a.i, b.i));
                 }
             }
         }
@@ -431,7 +506,7 @@ impl World {
         let depth = |i: usize, j: usize| {
             let (a, b) = (&self.things[i], &self.things[j]);
             let (Some(sa), Some(sb)) = (&shapes[a.kind], &shapes[b.kind]) else { return 0.0 };
-            contact(&a.pose(), &**sa, &b.pose(), &**sb, 0.0).ok().flatten().map_or(0.0, |c| -c.dist)
+            way_out((&a.pose(), &**sa), (&b.pose(), &**sb), 0.0).map_or(0.0, |c| -c.1)
         };
         let pairs = self.touching(game, shapes, |_| true);
         pairs.into_iter().filter(|&(i, j)| (loose(i) || loose(j)) && solid(i) && solid(j) && depth(i, j) > 0.05).collect()
@@ -442,6 +517,7 @@ impl World {
         let mut b: Vec<u8> = Vec::new();
         b.extend(self.tick.to_le_bytes());
         b.extend(self.rng.0.to_le_bytes());
+        b.extend(self.next_id.to_le_bytes());
         b.extend(format!("{} {:?} {:?}", self.level, self.over, self.game).bytes());
         for t in &self.things {
             b.extend(t.id.to_le_bytes());
@@ -449,7 +525,7 @@ impl World {
             for n in t.at.iter().chain(&t.vel).chain([&t.turn]).chain(t.rot.iter().flatten()).chain(&spin) {
                 b.extend(n.to_bits().to_le_bytes());
             }
-            b.extend(format!("{} {} {:?}", t.kind, t.grounded, t.fields).bytes());
+            b.extend(format!("{} {} {:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
         }
         hash(&b)
     }
@@ -495,6 +571,7 @@ impl Sim {
 
     pub fn restore(&self, w: &World) {
         *self.shared.world.borrow_mut() = w.clone();
+        self.shared.events.borrow_mut().retain(|e| e.tick < w.tick);
     }
 
     /// Runs one tick: the start and tick rules, then all movement, then the touch rules. Does nothing once the game is over.

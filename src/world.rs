@@ -138,11 +138,12 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub fn open(file: &str, json: &str) -> Result<(Self, Map<String, Json>), Vec<String>> {
-        match serde_json::from_str(json) {
-            Ok(Json::Object(root)) => Ok((Self { file: file.to_string(), said: Vec::new() }, root)),
-            Ok(_) => Err(vec![format!("{file}: must be one {{ ... }} object")]),
-            Err(e) => Err(vec![format!("{file}: not valid JSON: {e}")]),
+        let root = serde_json::from_str(json).map_err(|e| vec![format!("{file}: not valid JSON: {e}")])?;
+        if let Some(twice) = repeated(json) {
+            return Err(vec![format!("{file}:{twice}")]);
         }
+        let Json::Object(root) = root else { return Err(vec![format!("{file}: must be one {{ ... }} object")]) };
+        Ok((Self { file: file.to_string(), said: Vec::new() }, root))
     }
 
     /// The value, if nothing was wrong.
@@ -299,6 +300,9 @@ impl Reader {
             self.name(&at, action);
             let keys = if keys.is_array() { self.list(&at, Some(keys)) } else { std::slice::from_ref(keys) };
             let keys: Vec<String> = keys.iter().map(|k| self.text(&at, Some(k)).to_string()).filter(|k| !k.is_empty()).collect();
+            if keys.is_empty() {
+                self.say(&at, "needs at least one key, like \"Space\" or [\"A\", \"Left\"]");
+            }
             for key in &keys {
                 let single = key.len() == 1 && key.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
                 if !single && !NAMED_KEYS.contains(&key.as_str()) {
@@ -321,8 +325,10 @@ impl Reader {
 
         let look = get("look");
         self.object("look", look, &["sun", "sky", "fog"]);
-        if let Some(sun) = look.and_then(|l| l.get("sun")) {
-            self.position("look.sun", Some(sun));
+        if let Some(sun) = look.and_then(|l| l.get("sun"))
+            && self.position("look.sun", Some(sun)) == [0.0; 3]
+        {
+            self.say("look.sun", "is where the sunlight comes from, like [-1, 2, 1], and cannot be all 0");
         }
         self.color("look.sky", look.and_then(|l| l.get("sky")));
         self.number("look.fog", look.and_then(|l| l.get("fog")), 0.0, 0.0, 10000.0);
@@ -373,6 +379,9 @@ impl Reader {
             let at = format!("hud[{i}]");
             self.object(&at, Some(v), &["text", "at"]);
             let text = self.text(&format!("{at}.text"), v.get("text"));
+            if text.matches('{').count() != text.matches('}').count() {
+                self.say(&format!("{at}.text"), "a { needs a } after the name, like {score}");
+            }
             for name in holes(text) {
                 if !fields.iter().any(|f| f.0 == name) {
                     self.say(&format!("{at}.text"), unknown("game field", name, fields.iter().map(|f| f.0.as_str())));
@@ -392,7 +401,10 @@ impl Reader {
             self.say(&at, "this name is taken, pick another");
         }
         self.object(&at, Some(v), &KNOWN);
-        let shape = v.get("shape").map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
+        if v.get("shape").is_some_and(|s| !s.is_string()) {
+            self.say(&format!("{at}.shape"), "must be text, like \"box 1 1 1\"");
+        }
+        let shape = v.get("shape").filter(|s| s.is_string()).map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
         if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty()).map(|s| mesh::parse(s)) {
             self.say(&format!("{at}.shape"), e);
         }
@@ -453,6 +465,38 @@ impl Reader {
             fields,
         })
     }
+}
+
+/// The first key that an object has twice. The JSON reader would silently keep only the last one.
+fn repeated(json: &str) -> Option<String> {
+    let mut open: Vec<Vec<&str>> = Vec::new();
+    let mut rest = json;
+    while let Some(i) = rest.find(['"', '{', '}']) {
+        let (found, after) = (rest.as_bytes()[i], &rest[i + 1..]);
+        rest = after;
+        match found {
+            b'{' => open.push(Vec::new()),
+            b'}' => drop(open.pop()),
+            _ => {
+                let mut escaped = false;
+                let end = after.find(|c| {
+                    let quote = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    quote
+                })?;
+                rest = &after[end + 1..];
+                let (key, keys) = (&after[..end], open.last_mut());
+                if let Some(keys) = keys.filter(|_| rest.trim_start().starts_with(':')) {
+                    if keys.contains(&key) {
+                        let line = json[..json.len() - rest.len()].matches('\n').count() + 1;
+                        return Some(format!("{line}: \"{key}\" is here twice, and only one can count"));
+                    }
+                    keys.push(key);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The names inside `{...}` in a HUD text.

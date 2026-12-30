@@ -57,6 +57,12 @@ impl Shared {
         }
     }
 
+    /// Finds a kind to look through all things for. Looking counts as script steps, or a loop around it could run for minutes.
+    fn search(&self, name: &str) -> Res<usize> {
+        self.steps.set(self.steps.get() + self.world.borrow().things.len() as u64 / 8);
+        self.kind(name)
+    }
+
     fn kind(&self, name: &str) -> Res<usize> {
         self.game.kind(name).ok_or_else(|| unknown("kind", name, self.game.kind_names()).into())
     }
@@ -81,7 +87,14 @@ fn from_script(v: &Dynamic) -> Result<Value, String> {
     } else if let Ok(v) = v.as_immutable_string_ref() {
         Ok(Value::Text(v.to_string()))
     } else {
-        Err(format!("a field holds a number, text, or true or false, not {}", v.type_name()))
+        let what = if v.is::<Me>() {
+            "a thing (find it again with nearest or all)"
+        } else if v.is_unit() {
+            "nothing"
+        } else {
+            v.type_name()
+        };
+        Err(format!("a field holds a number, text, or true or false, not {what}"))
     }
 }
 
@@ -216,7 +229,12 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let t = &mut c.world.borrow_mut().things[m.0];
         let kind = &c.game.kinds[t.kind];
         if BUILT_IN.contains(&name.as_str()) {
-            return Err(format!("\"{name}\" can be read but not set").into());
+            let how = if ["kind", "grounded"].contains(&name.as_str()) {
+                "can be read but not set"
+            } else {
+                "is set with a dot, like me.x = 1"
+            };
+            return Err(format!("\"{name}\" {how}").into());
         }
         let i = kind.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing(kind, &name))?;
         set(&mut t.fields[i], &name, &v)
@@ -271,14 +289,14 @@ fn engine(s: &Rc<Shared>) -> Engine {
         Ok(Me(me))
     });
     let c = s.clone();
-    e.register_fn("count", move |kind: &str| -> Res<i64> { Ok(c.world.borrow().alive(c.kind(kind)?).count() as i64) });
+    e.register_fn("count", move |kind: &str| -> Res<i64> { Ok(c.world.borrow().alive(c.search(kind)?).count() as i64) });
     let c = s.clone();
     e.register_fn("all", move |kind: &str| -> Res<rhai::Array> {
-        Ok(c.world.borrow().alive(c.kind(kind)?).map(|i| Dynamic::from(Me(i))).collect())
+        Ok(c.world.borrow().alive(c.search(kind)?).map(|i| Dynamic::from(Me(i))).collect())
     });
     let c = s.clone();
     e.register_fn("nearest", move |m: Me, kind: &str| -> Res<Dynamic> {
-        let (kind, w) = (c.kind(kind)?, c.world.borrow());
+        let (kind, w) = (c.search(kind)?, c.world.borrow());
         let best = w.alive(kind).filter(|i| *i != m.0).min_by(|a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
         Ok(best.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
     });
@@ -526,10 +544,18 @@ fn in_language(name: &str) -> bool {
     LANGUAGE.contains(&format!(" {name} "))
 }
 
+/// Whether the rules use maps, whose keys can be any name. A caught error is one too.
 fn maps(ast: &AST) -> bool {
+    fn holds_map(v: &Dynamic) -> bool {
+        v.is_map() || v.as_array_ref().is_ok_and(|list| list.iter().any(holds_map))
+    }
     let mut found = false;
     ast.walk(&mut |path: &[ASTNode]| {
-        found |= matches!(path.last(), Some(ASTNode::Expr(Expr::Map(..) | Expr::DynamicConstant(..))));
+        found |= match path.last() {
+            Some(ASTNode::Expr(Expr::Map(..)) | ASTNode::Stmt(Stmt::TryCatch(..))) => true,
+            Some(ASTNode::Expr(Expr::DynamicConstant(v, _))) => holds_map(v),
+            _ => false,
+        };
         !found
     });
     found
@@ -591,15 +617,35 @@ impl Reading<'_> {
             } else if !f.name.starts_with("anon$") {
                 others.push((f.name.to_string(), body.position()));
             }
+            // `for me in all("bat")` gives the name another meaning.
+            for s in body.statements() {
+                s.walk(&mut Vec::new(), &mut |path: &[ASTNode]| {
+                    match path.last() {
+                        Some(ASTNode::Stmt(Stmt::Var(v, ..))) => {
+                            roles.remove(v.0.name.as_str());
+                        }
+                        Some(ASTNode::Stmt(Stmt::For(v, _))) => {
+                            roles.remove(v.0.name.as_str());
+                            if let Some(counter) = &v.1 {
+                                roles.remove(counter.name.as_str());
+                            }
+                        }
+                        _ => {}
+                    }
+                    true
+                });
+            }
             body.statements().iter().for_each(|s| self.walk(s, &roles));
         }
         let hooks: Vec<String> = self.game.kind_names().flat_map(|k| EVENTS.map(|e| format!("{k}_{e}"))).collect();
         for (name, at) in others {
-            if !self.used.contains(&name) {
-                self.out.push(line(
-                    at,
-                    format!("nothing ever calls {name}: {}", unknown("rule", &name, hooks.iter().map(String::as_str))),
-                ));
+            // A helper that is not used yet is fine. One that was meant to be a rule is not.
+            let text = unknown("rule", &name, hooks.iter().map(String::as_str));
+            let meant = text.contains("did you mean")
+                || EVENTS.iter().any(|e| name.ends_with(&format!("_{e}")))
+                || self.game.kind_names().any(|k| name.starts_with(&format!("{k}_")));
+            if meant && !self.used.contains(&name) {
+                self.out.push(line(at, format!("nothing ever calls {name}: {text}")));
             }
         }
         // Rhai keeps functions in no fixed order, so sort by line.
@@ -611,8 +657,13 @@ impl Reading<'_> {
     fn walk(&mut self, s: &Stmt, roles: &HashMap<String, Role>) {
         s.walk(&mut Vec::new(), &mut |path: &[ASTNode]| {
             match path.last() {
-                Some(ASTNode::Expr(Expr::FnCall(call, at)) | ASTNode::Stmt(Stmt::FnCall(call, at))) => self.call(call, 0, *at),
-                Some(ASTNode::Expr(Expr::MethodCall(call, at))) => self.call(call, 1, *at),
+                Some(ASTNode::Expr(Expr::FnCall(call, at)) | ASTNode::Stmt(Stmt::FnCall(call, at))) => {
+                    self.call(call, 0, *at, roles)
+                }
+                Some(ASTNode::Expr(Expr::MethodCall(call, at))) => self.call(call, 1, *at, roles),
+                Some(ASTNode::Expr(Expr::DynamicConstant(v, _))) if v.is_fnptr() => {
+                    self.used.extend(v.clone().try_cast::<rhai::FnPtr>().map(|f| f.fn_name().to_string()));
+                }
                 // A function can also be handed over by name.
                 Some(ASTNode::Expr(Expr::Variable(v, _, _))) => self.used.push(v.1.to_string()),
                 Some(ASTNode::Expr(Expr::Dot(pair, _, _))) => {
@@ -645,6 +696,9 @@ impl Reading<'_> {
         let (game, has) = (self.game, |fields: &crate::world::Fields| fields.iter().any(|f| f.0 == name));
         let wrong = match owner {
             Some(Role::Game) => (!has(&game.fields)).then(|| missing_game(game, name)),
+            Some(Role::Kind(k)) if name == "grounded" && game.kinds[k].body != Body::Character => {
+                Some(format!("grounded is always false here: only a \"character\" has it, and {} is not one", game.kinds[k].name))
+            }
             Some(Role::Kind(k)) => {
                 (!has(&game.kinds[k].fields) && !BUILT_IN.contains(&name)).then(|| missing(&game.kinds[k], name))
             }
@@ -662,10 +716,24 @@ impl Reading<'_> {
         self.out.extend(wrong.map(|w| line(at, w)));
     }
 
-    fn call(&mut self, call: &FnCallExpr, receiver: usize, at: Position) {
+    fn call(&mut self, call: &FnCallExpr, receiver: usize, at: Position, roles: &HashMap<String, Role>) {
         let name = call.name.as_str();
+        // `x in list` is written down as contains(list, x).
+        if let ("contains", 0, [list, item]) = (name, receiver, &call.args[..])
+            && self.is_kind(item, roles)
+        {
+            match list {
+                Expr::Array(all, _) => all.iter().for_each(|k| self.kind_text(k)),
+                Expr::DynamicConstant(v, at) => {
+                    for k in v.as_array_ref().iter().flat_map(|l| l.iter()).filter_map(|k| k.as_immutable_string_ref().ok()) {
+                        self.named(Names::Kind, &k, *at);
+                    }
+                }
+                _ => {}
+            }
+        }
         if call.op_token.is_some() {
-            return self.compare(call, at);
+            return self.compare(call, at, roles);
         }
         self.used.push(name.to_string());
         if name == "Fn" {
@@ -719,19 +787,37 @@ impl Reading<'_> {
         }
     }
 
+    /// Whether this is `something.kind`, and not the key of a map.
+    fn is_kind(&self, e: &Expr, roles: &HashMap<String, Role>) -> bool {
+        let Expr::Dot(pair, _, _) = e else { return false };
+        let of_a_thing = matches!(self.owner(&pair.lhs, roles), Some(Some(Role::Thing | Role::Kind(_))));
+        property(&pair.rhs).is_some_and(|p| p.0 == "kind") && (of_a_thing || !self.maps)
+    }
+
+    fn kind_text(&mut self, e: &Expr) {
+        if let Expr::StringConstant(kind, at) = e {
+            self.named(Names::Kind, kind, *at);
+        }
+    }
+
     /// Comparisons that are always false, which the language would accept in silence.
-    fn compare(&mut self, call: &FnCallExpr, at: Position) {
+    fn compare(&mut self, call: &FnCallExpr, at: Position, roles: &HashMap<String, Role>) {
         if !["==", "!="].contains(&call.name.as_str()) || call.args.len() != 2 {
             return;
         }
         for (a, b) in [(&call.args[0], &call.args[1]), (&call.args[1], &call.args[0])] {
+            if let (Expr::Variable(v, _, _), Expr::StringConstant(kind, _)) = (a, b)
+                && let Some(Role::Thing | Role::Kind(_)) = roles.get(v.1.as_str())
+            {
+                self.out.push(line(at, format!("{0} is a thing, not a text: write {0}.kind {1} \"{kind}\"", v.1, call.name)));
+            }
             let asked = match a {
                 Expr::FnCall(f, _) => f.name.as_str(),
                 Expr::Dot(pair, _, _) => property(&pair.rhs).map_or("", |p| p.0),
                 _ => "",
             };
             match (asked, b) {
-                ("kind", Expr::StringConstant(kind, at)) => self.named(Names::Kind, kind, *at),
+                ("kind", _) if self.is_kind(a, roles) => self.kind_text(b),
                 ("pressed" | "grounded", Expr::IntegerConstant(..)) => {
                     self.out.push(line(at, format!("{asked} is true or false, so test it without a number")));
                 }

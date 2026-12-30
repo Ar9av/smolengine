@@ -66,6 +66,15 @@ fn mistakes_in_rules_say_where_and_what_to_write() {
         ("pressed(\"jump\") &&", "pressed(\"jump\") == 1 &&", "game.rhai:3: pressed is true or false"),
         ("if pressed(\"jump\")", "if held(\"jump\") == true", "game.rhai:3: held(...) is 1 or 0, so write held(...) == 1"),
         ("me.turn += 3.0", "me.turn += 3.0 ** 2", "write pow(x, 2)"),
+        (
+            "other.kind == \"player\"",
+            "other == \"player\"",
+            "game.rhai:12: other is a thing, not a text: write other.kind == \"player\"",
+        ),
+        ("other.kind == \"player\"", "other.kind in [\"plyer\", \"coin\"]", "unknown kind \"plyer\", did you mean \"player\"?"),
+        ("me.turn += 3.0", "if me.grounded { me.turn += 3.0; }", "only a \"character\" has it, and coin is not one"),
+        ("coin_tick", "coin_update", "nothing ever calls coin_update"),
+        ("coin_tick", "bat_tick", "nothing ever calls bat_tick"),
         ("g.score += 1;", "g.score += 1", "game.rhai:12: "),
     ] {
         let said = check(JSON, &edited(RULES, from, to), &plays()).expect_err(to).join("\n");
@@ -86,6 +95,16 @@ fn mistakes_while_running_say_when() {
             "fn down(n) { down(n + 1); }\nfn coin_tick(g, me) { down(1);",
             "functions call each other more than 32 deep",
         ),
+        ("me.turn += 3.0", "[].pad(9000000000000000000, 0)", "is too large"),
+        ("me.turn += 3.0", "\"a\".pad(9000000000000000000, \"b\")", "is too large"),
+        ("me.turn += 3.0", "blob(9000000000000000000)", "is too large"),
+        (
+            "me.turn += 3.0",
+            "for i in 0..3000 { create(\"door\", 0, 0, 0); } loop { all(\"coin\"); count(\"coin\"); nearest(me, \"door\"); }",
+            "never ends",
+        ),
+        ("me.turn += 3.0", "me[\"x\"] = 1.0", "is set with a dot, like me.x = 1"),
+        ("me.turn += 3.0", "g.need = me", "not a thing"),
         ("me.turn += 3.0", "loop { print(\"hello\"); }", "this looks like a loop that never ends"),
         ("me.turn += 3.0", "loop { }", "this looks like a loop that never ends (in coin_tick, tick 0)"),
         ("me.turn += 3.0", "for i in 0..9999 { me.turn += 1; }", "budget.script"),
@@ -121,6 +140,12 @@ fn mistakes_in_the_game_file_say_where_and_what_to_write() {
         ("\"left\": \"A\"", "\"left\": \"Lft\"", "game.json: controls.left: unknown key \"Lft\", did you mean \"Left\"?"),
         ("\"speed\": 5", "\"tag\": 5", "a word the rules language keeps for itself"),
         ("\"speed\": 5, ", "", "unknown field on player \"speed\""),
+        ("\"door\": {", "\"coin\": {", "game.json:12: \"coin\" is here twice"),
+        ("{ \"kind\": \"coin\", \"at\"", "{ \"kind\": \"coin\", \"at\": [0, 0, 0], \"at\"", "\"at\" is here twice"),
+        ("{need}", "{need", "a { needs a } after the name"),
+        ("[-1, 2, 1]", "[0, 0, 0]", "game.json: look.sun: is where the sunlight comes from"),
+        ("\"left\": \"A\"", "\"left\": []", "game.json: controls.left: needs at least one key"),
+        ("\"box 6 1 4\"", "[6, 1, 4]", "game.json: kinds.floor.shape: must be text, like \"box 1 1 1\""),
         ("#ff8a3d", "orange", "must be a color like \"#ff8a3d\""),
         ("\"draws\": 50", "\"draws\": 3", "4 kinds drawn at once, over the limit of 3 (budget.draws in game.json)"),
         ("\"name\"", "name", "game.json: not valid JSON"),
@@ -181,6 +206,8 @@ fn a_play_points_out_what_is_usually_not_meant() {
 #[test]
 fn ordinary_rules_are_not_refused() {
     let rules = r#"
+        fn is_low(c) { c.y < 1.0 }
+        fn not_used_yet(a) { a + 1 }
         fn heal(n) { this.jump += n; }
         fn far(a, b) { distance(a, b) > 3.0 }
         fn best(list) { let top = (); for t in list { if top == () || t.x > top.x { top = t; } } top }
@@ -199,6 +226,11 @@ fn ordinary_rules_are_not_refused() {
           switch g.score { 0 => (), 1 | 2 => { me.jump = 9; } _ => win() }
           let s = "a,b".split(","); if s.len() != 2 || s[0] != "a" { lose("text"); }
           me.turn = to_degrees(atan(1, 1)) + pow(2, 3) + max(1, 2.5) + abs(-1) + sqrt(4) + (7 % 4) + round(2.4);
+          let nested = [#{ kind: "boss", pos: #{ q: 1 } }];
+          if nested[0].kind == "boss" && nested[0].pos.q == 1 { d.b = 2; }
+          try { throw "odd"; } catch (e) { print(e); }
+          for me in all("coin") { me.turn += 0; me.y += 0; }
+          let low = all("coin").filter(Fn("is_low")).len();
           if "coin" in ["coin", "bat"] && type_of(me.x) == "f64" { g.score += 0; }
         }
         fn coin_touch(g, me, other) { if other.kind == "player" && other.jump > 0 { g.score += 1; me.remove(); } }"#;
@@ -218,7 +250,7 @@ fn a_fraction_field_stays_a_fraction() {
 #[test]
 fn every_computer_ends_in_the_same_world() {
     let busy = (include_str!("busy/game.json"), include_str!("busy/game.rhai"), include_str!("busy/plays/long.json"));
-    for ((json, rules, text), hash) in [((JSON, RULES, WIN), 0x3855_0051_2dbd_9b8f), (busy, 0xa71d_cc12_19d2_e540)] {
+    for ((json, rules, text), hash) in [((JSON, RULES, WIN), 0x3a20_3acc_ec49_5b13), (busy, 0x4904_3578_4cf6_50df)] {
         let game = Rc::new(Game::parse(json, rules).unwrap());
         let r = play(&game, &Play::parse("play", text).unwrap()).unwrap();
         assert_eq!((r.hash, &r.failures), (hash, &Vec::new()), "{:016x}", r.hash);
