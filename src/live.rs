@@ -1,0 +1,218 @@
+//! A game that a person plays while its files change. It knows nothing about windows, so all of it can be tested.
+
+use crate::play::{Keys, TICKS_PER_SECOND};
+use crate::sim::{Event, Sim};
+use crate::world::{Game, unknown};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+/// After a pause longer than this, such as a moved window, the game goes on instead of catching up.
+const LONGEST_PAUSE: f64 = 0.1;
+
+pub struct Live {
+    pub game: Rc<Game>,
+    pub sim: Sim,
+    /// What is wrong with the files or the rules. The game stands still until an edit repairs it.
+    pub mistake: String,
+    /// The rules failed in the middle of a tick, so this world cannot go on.
+    broken: bool,
+    json: String,
+    down: BTreeSet<String>,
+    /// Controls that went down since the last tick. A tap between two ticks must not get lost.
+    pressed: Vec<String>,
+    /// Ticks that are due, with the fraction of the next one.
+    due: f64,
+}
+
+impl Live {
+    pub fn new(json: &str, rules: &str, level: Option<&str>) -> Result<Self, Vec<String>> {
+        let game = Rc::new(Game::parse(json, rules)?);
+        let names = || game.levels.iter().map(|l| l.0.as_str());
+        let level = match level {
+            None => game.first,
+            Some(name) => names().position(|l| l == name).ok_or_else(|| vec![unknown("level", name, names())])?,
+        };
+        Ok(Self {
+            sim: Sim::new(&game, 1, level)?,
+            game,
+            mistake: String::new(),
+            broken: false,
+            json: json.to_string(),
+            down: BTreeSet::new(),
+            pressed: Vec::new(),
+            due: 0.0,
+        })
+    }
+
+    fn held(&self) -> Vec<String> {
+        let down = |keys: &[String]| keys.iter().any(|k| self.down.contains(k));
+        self.game.controls.iter().filter(|c| down(&c.1)).map(|c| c.0.clone()).collect()
+    }
+
+    /// A key went down or up. Names are those of `controls` in game.json.
+    pub fn key(&mut self, name: &str, down: bool) {
+        let before = self.held();
+        if down {
+            self.down.insert(name.to_string());
+        } else {
+            self.down.remove(name);
+        }
+        for action in self.held() {
+            if !before.contains(&action) && !self.pressed.contains(&action) {
+                self.pressed.push(action);
+            }
+        }
+    }
+
+    /// The window lost the keyboard, so it will not hear when keys go up.
+    pub fn let_go(&mut self) {
+        self.down.clear();
+    }
+
+    /// Lets time pass, and gives what happened in it.
+    pub fn advance(&mut self, seconds: f64) -> Vec<Event> {
+        let ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
+        // Screens that show 60 pictures a second are never exact. Without this, some would show no tick and some two.
+        self.due += if (ticks - ticks.round()).abs() < 0.1 { ticks.round() } else { ticks };
+        while self.due >= 1.0 {
+            self.due -= 1.0;
+            if self.mistake.is_empty() {
+                let mut held = self.held();
+                let pressed = std::mem::take(&mut self.pressed);
+                held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
+                if let Err(e) = self.sim.step(Keys { held, pressed }) {
+                    (self.mistake, self.broken) = (e, true);
+                }
+            }
+        }
+        std::mem::take(&mut self.sim.shared.events.borrow_mut())
+    }
+
+    /// Starts the level again.
+    pub fn restart(&mut self) {
+        let level = self.sim.world().level;
+        self.start(self.game.clone(), level);
+    }
+
+    fn start(&mut self, game: Rc<Game>, level: usize) {
+        match Sim::new(&game, 1, level) {
+            Ok(sim) => (self.sim, self.game, self.mistake, self.broken) = (sim, game, String::new(), false),
+            Err(e) => self.mistake = e.join("\n"),
+        }
+        self.pressed.clear();
+    }
+
+    /// Takes over changed files. With new rules the game goes on where it is; with a new game.json the level starts again.
+    pub fn edit(&mut self, json: &str, rules: &str) {
+        let game = match Game::parse(json, rules) {
+            Ok(game) => Rc::new(game),
+            Err(e) => return self.mistake = e.join("\n"),
+        };
+        let now = self.sim.snapshot();
+        let goes_on = json == self.json && !self.broken && now.over.is_none();
+        let name = &self.game.levels[now.level].0;
+        let level = game.levels.iter().position(|l| l.0 == *name).unwrap_or(game.first);
+        self.start(game, level);
+        if self.mistake.is_empty() {
+            self.json = json.to_string();
+            if goes_on {
+                self.sim.restore(&now);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::Value;
+
+    const JSON: &str = r#"{ "smolengine": 1, "name": "T", "controls": { "walk": ["D", "Right"], "jump": "Space" },
+        "game": { "held": 0, "jumps": 0 }, "kinds": { "one": { "body": "none", "fields": { "n": 0 } } },
+        "levels": { "a": [], "b": [{ "kind": "one", "at": [0, 0, 0] }] } , "first": "b" }"#;
+    const RULES: &str = r#"fn one_tick(g, me) { me.n += 1; g.held += held("walk"); if pressed("jump") { g.jumps += 1; } }"#;
+    const TICK: f64 = 1.0 / 60.0;
+
+    fn numbers(l: &Live) -> (u32, String, String) {
+        let w = l.sim.world();
+        (w.tick, w.game[0].to_string(), w.game[1].to_string())
+    }
+
+    #[test]
+    fn a_tap_counts_once_however_the_ticks_fall() {
+        let mut l = Live::new(JSON, RULES, None).unwrap();
+        // Down and up again before any tick.
+        l.key("Space", true);
+        l.key("Space", false);
+        l.advance(TICK / 2.0);
+        assert_eq!(numbers(&l).2, "0");
+        l.advance(TICK * 2.6);
+        assert_eq!((numbers(&l).0, numbers(&l).2.as_str()), (3, "1"));
+        // Held over many ticks, with the repeats that a keyboard sends.
+        l.key("Space", true);
+        for _ in 0..5 {
+            l.advance(TICK);
+            l.key("Space", true);
+        }
+        assert_eq!(numbers(&l).2, "2");
+    }
+
+    #[test]
+    fn two_keys_for_one_control_are_one_press_and_losing_the_keyboard_lets_go() {
+        let mut l = Live::new(JSON, RULES, None).unwrap();
+        l.key("D", true);
+        l.key("Right", true);
+        l.key("D", false);
+        l.advance(TICK);
+        assert_eq!(numbers(&l).1, "1");
+        l.let_go();
+        l.advance(TICK * 3.0);
+        assert_eq!(numbers(&l).1, "1");
+    }
+
+    #[test]
+    fn time_passes_evenly_and_a_long_pause_is_skipped() {
+        let mut l = Live::new(JSON, RULES, None).unwrap();
+        for i in 0..60 {
+            l.advance(TICK * if i % 2 == 0 { 1.05 } else { 0.95 });
+            assert_eq!(numbers(&l).0, i + 1, "one tick for each picture on a screen with 60 a second");
+        }
+        for _ in 0..144 {
+            l.advance(1.0 / 144.0);
+        }
+        assert!((119..=121).contains(&numbers(&l).0), "{}", numbers(&l).0);
+        let before = numbers(&l).0;
+        l.advance(30.0);
+        assert!(numbers(&l).0 - before <= 7);
+    }
+
+    #[test]
+    fn edits_take_effect_and_mistakes_do_not_end_the_game() {
+        let mut l = Live::new(JSON, RULES, None).unwrap();
+        l.advance(TICK * 5.0);
+        l.edit(JSON, "fn one_tick(g, me) { me.n = -1; }");
+        l.advance(TICK);
+        assert_eq!((numbers(&l).0, &l.sim.world().things[0].fields[0]), (6, &Value::Int(-1)), "new rules, same world");
+
+        l.edit(JSON, "fn one_tik(g, me) { }");
+        assert!(l.mistake.contains("one_tick"), "{}", l.mistake);
+        l.advance(TICK);
+        assert_eq!(numbers(&l).0, 6, "it waits for the repair");
+        l.edit(JSON, RULES);
+        l.advance(TICK);
+        assert_eq!((numbers(&l).0, l.mistake.as_str()), (7, ""));
+
+        l.edit(JSON, "fn one_tick(g, me) { let a = []; a[5]; }");
+        l.advance(TICK);
+        assert!(!l.mistake.is_empty());
+        l.edit(JSON, RULES);
+        assert_eq!((numbers(&l).0, l.mistake.as_str()), (0, ""), "a half finished tick cannot go on");
+
+        l.advance(TICK * 2.0);
+        l.edit(&JSON.replace("\"held\": 0", "\"held\": 40"), RULES);
+        assert_eq!(numbers(&l).1, "40", "a new game.json starts again");
+        assert_eq!(l.sim.world().level, 1, "in the same level");
+        l.edit(&JSON.replace("\"b\"", "\"c\""), RULES);
+        assert_eq!(l.mistake, "");
+    }
+}

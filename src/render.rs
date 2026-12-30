@@ -20,7 +20,7 @@ const BLOOM_HEIGHT: u32 = 180;
 /// ponytail: only the lights nearest to the camera's target shine. More would need a list per part of the screen.
 const MOST_LIGHTS: usize = 16;
 /// Half the view, from its middle to its top: 22.5 degrees.
-const HALF_VIEW: f32 = 0.3927;
+const HALF_VIEW: f32 = std::f32::consts::FRAC_PI_8;
 const WHITE: [f32; 4] = [1.0; 4];
 
 /// What to draw over the game.
@@ -109,7 +109,7 @@ pub struct Renderer {
     pub triangles: usize,
 }
 
-fn instance() -> Instance {
+pub fn instance() -> Instance {
     Instance::new(InstanceDescriptor::new_without_display_handle())
 }
 

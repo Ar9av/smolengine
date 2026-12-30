@@ -24,6 +24,9 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --at 30,45,60          film these ticks instead
       --labels               film with a box and a name around everything
 
+  smolengine run <folder>                 play it in a window; --level cave starts there
+      It reloads when you save. F1 shows names, F5 starts again.
+
 It exits with 1 when something is wrong.";
 
 struct Files {
@@ -57,6 +60,20 @@ fn show(r: &Report) {
 
 #[cfg(not(target_env = "musl"))]
 use smolengine::film::{Film, film as filmed};
+
+#[cfg(not(target_env = "musl"))]
+fn run_window(folder: &str, level: Option<&str>) -> Result<bool, Vec<String>> {
+    let load = {
+        let folder = folder.to_string();
+        move || read(&folder).map(|f| (f.game, f.rules))
+    };
+    smolengine::window::run(load, level).map(|()| true)
+}
+
+#[cfg(target_env = "musl")]
+fn run_window(folder: &str, _: Option<&str>) -> Result<bool, Vec<String>> {
+    Err(vec![format!("this build has no graphics; smolengine play {folder} tells in words what happens")])
+}
 
 /// Stands in for the real one where there is no graphics.
 #[cfg(target_env = "musl")]
@@ -170,12 +187,17 @@ fn main() -> ExitCode {
             true
         }),
         Some("play") => run_plays(&args[1..]),
+        Some("run") => match &args[1..] {
+            [folder] => run_window(folder, None),
+            [folder, flag, level] if flag == "--level" => run_window(folder, Some(level)),
+            _ => Err(vec!["write: smolengine run <folder>, or smolengine run <folder> --level cave".into()]),
+        },
         None | Some("help" | "--help" | "-h") => {
             say!("{HELP}");
             Ok(true)
         }
         Some("check") => Err(vec!["write: smolengine check <folder>".into()]),
-        Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play"])]),
+        Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play", "run"])]),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,
