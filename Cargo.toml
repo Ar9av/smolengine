@@ -1,0 +1,16 @@
+[package]
+name = "smolgine"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "A tiny, agent-native 3D game engine: games are text folders that an AI agent can write, play and check."
+publish = false
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,232 @@
+//! Shapes written as text: `box 1 2 1`, `sphere .5`, `capsule .4 1.8`.
+//! Y is up, shapes are centred on the origin, and triangles face outward.
+
+use crate::world::unknown;
+use std::f32::consts::{PI, TAU};
+
+/// Sides of a round shape.
+const SEGMENTS: usize = 24;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct Vertex {
+    pub at: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mesh {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+}
+
+/// Every shape with the sizes it takes, in order.
+pub const SHAPES: [(&str, &[&str]); 7] = [
+    ("box", &["width", "height", "depth"]),
+    ("sphere", &["radius"]),
+    ("capsule", &["radius", "height"]),
+    ("cylinder", &["radius", "height"]),
+    ("cone", &["radius", "height"]),
+    ("wedge", &["width", "height", "depth"]),
+    ("plane", &["width", "depth"]),
+];
+
+pub fn shape(text: &str) -> Result<Mesh, String> {
+    let mut words = text.split_whitespace();
+    let name = words.next().ok_or("a shape is empty, try \"box 1 1 1\"")?;
+    let Some((_, sizes)) = SHAPES.iter().find(|(n, _)| *n == name) else {
+        return Err(unknown("shape", name, SHAPES.iter().map(|s| s.0)));
+    };
+    let n: Vec<f32> = words.filter_map(|w| w.parse().ok()).collect();
+    let given = text.split_whitespace().count() - 1;
+    if n.len() != sizes.len() || given != sizes.len() || n.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return Err(format!("\"{text}\": {name} takes {} (numbers above 0)", sizes.join(", ")));
+    }
+    Ok(match name {
+        "box" => hull(
+            &cuboid(n[0], n[1], n[2]),
+            &[&[0, 1, 2, 3], &[7, 6, 5, 4], &[4, 5, 1, 0], &[3, 2, 6, 7], &[1, 5, 6, 2], &[4, 0, 3, 7]],
+        ),
+        // A box whose top front edge is pushed down to the floor: a ramp that rises toward -z.
+        "wedge" => {
+            let c = cuboid(n[0], n[1], n[2]);
+            hull(&[c[0], c[1], c[4], c[5], c[6], c[7]], &[&[0, 1, 4, 5], &[5, 4, 3, 2], &[2, 3, 1, 0], &[1, 3, 4], &[2, 0, 5]])
+        }
+        "plane" => {
+            let (x, z) = (n[0] / 2.0, n[1] / 2.0);
+            hull(&[[-x, 0.0, z], [x, 0.0, z], [x, 0.0, -z], [-x, 0.0, -z]], &[&[0, 1, 2, 3]])
+        }
+        "sphere" => lathe(&arc(n[0], 0.0, 0.0, PI)),
+        "cylinder" => {
+            let (r, h) = (n[0], n[1] / 2.0);
+            lathe(&[
+                [0.0, h, 0.0, 1.0],
+                [r, h, 0.0, 1.0],
+                [r, h, 1.0, 0.0],
+                [r, -h, 1.0, 0.0],
+                [r, -h, 0.0, -1.0],
+                [0.0, -h, 0.0, -1.0],
+            ])
+        }
+        "cone" => {
+            let (r, h) = (n[0], n[1] / 2.0);
+            let slope = r.hypot(n[1]);
+            let (nr, ny) = (n[1] / slope, r / slope);
+            lathe(&[[0.0, h, nr, ny], [r, -h, nr, ny], [r, -h, 0.0, -1.0], [0.0, -h, 0.0, -1.0]])
+        }
+        _ => {
+            let (r, straight) = (n[0], n[1] / 2.0 - n[0]);
+            if straight < 0.0 {
+                return Err(format!("\"{text}\": a capsule's height must be at least twice its radius"));
+            }
+            let mut p = arc(r, straight, 0.0, PI / 2.0);
+            p.extend(arc(r, -straight, PI / 2.0, PI));
+            lathe(&p)
+        }
+    })
+}
+
+/// Corners 0-3 are the front (+z) face and 4-7 the back, both from bottom left, seen from the front.
+fn cuboid(w: f32, h: f32, d: f32) -> [[f32; 3]; 8] {
+    let (x, y, z) = (w / 2.0, h / 2.0, d / 2.0);
+    [[-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z], [-x, -y, -z], [x, -y, -z], [x, y, -z], [-x, y, -z]]
+}
+
+/// Flat faces, each listed counter-clockwise as seen from outside.
+fn hull(corners: &[[f32; 3]], faces: &[&[usize]]) -> Mesh {
+    let mut m = Mesh::default();
+    for face in faces {
+        let base = m.vertices.len() as u32;
+        let normal = unit(cross(sub(corners[face[1]], corners[face[0]]), sub(corners[face[2]], corners[face[0]])));
+        m.vertices.extend(face.iter().map(|&i| Vertex { at: corners[i], normal }));
+        for i in 1..face.len() as u32 - 1 {
+            m.indices.extend([base, base + i, base + i + 1]);
+        }
+    }
+    m
+}
+
+/// Points `[radius, y, normal out, normal up]` along a half circle, from the top down.
+fn arc(r: f32, lift: f32, from: f32, to: f32) -> Vec<[f32; 4]> {
+    let steps = ((to - from) / PI * SEGMENTS as f32 / 2.0).round() as usize;
+    (0..=steps)
+        .map(|i| {
+            let (s, c) = (from + (to - from) * i as f32 / steps as f32).sin_cos();
+            // sin(PI) is not quite 0 in floats, which would leave a pinhole at the pole.
+            let s = if s.abs() < 1e-6 { 0.0 } else { s };
+            [r * s, lift + r * c, s, c]
+        })
+        .collect()
+}
+
+/// Turns a profile, listed from the top down, around the Y axis.
+fn lathe(profile: &[[f32; 4]]) -> Mesh {
+    let mut m = Mesh::default();
+    for [r, y, out, up] in profile {
+        for s in 0..=SEGMENTS {
+            // The last column lands exactly on the first, so the seam cannot open.
+            let (sin, cos) = ((s % SEGMENTS) as f32 / SEGMENTS as f32 * TAU).sin_cos();
+            m.vertices.push(Vertex { at: [r * sin, *y, r * cos], normal: [out * sin, *up, out * cos] });
+        }
+    }
+    let row = SEGMENTS as u32 + 1;
+    for p in 0..profile.len() as u32 - 1 {
+        for s in 0..SEGMENTS as u32 {
+            let (a, b) = (p * row + s, (p + 1) * row + s);
+            for t in [[a, b, b + 1], [a, b + 1, a + 1]] {
+                let [x, y, z] = t.map(|i| m.vertices[i as usize].at);
+                // Skips the empty triangles at a pole or a hard edge.
+                if length(cross(sub(y, x), sub(z, x))) > 1e-9 {
+                    m.indices.extend(t);
+                }
+            }
+        }
+    }
+    m
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn length(a: [f32; 3]) -> f32 {
+    a.iter().map(|v| v * v).sum::<f32>().sqrt()
+}
+
+fn unit(a: [f32; 3]) -> [f32; 3] {
+    let l = length(a);
+    a.map(|v| v / l)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+        a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    }
+
+    fn triangles(m: &Mesh) -> Vec<[Vertex; 3]> {
+        m.indices.chunks(3).map(|t| [0, 1, 2].map(|i| m.vertices[t[i] as usize])).collect()
+    }
+
+    /// A mesh with a hole or a flipped triangle cannot have the right enclosed volume.
+    #[test]
+    fn solids_enclose_their_volume() {
+        for (text, exact) in [
+            ("box 1 2 3", 6.0),
+            ("wedge 1 2 3", 3.0),
+            ("sphere .5", 4.0 / 3.0 * PI * 0.125),
+            ("cylinder .5 2", PI * 0.25 * 2.0),
+            ("cone .5 2", PI * 0.25 * 2.0 / 3.0),
+            ("capsule .4 1.8", PI * 0.16 * 1.0 + 4.0 / 3.0 * PI * 0.064),
+        ] {
+            let m = shape(text).unwrap();
+            let volume: f32 = triangles(&m).iter().map(|[a, b, c]| dot(a.at, cross(b.at, c.at)) / 6.0).sum();
+            // Flat sides cut the corners off a circle, so round shapes come out up to 3% small.
+            assert!(volume <= exact * 1.0001 && volume > exact * 0.97, "{text}: {volume} against {exact}");
+        }
+    }
+
+    #[test]
+    fn solids_have_no_open_edges() {
+        for text in ["box 1 2 3", "wedge 1 2 3", "sphere .5", "cylinder .5 2", "cone .5 2", "capsule .4 1.8"] {
+            let mut edges: HashMap<_, i32> = HashMap::new();
+            let key = |v: Vertex| v.at.map(|c| (c * 1e4).round() as i32);
+            for t in triangles(&shape(text).unwrap()) {
+                for i in 0..3 {
+                    let (a, b) = (key(t[i]), key(t[(i + 1) % 3]));
+                    *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+                }
+            }
+            assert!(edges.values().all(|n| *n == 0), "{text} has an open edge");
+        }
+    }
+
+    #[test]
+    fn normals_point_the_way_the_triangles_face() {
+        for (name, sizes) in SHAPES {
+            let text = format!("{name} {}", ["0.4", "1.8", "1.2"][..sizes.len()].join(" "));
+            for [a, b, c] in triangles(&shape(&text).unwrap()) {
+                let face = unit(cross(sub(b.at, a.at), sub(c.at, a.at)));
+                for v in [a, b, c] {
+                    assert!((length(v.normal) - 1.0).abs() < 1e-3 && dot(face, v.normal) > 0.5, "{text}: {v:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mistakes_say_what_to_write() {
+        assert!(shape("spere 1").unwrap_err().contains("did you mean \"sphere\"?"));
+        for bad in ["", "box 1 2", "box 1 2 3 4", "box 1 x 3 4", "box 1 -2 3", "sphere NaN", "capsule 1 1"] {
+            assert!(shape(bad).is_err(), "{bad}");
+        }
+        assert!(shape("box 1 2").unwrap_err().contains("width, height, depth"));
+    }
+}

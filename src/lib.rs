@@ -1,0 +1,6 @@
+//! Smolgine: a tiny, agent-native 3D game engine.
+pub mod audio;
+pub mod mesh;
+pub mod play;
+pub mod sim;
+pub mod world;

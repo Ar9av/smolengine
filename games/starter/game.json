@@ -1,0 +1,28 @@
+{
+  "smolgine": 1,
+  "name": "Ember Steps",
+  "controls": { "left": "A", "right": "D", "jump": "Space" },
+  "game": { "score": 0, "need": 3 },
+  "sounds": { "ping": "sine 880>1760 .15", "win": "sine 440>880 .4 + square 220 .2", "fall": "saw 300>60 .5" },
+  "look": { "sun": [-1, 2, 1], "sky": "#1b2233", "fog": 40 },
+  "budget": { "draws": 50, "triangles": 50000, "script": 20000 },
+  "kinds": {
+    "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 8 } },
+    "coin": { "shape": "cylinder .3 .08", "color": "#ffd34d", "glow": 2, "body": "trigger" },
+    "door": { "shape": "box 1.2 2.4 .3", "color": "#5ad1a0", "body": "trigger" },
+    "floor": { "shape": "box 6 1 4", "color": "#4a5068", "pattern": "bricks", "body": "fixed" }
+  },
+  "first": "cave",
+  "levels": {
+    "cave": [
+      { "is": "floor", "at": [0, -0.5, 0] },
+      { "is": "floor", "at": [8, 0.5, 0] },
+      { "is": "player", "at": [-2, 1, 0] },
+      { "is": "coin", "at": [0, 1, 0] },
+      { "is": "coin", "at": [4, 2.6, 0] },
+      { "is": "coin", "at": [7, 2, 0] },
+      { "is": "door", "at": [10, 2.2, 0] }
+    ]
+  },
+  "hud": [{ "text": "{score} / {need}", "at": "top left" }]
+}
