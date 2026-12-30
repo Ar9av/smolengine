@@ -15,7 +15,7 @@ Two runs differ too much to judge a small change, so for the second round, also 
 
 ## Results, 2026-12-30
 
-**The goal was missed.** It needed both limits. Changing a game costs about as much as with three.js, but a first build takes more than twice the tokens, also after the one round of fixes that the plan allowed.
+**The goal was missed in the first two rounds, and first builds met it in a third, after `find` was added (see below).** It needed both limits. Changing a game costs about as much as with three.js, but a first build takes more than twice the tokens, also after the one round of fixes that the plan allowed.
 
 `claude-sonnet-5-6` at medium effort, three.js 0.184. The plan was 8 runs; the second round made it 20. Together with a try-out of $0.14 they cost $6.44 at list prices. No game needed its repair. After a review the checks became stricter (speed while carrying, diagonal speed, errors on the page), and all 20 games passed those too. No check covers whether the guard sees through the inner wall or when it gives up. One picture of each game was looked at.
 
@@ -50,5 +50,24 @@ Why first builds probably cost more:
 - The permission rules refused about two commands per run on both sides, but only for Smolengine were some of them plays. This explains a part at most: the two builds without any refusal used 303k and 350k tokens.
 
 Between the rounds: steps in a play that follow each other, the route of the player in reports, and the camera in the guide.
+
+## Round 3: first builds with `find`, 2026-12-30
+
+`smolengine find` searches for the keys that make something true, so agents need not hunt for them. Fixed before the run: four new first builds, their mean against the same four three.js runs, the same limit of 1.5x (278k tokens).
+
+| Mean per run | three.js (4 runs) | Smolengine, round 2 | Smolengine, round 3 (4 runs) |
+|---|---|---|---|
+| First build, tokens | 185k | 435k, 2.35x | 194k, **1.05x** |
+| First build, list price | $0.214 | $0.307, 1.44x | $0.199, 0.93x |
+| Requests | 9 | 15 | 8 |
+
+The runs used 153k, 191k, 248k and 186k tokens and cost $0.80 together. All four games passed all 14 checks at the first try.
+
+- Every run is below every earlier Smolengine run, and they overlap with three.js: "about the same", not "cheaper".
+- All four agents used `find`, 3 to 7 times each, and nearly all searches worked at the first try.
+- `find` was developed on games made from this same task. How much it helps with other games is not known.
+- The three.js runs were not repeated, and the page of the guide about `find` changed together with the program.
+- Changes were not measured again. Their 0.90x is from before `find`.
+- The browser player for three.js lay in the folder with the checks in rounds 1 and 2. One three.js agent saw the path, none opened the checks. In round 3 it was a copy elsewhere.
 
 What limits this test: one game, one model, few runs. The browser player given to three.js may make it cheaper than it is for agents without one.
