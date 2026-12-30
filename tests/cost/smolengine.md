@@ -1,0 +1,1 @@
+Use the `smolengine` program, a small 3D game engine. Run `smolengine guide` first: it explains how to write, test and film a game. Write files with your file tools, not with shell commands. Work only in this folder and install nothing.
