@@ -91,6 +91,16 @@ fn the_report_tells_falls_throws_and_teleports_apart() {
     assert!(s.contains("player went up at tick 5 from (0, 0.81, 0): rose 2, crossed 0, landed on tile"), "{s}");
 }
 
+/// Without this an agent replays a route again and again to find out where it went.
+#[test]
+fn the_report_tells_where_the_keys_took_the_player() {
+    let r = quick(JSON, RULES, Play { input: "hold right 30; wait 10; hold left 12; tap jump".into(), ..Play::default() });
+    let line = r.story.iter().find(|l| l.starts_with("where it was")).unwrap();
+    for place in ["by tick: 30 (0.5, ", ", 40 (0.5, ", ", 52 (-0.5, ", ", 53 (-0.5, "] {
+        assert!(line.contains(place), "{place}: {line}");
+    }
+}
+
 /// Every rule in the guides is read with the game of the main guide, so that none of them can go out of date.
 #[test]
 fn the_rules_in_the_other_guides_are_right() {

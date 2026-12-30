@@ -1,8 +1,10 @@
 //! Input scripts: how an agent presses buttons, e.g. `hold right 0-180; tap jump 45`.
 //! A time is a tick (60 per second) or seconds with an `s`: `hold right 0-3s`.
 //! A hold covers its first tick and stops just before its last. Holds that meet are one long press.
+//! Without a start, a step begins when all steps before it are over: `hold right 2s; wait 1s; hold up,left 90; tap jump`.
 
 use crate::world::unknown;
+use std::collections::BTreeSet;
 
 pub const TICKS_PER_SECOND: u32 = 60;
 
@@ -21,19 +23,27 @@ struct Span {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Inputs(Vec<Span>);
+pub struct Inputs {
+    spans: Vec<Span>,
+    /// The first tick after which nothing is held or waited for.
+    end: u32,
+}
 
 impl Inputs {
     /// Reads a script, or returns every mistake in it at once.
     pub fn parse(script: &str, actions: &[&str]) -> Result<Self, Vec<String>> {
         let (mut all, mut taps, mut errors) = (Self::default(), Vec::new(), Vec::new());
         for step in script.split([';', '\n']).map(str::trim).filter(|s| !s.is_empty()) {
-            match parse_step(step, actions) {
-                Ok(span) => {
-                    if step.starts_with("tap") {
-                        taps.push((step, span.clone()));
+            match parse_step(step, actions, all.end) {
+                Ok((names, from, to)) => {
+                    all.end = all.end.max(to);
+                    for name in names {
+                        let span = Span { action: name.to_string(), from, to };
+                        if step.starts_with("tap") {
+                            taps.push((step, span.clone()));
+                        }
+                        all.spans.push(span);
                     }
-                    all.0.push(span);
                 }
                 Err(e) => errors.push(format!("`{step}`: {e}")),
             }
@@ -48,7 +58,7 @@ impl Inputs {
     }
 
     pub fn held(&self, action: &str, tick: u32) -> bool {
-        self.0.iter().any(|s| s.action == action && (s.from..s.to).contains(&tick))
+        self.spans.iter().any(|s| s.action == action && (s.from..s.to).contains(&tick))
     }
 
     /// True only on the tick the action goes down.
@@ -58,34 +68,52 @@ impl Inputs {
 
     pub fn keys(&self, tick: u32) -> Keys {
         let pick = |test: &dyn Fn(&str) -> bool| {
-            let mut names: Vec<String> = self.0.iter().filter(|s| test(&s.action)).map(|s| s.action.clone()).collect();
+            let mut names: Vec<String> = self.spans.iter().filter(|s| test(&s.action)).map(|s| s.action.clone()).collect();
             names.dedup();
             names
         };
         Keys { held: pick(&|a| self.held(a, tick)), pressed: pick(&|a| self.pressed(a, tick)) }
     }
 
-    /// The first tick after which nothing is held.
     pub fn end(&self) -> u32 {
-        self.0.iter().map(|s| s.to).max().unwrap_or(0)
+        self.end
+    }
+
+    /// The ticks at which a key goes down or up.
+    pub fn changes(&self) -> BTreeSet<u32> {
+        self.spans.iter().flat_map(|s| [s.from, s.to]).collect()
     }
 }
 
-fn parse_step(step: &str, actions: &[&str]) -> Result<Span, String> {
+/// The controls of a step, its first tick and the one after its last. `now` is when the steps before it are over.
+fn parse_step<'a>(step: &'a str, actions: &[&str], now: u32) -> Result<(Vec<&'a str>, u32, u32), String> {
     let words: Vec<&str> = step.split_whitespace().collect();
-    let [verb, action, when] = words[..] else {
-        return Err("write `hold <action> <from>-<to>` or `tap <action> <tick>`, and put `;` between steps".into());
+    let after = |time: &str| now.checked_add(ticks(time)?).ok_or_else(|| "that time is too large".to_string());
+    let (verb, names, when) = match words[..] {
+        ["wait", time] => return Ok((Vec::new(), now, after(time)?)),
+        ["tap", names] => ("tap", names, None),
+        [verb, names, when] => (verb, names, Some(when)),
+        _ => {
+            return Err("write `hold <action> <time>`, `hold <action> <from>-<to>`, `tap <action> <tick>` or `wait <time>`, \
+                        and put `;` between steps"
+                .into());
+        }
     };
-    if !actions.contains(&action) {
-        return Err(unknown("control", action, actions.iter().copied()));
+    let names: Vec<&str> = names.split(',').collect();
+    if let Some(name) = names.iter().find(|n| !actions.contains(n)) {
+        return Err(unknown("control", name, actions.iter().copied()));
     }
     let (from, to) = match verb {
         "tap" => {
-            let t = ticks(when)?;
+            let t = when.map_or(Ok(now), ticks)?;
             (t, t.checked_add(1).ok_or("that time is too large")?)
         }
         "hold" => {
-            let (a, b) = when.split_once('-').ok_or("a hold needs a range, like 0-180")?;
+            let when = when.unwrap_or_default();
+            let Some((a, b)) = when.split_once('-') else {
+                let to = after(when)?;
+                return if to > now { Ok((names, now, to)) } else { Err("it lasts no time".into()) };
+            };
             if a.ends_with('s') && !b.ends_with('s') {
                 return Err(format!("{when} mixes seconds and ticks, write {a}-{b}s or {}-{b}", a.trim_end_matches('s')));
             }
@@ -93,12 +121,12 @@ fn parse_step(step: &str, actions: &[&str]) -> Result<Span, String> {
             let a = if b.ends_with('s') && !a.ends_with('s') { format!("{a}s") } else { a.to_string() };
             (ticks(&a)?, ticks(b)?)
         }
-        _ => return Err(unknown("step", verb, ["hold", "tap"])),
+        _ => return Err(unknown("step", verb, ["hold", "tap", "wait"])),
     };
     if from >= to {
-        return Err(format!("the range {when} is empty: it runs from tick {from} to tick {to}"));
+        return Err(format!("the range is empty: it runs from tick {from} to tick {to}"));
     }
-    Ok(Span { action: action.to_string(), from, to })
+    Ok((names, from, to))
 }
 
 fn ticks(text: &str) -> Result<u32, String> {
@@ -125,6 +153,20 @@ mod tests {
         assert!(i.held("jump", 45) && !i.held("jump", 46) && i.pressed("jump", 60));
         assert!(i.pressed("right", 0) && !i.pressed("right", 1));
         assert_eq!(i.end(), 180);
+    }
+
+    #[test]
+    fn steps_without_a_start_follow_each_other() {
+        let i = Inputs::parse("hold right 2s; wait 30; hold right,jump 1s; tap right 400; hold right 5", &ACTIONS);
+        assert!(i.is_ok(), "{i:?}");
+        let i =
+            Inputs::parse("hold right 2s; tap jump 45; wait 30; hold right,jump 1s; wait 1; tap jump; wait 9", &ACTIONS).unwrap();
+        let same = "hold right 0-120; tap jump 45; hold right 150-210; hold jump 150-210; tap jump 211";
+        assert_eq!(i.spans, Inputs::parse(same, &ACTIONS).unwrap().spans);
+        assert_eq!((i.end(), i.changes().len()), (221, 8));
+        for bad in ["hold right 0", "wait", "wait soon", "hold right,jmp 5", "tap", "hold right"] {
+            assert!(Inputs::parse(bad, &ACTIONS).is_err(), "{bad}");
+        }
     }
 
     #[test]

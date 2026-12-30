@@ -17,7 +17,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
   smolengine check <folder>               find mistakes without playing
   smolengine play <folder>                run every play in <folder>/plays
   smolengine play <folder> <name>         run one of them, and describe how it ends
-  smolengine play <folder> \"hold right 0-3s; tap jump 45\"
+  smolengine play <folder> \"hold right 3s; tap jump 45\"
       --until \"score == 3\"   stop when this is true, and fail if it never is (\"over\": won or lost)
       --expect \"won\"         must be true at the end; can be given more than once
       --level cave  --seed 7  --ticks 600
@@ -133,7 +133,7 @@ fn run_plays(args: &[String]) -> Result<bool, Vec<String>> {
         [name] if named(name).is_some() => parse(named(name).unwrap_or(&files.plays[0]))?,
         [script] if script.is_empty() || script.contains(' ') => Play { input: script.to_string(), seed: 1, ..Play::default() },
         [name] => return Err(vec![unknown("play", name, files.plays.iter().map(|p| p.0.as_str()))]),
-        _ => return Err(vec!["put the whole input in quotes: \"hold right 0-3s; tap jump 45\"".into()]),
+        _ => return Err(vec!["put the whole input in quotes: \"hold right 3s; tap jump 45\"".into()]),
     };
     for (name, value) in flags {
         let number = || value.parse::<u64>().map_err(|_| vec![format!("--{name} needs a whole number, not \"{value}\"")]);

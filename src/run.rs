@@ -12,6 +12,8 @@ use std::rc::Rc;
 /// Ticks to wait for `until` after the last key, unless the play says otherwise.
 const PATIENCE: u32 = 600;
 /// Half an hour. A longer play is a typo.
+/// The most places of the player in a report.
+const MOST_PLACES: usize = 40;
 const LONGEST: u32 = 30 * 60 * TICKS_PER_SECOND;
 /// Holding a key this long without moving counts as stuck.
 const STUCK: u32 = TICKS_PER_SECOND;
@@ -47,7 +49,7 @@ impl Play {
         let input = match root.get("input") {
             None => String::new(),
             Some(v) => v.as_str().map(str::to_string).unwrap_or_else(|| {
-                r.say("input", "must be text, like \"hold right 0-3s; tap jump 45\"");
+                r.say("input", "must be text, like \"hold right 3s; tap jump 45\"");
                 String::new()
             }),
         };
@@ -261,6 +263,8 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         |w: &World| w.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character).map(|t| watch(t, w.tick));
     let mut walk = player(&sim.world());
     let mut flights = Flights::default();
+    let changes = input.changes();
+    let mut path = Vec::new();
     see(&sim.world());
     let mut reached = false;
     let mut lost_things = BTreeSet::new();
@@ -310,6 +314,9 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
                 None => Some(w.things.iter().find(|t| t.kind == k.kind).map_or(k, |t| watch(t, w.tick))),
             },
         };
+        if let Some(k) = walk.as_ref().filter(|_| changes.contains(&w.tick)) {
+            path.push(format!("{} {}", w.tick, point(k.now)));
+        }
         flights.see(&sim, walk.as_ref().and_then(|k| w.things.iter().position(|t| t.id == k.id)));
 
         let (draws, corners) = drawn(&w);
@@ -364,6 +371,13 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     if let Some(k) = &walk {
         let name = &game.kinds[k.kind].name;
         r.story.push(format!("{name} went from {} to {}", point(k.from), point(k.now)));
+        // Where each key took it. A route is hard to plan without this.
+        if path.len() > 1 {
+            let more = path.len().saturating_sub(MOST_PLACES);
+            path.truncate(MOST_PLACES);
+            let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+            r.story.push(format!("where it was when keys changed, by tick: {}{more}", path.join(", ")));
+        }
         let (from, to, at) = k.longest;
         if to - from >= STUCK {
             r.notes.push(format!("{name} did not move from tick {from} to {to} at {}, while a key was held", point(at)));

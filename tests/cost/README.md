@@ -10,3 +10,5 @@ The rules were fixed before the first scored run:
 - Changes start from the first build of that engine that passes every check, the same one for both runs.
 
 `three.js` agents get a browser player with an exact clock, keys and pictures (`browser.mjs`), which most agents would not have.
+
+Two runs differ too much to judge a small change, so for the second round, also fixed before it started: four new runs of each task with the changed Smolengine, two more of each with three.js, and the means of four decide. Changes start from the same games as in the first round.

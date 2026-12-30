@@ -6,7 +6,7 @@ A game is a folder of text:
 - `game.rhai`: the rules
 - `plays/<name>.json`: recorded plays that show the game works
 
-Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 0-3s; tap jump 45"` (plays it and says what happened). Add `--film out.png` to see it. `smolengine play <folder>` runs every recorded play. `smolengine guide look` explains camera, light, colors and film; `smolengine guide move` jumps, enemies and lifts.
+Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 3s; tap jump 45"` (plays it and says what happened). Add `--film out.png` to see it. `smolengine play <folder>` runs every recorded play. This page is enough for most games. `smolengine guide look` has more on light, materials and film; `smolengine guide move` on jumps, enemies and lifts.
 
 ## game.json
 
@@ -16,6 +16,7 @@ Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `s
   "name": "Ember Steps",
   "controls": { "left": "A", "right": "D", "jump": "Space" },
   "game": { "score": 0, "need": 1 },
+  "look": { "camera": [0, 4, 14] },
   "sounds": { "ping": "sine 880>1760 .15" },
   "kinds": {
     "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 1.6 } },
@@ -35,10 +36,11 @@ Work in a loop: edit, then `smolengine check <folder>` (finds mistakes), then `s
 
 - `at` is the centre of the shape: x right, y up, z toward the viewer. This floor's top is at 0, so the player stands at 0.8.
 - Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `capsule <radius> <height>`, `cylinder <radius> <height>`, `cone <radius> <height>`, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `plane <width> <depth>`. Sizes go up to 500.
-- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. Nothing is crushed: a lift passes through a character below it. `none` (no shape needed) only runs rules.
+- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. `none` (no shape needed) only runs rules.
 - `bounce` 0 to 1 and `friction` are for `dynamic` bodies.
-- `gravity` is 20 unless set. More makes jumps quicker, not lower.
+- `gravity` is 20 unless set.
 - `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
+- `camera` is where it is, seen from the player; it follows.
 - With several levels, `"first": "cave"` is the one to start in.
 - Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has no hertz.
 - `budget` limits one tick: `{ "draws": 100, "triangles": 200000, "script": 50000 }`. Over it, `play` stops and fails.
@@ -54,7 +56,7 @@ A function named `<kind>_<event>` runs by itself:
 Each tick runs the tick rules, then moves everything, then runs the touch rules.
 
 `g` is the game, `me` is the thing the rule is for, `other` is what it touches. Set a field and it is saved:
-`g.score += 1;` `other.hp -= 1;` `me.y = 2.0;`. An unknown name is an error.
+`g.score += 1;` `other.hp -= 1;` `me.y = 2.0;`.
 
 Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second), `turn` (degrees), `grounded` (true or false).
 
@@ -90,15 +92,15 @@ fn coin_touch(g, me, other) {
 }
 ```
 
-`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. A text or list holds up to 10,000 letters or values, and a text in a thing's field 1,000. Whole numbers and fractions mix freely, but `7 / 2` is `3`: write `7.0 / 2`. For powers write `pow(x, 2)`; `sin` and `cos` take radians. Angles in `turn` are degrees.
+`let` makes a variable that lasts only for this call: to remember something, declare a field. Your own functions see only what you pass them. Whole numbers and fractions mix freely, but `7 / 2` is `3`: write `7.0 / 2`. For powers write `pow(x, 2)`; `sin` and `cos` take radians.
 
 ## Plays
 
 ```json
-{ "input": "hold right 0-2s", "until": "over", "expect": ["won", "score == 1"] }
+{ "input": "hold right 2s; wait 30; hold left,jump 1s", "until": "over", "expect": ["won", "score == 1"] }
 ```
 
-- Times are ticks (60 a second), or seconds with an `s`. Put `;` between steps.
+- Times are ticks (60 a second), or seconds with an `s`. Each step starts when those before it are over, unless it says when: `hold right 0-90`, `tap jump 45`. The report says where the player was at every change.
 - `until` stops the play when it is true, and fails if it never is. `"over"` means won or lost. A play needs `until` or `expect`.
 - `expect` must be true at the end. Questions can use game fields, `level`, `won`, `lost` (the reason, or `""`), the first thing of a kind (`player.y > 2`; if there may be none, `count("bat") > 0 && bat.y > 2`), and `count("coin")`.
-- Also: `seed`, `level`, `ticks` (the most to run). The same play always ends the same way, on every computer.
+- Also: `seed`, `level`, `ticks` (the most to run).
