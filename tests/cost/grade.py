@@ -2,34 +2,43 @@
 import json, os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
+KEYS = {"left": "A", "right": "D", "up": "W", "down": "S", "space": "Space"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def screen(engine, folder, keys, ticks):
     if engine == "smolengine":
         r = subprocess.run(["smolengine", "play", folder, keys, "--ticks", str(ticks)], capture_output=True, text=True, timeout=120)
-        return "\n".join(re.findall(r"^on screen, [a-z ]+: (.*)$", r.stdout, re.M)) or r.stdout[-600:] + r.stderr[-600:]
+        return "\n".join(re.findall(r"^on screen, [a-z ]+: (.*)$", r.stdout, re.M)), r.stderr[-600:] + r.stdout[:600] if r.returncode else ""
     r = subprocess.run(["node", f"{HERE}/browser.mjs", keys, "--ticks", str(ticks)], cwd=folder, capture_output=True, text=True, timeout=240)
-    return r.stdout + r.stderr
+    # Not what the page writes to the console: a player does not see that.
+    text = re.search(r"^after \d+ frames .*? the page says:\n(.*?)(?=^errors:|\Z)", r.stdout, re.M | re.S)
+    return text[1] if text else "", (r.stdout + r.stderr)[-600:] if r.returncode else ""
 
 def grade(engine, task, folder):
+    names = controls(folder) if engine == "smolengine" else {}
     def one(check):
         name, keys, ticks, need, never = check
         if engine == "smolengine":
-            keys = re.sub(r"\bspace\b", os.environ.get("COST_SHOOT") or shoot(folder), keys)
+            keys = re.sub(r"\b(left|right|up|down|space)\b", lambda m: names.get(KEYS[m[0]], m[0]), keys)
         try:
-            text = re.sub(r"\s+", " ", screen(engine, folder, keys, ticks))
+            text, error = screen(engine, folder, keys, ticks)
         except subprocess.TimeoutExpired:
-            text = "it took too long"
-        wrong = [f'"{n}" is missing' for n in need if not re.search(re.escape(n) + r"(?!\d)", text, re.I)]
+            text, error = "", "it took too long"
+        text = re.sub(r"\s+", " ", text)
+        wrong = [f'"{n}" is missing' for n in need if not re.search(re.escape(n) + r"(?![\d.])", text, re.I)]
         wrong += [f'"{n}" should not be there' for n in never if n.lower() in text.lower()]
+        wrong += ["an error: " + re.sub(r"\s+", " ", error)] if error else []
         return (name, keys, ticks, wrong, text[:300])
     with ThreadPoolExecutor(3) as pool:
         return list(pool.map(one, json.load(open(f"{HERE}/checks.json"))[task]))
 
-def shoot(folder):
-    """The name of the control on Space: agents choose it."""
-    controls = json.load(open(f"{folder}/game.json")).get("controls", {})
-    return next((n for n, k in controls.items() if "Space" in (k if isinstance(k, list) else [k])), "space")
+def controls(folder):
+    """The name of the control on each key: agents choose it."""
+    try:
+        found = json.load(open(f"{folder}/game.json")).get("controls", {})
+    except (OSError, ValueError):
+        return {}
+    return {key: name for name, keys in found.items() for key in (keys if isinstance(keys, list) else [keys])}
 
 if __name__ == "__main__":
     results = grade(*sys.argv[1:4])

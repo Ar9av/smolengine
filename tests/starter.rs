@@ -99,6 +99,17 @@ fn the_report_tells_where_the_keys_took_the_player() {
     for place in ["by tick: 30 (0.5, ", ", 40 (0.5, ", ", 52 (-0.5, ", ", 53 (-0.5, "] {
         assert!(line.contains(place), "{place}: {line}");
     }
+
+    // Nobody is anywhere after the player is gone, and one that comes later is another one.
+    let rules = RULES.to_string()
+        + "fn floor_tick(g, me) { let p = nearest(me, \"player\"); if tick() == 20 && p != () { remove(p); } if tick() == 50 && p == () { create(\"player\", 1, 3, 0); } }";
+    let r =
+        quick(JSON, &rules, Play { input: "hold right 10; wait 20; hold left 10; wait 30; tap right".into(), ..Play::default() });
+    let line = r.story.iter().find(|l| l.starts_with("where it was")).unwrap();
+    assert!(
+        line.contains(": 10 (") && !line.contains("30 (") && !line.contains("40 (") && line.contains("a new one: 70 ("),
+        "{line}"
+    );
 }
 
 /// Every rule in the guides is read with the game of the main guide, so that none of them can go out of date.

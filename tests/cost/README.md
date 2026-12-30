@@ -1,6 +1,6 @@
 # What it costs an agent
 
-Fresh agents build a small 3D game (`build.md`), and other fresh agents change a finished one (`change.md`), with Smolengine and with three.js. Hidden key presses (`checks.json`) decide whether a game works: `grade.py` reads only the text on the screen. An agent whose game fails gets the failed checks once and may repair it; that counts too.
+Fresh agents build a small 3D game (`build.md`), and other fresh agents change a finished one (`change.md`), with Smolengine and with three.js. Hidden key presses (`checks.json`) test the main rules of the game: `grade.py` reads only the text on the screen. An agent whose game fails gets the failed checks once and may repair it; that counts too.
 
 The rules were fixed before the first scored run:
 
@@ -9,13 +9,17 @@ The rules were fixed before the first scored run:
 - A game that still fails after its repair is a failed run.
 - Changes start from the first build of that engine that passes every check, the same one for both runs.
 
-`three.js` agents get a browser player with an exact clock, keys and pictures (`browser.mjs`), which most agents would not have.
+`three.js` agents get a browser player with an exact clock, keys and pictures (`browser.mjs`).
 
 Two runs differ too much to judge a small change, so for the second round, also fixed before it started: four new runs of each task with the changed Smolengine, two more of each with three.js, and the means of four decide. Changes start from the same games as in the first round.
 
 ## Results, 2026-12-30
 
-`claude-sonnet-5-6` at medium effort, three.js 0.184. All 20 games passed every hidden check on the first try, so no run needed its repair. Everything together cost $6.44 at list prices, with a try-out of $0.14.
+**The goal was missed.** It needed both limits. Changing a game costs about as much as with three.js, but a first build takes more than twice the tokens, also after the one round of fixes that the plan allowed.
+
+`claude-sonnet-5-6` at medium effort, three.js 0.184. The plan was 8 runs; the second round made it 20. Together with a try-out of $0.14 they cost $6.44 at list prices. No game needed its repair. After a review the checks became stricter (speed while carrying, diagonal speed, errors on the page), and all 20 games passed those too. No check covers whether the guard sees through the inner wall or when it gives up. One picture of each game was looked at.
+
+Ratios compare with the mean of all four three.js runs. Against only the two of round 1, round 1 is 2.04x and 1.20x.
 
 | Mean per run | three.js (4 runs) | Smolengine, round 1 (2 runs) | Smolengine, round 2 (4 runs) | Allowed |
 |---|---|---|---|---|
@@ -32,14 +36,19 @@ Every run, in thousands of tokens:
 | Smolengine, round 1 | 434, 303 | 570, 606 |
 | Smolengine, round 2 | 636, 350, 356, 398 | 548, 364, 424, 418 |
 
-**Changes pass, first builds do not.** The runs of a change overlap between the engines, so 0.90x means "about the same", not "proven cheaper". For first builds there is no overlap: every Smolengine run used more than every three.js run.
+What this does and does not show:
 
-Why first builds cost more:
+- The runs of a change overlap between the engines, so 0.90x means "about the same", not "proven cheaper". It is also not proven that the fixes between the rounds helped.
+- For first builds there is no overlap: every Smolengine run used more than every three.js run. The rise from 1.99x to 2.35x comes from one long run.
+- Tokens and prices disagree about first builds: 1.44x by price would be within 1.5x. Most of the tokens are earlier parts of the conversation that are read again, which is cheap. Tokens were the rule.
 
-- The games themselves are about half as long (6.0 KB against 10.6 KB), and the agents write about as much in total.
-- Smolengine agents played their game 12 to 30 times, three.js agents 3 to 7 times. Most of the extra plays hunt for keys that make something happen, such as the guard seeing the player. Every request sends the whole conversation again: 15 requests against 9.
-- Every agent also read both extra guide pages, although the guide says that the first page is enough for most games.
+Why first builds probably cost more:
 
-Between the rounds: steps in a play that follow each other, the route of the player in reports, and the camera in the guide. This did not help first builds.
+- The games themselves are about half as long (6.0 KB against 10.6 KB), but the agents write about as much in total.
+- Smolengine agents wrote 12 to 30 commands that play the game, three.js agents 2 to 7. Many of them hunt for keys that make something happen, such as the guard seeing the player. Every request sends the whole conversation again: 15 requests against 9.
+- Every agent also read both extra guide pages, in round 2 although the guide said that the first page is enough for most games.
+- The permission rules refused about two commands per run on both sides, but only for Smolengine were some of them plays. This explains a part at most: the two builds without any refusal used 303k and 350k tokens.
 
-What limits this test: one game, one model, few runs. The browser player given to three.js makes three.js cheaper than it is for most agents. The permission rules refused about two harmless commands per run on both sides.
+Between the rounds: steps in a play that follow each other, the route of the player in reports, and the camera in the guide.
+
+What limits this test: one game, one model, few runs. The browser player given to three.js may make it cheaper than it is for agents without one.

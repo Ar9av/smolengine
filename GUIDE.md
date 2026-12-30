@@ -100,7 +100,7 @@ fn coin_touch(g, me, other) {
 { "input": "hold right 2s; wait 30; hold left,jump 1s", "until": "over", "expect": ["won", "score == 1"] }
 ```
 
-- Times are ticks (60 a second), or seconds with an `s`. Each step starts when those before it are over, unless it says when: `hold right 0-90`, `tap jump 45`. The report says where the player was at every change.
+- Times are ticks (60 a second), or seconds with an `s`. Each step starts when those before it are over, unless it says when: `hold right 0-90`, `tap jump 45`. The report says where the player was when keys changed.
 - `until` stops the play when it is true, and fails if it never is. `"over"` means won or lost. A play needs `until` or `expect`.
 - `expect` must be true at the end. Questions can use game fields, `level`, `won`, `lost` (the reason, or `""`), the first thing of a kind (`player.y > 2`; if there may be none, `count("bat") > 0 && bat.y > 2`), and `count("coin")`.
 - Also: `seed`, `level`, `ticks` (the most to run).

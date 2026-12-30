@@ -1,5 +1,9 @@
 {
   "build": [
+    ["carrying makes slower", "hold up 0-2.1s; hold down 2.1s-6s", 243, ["Crystals 0 / 3"], []],
+    ["but not too slow", "hold up 0-2.1s; hold down 2.1s-6s", 320, ["Crystals 1 / 3"], []],
+    ["diagonal movement is not faster", "hold up 0-0.92s; hold down 0.92s-2.22s; hold right 0.92s-2.22s; hold left 3s-7s", 450, ["Crystals 0 / 3"], []],
+    ["but diagonal movement works", "hold up 0-0.92s; hold down 0.92s-2.92s; hold right 0.92s-2.92s; hold left 3s-7s", 450, ["Crystals 1 / 3"], []],
     ["shows its text at the start", "", 30, ["Crystals 0 / 3", "Lives 3", "Time 90"], ["You win", "You lose"]],
     ["delivers a crystal", "hold up 0-2.5s; hold down 2.5s-7.5s", 450, ["Crystals 1 / 3", "Lives 3"], []],
     ["carries only one at a time", "hold up 0-2.5s; hold right 2.5s-3.6s; hold down 3.6s-8.6s; hold right 8.6s-9.6s; hold left 9.6s-14s", 840, ["Crystals 1 / 3"], []],
@@ -12,6 +16,10 @@
     ["is lost without lives", "hold right 0-3.7s; hold right 15s-18.7s; hold right 30s-33.7s", 2760, ["Lives 0", "You lose"], ["You win"]]
   ],
   "change": [
+    ["carrying makes slower", "hold up 0-2.1s; hold down 2.1s-6s", 243, ["Crystals 0 / 4"], []],
+    ["but not too slow", "hold up 0-2.1s; hold down 2.1s-6s", 320, ["Crystals 1 / 4"], []],
+    ["diagonal movement is not faster", "hold up 0-0.92s; hold down 0.92s-2.22s; hold right 0.92s-2.22s; hold left 3s-7s", 450, ["Crystals 0 / 4"], []],
+    ["but diagonal movement works", "hold up 0-0.92s; hold down 0.92s-2.92s; hold right 0.92s-2.92s; hold left 3s-7s", 450, ["Crystals 1 / 4"], []],
     ["shows its text at the start", "", 30, ["Crystals 0 / 4", "Lives 3", "Shots 3"], ["You win", "You lose"]],
     ["the gate blocks", "hold right 0-8s", 1080, ["Lives 3"], []],
     ["the switch opens the gate", "hold up 0-2.5s; hold right 2.5s-4.6s; hold left 4.6s-7.6s; hold down 7.6s-12s; hold right 12s-17.5s", 1680, ["Lives 2", "Crystals 1 / 4"], []],
