@@ -9,9 +9,9 @@ fn coin_tick(g, me) {
 }
 
 fn coin_touch(g, me, other) {
-  if other.is == "player" { g.score += 1; sound("ping"); burst(me); remove(me); }
+  if other.kind == "player" { g.score += 1; sound("ping"); burst(me); remove(me); }
 }
 
 fn door_touch(g, me, other) {
-  if other.is == "player" && g.score >= g.need { sound("win"); win(); }
+  if other.kind == "player" && g.score >= g.need { sound("win"); win(); }
 }

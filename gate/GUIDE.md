@@ -9,9 +9,9 @@ Rules live in `game.rhai`. A function named `<kind>_<event>` runs by itself:
 `g` is the game, `me` is the thing the rule is for, `other` is what it touches. Set a field and it is saved:
 `g.score += 1;` `me.hp -= 1;`. Fields must be declared in `game.json`; an unknown name is an error.
 
-Every thing has: `is` (its kind), `x y z`, `vx vy vz` (speed, units per second), `turn` (degrees), `grounded`.
+Every thing has: `kind` (its name in `game.json`), `x y z`, `vx vy vz` (speed, units per second), `turn` (degrees), `grounded`.
 
-Functions: `held("right")` 1 or 0, `pressed("jump")`, `sound("ping")`, `burst(me)`, `remove(me)`, `spawn("bat", x, y, z)`,
+Functions: `held("right")` 1 or 0, `pressed("jump")`, `sound("ping")`, `burst(me)`, `remove(me)`, `create("bat", x, y, z)`,
 `count("bat")`, `win()`, `lose("why")`, `tick()` ticks since the start, `random()` from 0 to 1.
 
 The language is Rhai, close to JavaScript and Rust:
@@ -20,7 +20,7 @@ The language is Rhai, close to JavaScript and Rust:
 fn lift_tick(g, me) {
   let top = 4.0;                          // a variable lasts only for this call
   if me.y < top { me.vy = 1.5; } else { me.vy = 0.0; }
-  if tick() % 30 == 0 && count("spark") < 5 { spawn("spark", me.x, me.y, me.z); }
+  if tick() % 30 == 0 && count("spark") < 5 { create("spark", me.x, me.y, me.z); }
 }
 ```
 

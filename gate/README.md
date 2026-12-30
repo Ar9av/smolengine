@@ -12,6 +12,9 @@ If either fails, the language becomes Lua and this folder says so.
 "Within two tries" means the agent may see the error text of its first attempt once.
 A rule is right when its check passes in the real script engine. Nobody judges it by reading.
 
+The agent also gets [START.json](START.json), the declared fields, and may add fields to it. Nothing falls in these tests.
+One fresh agent on the default model decides the gate. A smaller model gets the same task for information only.
+
 ## The five rules
 
 1. **Coin.** When the player touches a coin, the score goes up by 1, the sound `ping` plays and the coin is gone.

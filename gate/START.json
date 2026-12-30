@@ -1,0 +1,12 @@
+{
+  "game": { "score": 0 },
+  "kinds": {
+    "player": { "hp": 5 },
+    "coin": {},
+    "bat": {},
+    "guard": { "speed": 2 },
+    "spikes": {},
+    "gate": { "need": 3 },
+    "nest": {}
+  }
+}
