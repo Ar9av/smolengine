@@ -1,0 +1,1 @@
+{ "input": "wait 675", "until": ["hits == 1", "hits == 2", "lost == \"three crashes\""] }

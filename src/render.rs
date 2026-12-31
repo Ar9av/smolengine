@@ -8,6 +8,7 @@ use crate::world::{Body, Game, Hud, Value, fill};
 use rapier3d::glamx::camera::rh::{proj::directx, view::look_at_mat4};
 use rapier3d::glamx::{Mat4, Vec3, Vec4};
 use rapier3d::math::Rotation;
+use std::borrow::Cow;
 use std::ops::Range;
 use wgpu::*;
 
@@ -100,8 +101,8 @@ pub fn camera(game: &Game, w: &World) -> (Vec3, Vec3) {
 
 /// Half the width, height and depth of each kind. Things without a look get a small box.
 fn sizes(game: &Game) -> Vec<Vec3> {
-    let size = |m: mesh::Mesh| m.vertices.iter().fold(Vec3::ZERO, |s, v| s.max(Vec3::from(v.at).abs()));
-    game.kinds.iter().map(|k| size(k.mesh()).max(Vec3::splat(0.1))).collect()
+    let size = |m: &mesh::Mesh| m.vertices.iter().fold(Vec3::ZERO, |s, v| s.max(Vec3::from(v.at).abs()));
+    game.kinds.iter().map(|k| size(&k.mesh()).max(Vec3::splat(0.1))).collect()
 }
 
 /// A direction that is safely "up" for something that looks along `way`.
@@ -339,7 +340,7 @@ impl Renderer {
         let (mut corners, mut indices) = (Vec::<f32>::new(), Vec::<u32>::new());
         self.meshes.clear();
         self.half = sizes(game).iter().map(|s| s.y).collect();
-        for m in game.kinds.iter().map(|k| k.mesh()).chain(mesh::shape("box 1 1 1")) {
+        for m in game.kinds.iter().map(|k| k.mesh()).chain(mesh::shape("box 1 1 1").map(Cow::Owned)) {
             let (from, base) = (indices.len() as u32, corners.len() as i32 / 9);
             corners.extend(m.vertices.iter().flat_map(|v| [v.at, v.normal, v.color]).flatten());
             indices.extend(&m.indices);

@@ -6,7 +6,10 @@ use smolengine::run::{Play, Report, check_game, play};
 use smolengine::vary;
 use smolengine::why::why;
 use smolengine::world::{Game, unknown};
-use std::{fs, io::Write, path::Path, process::ExitCode, rc::Rc};
+use std::io::{Read, Write};
+#[cfg(not(target_env = "musl"))]
+use std::{cell::RefCell, collections::BTreeSet};
+use std::{fs, path::Path, process::ExitCode, rc::Rc};
 
 mod mcp;
 
@@ -64,6 +67,8 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
   smolengine run <folder>                 play it in a window; --level cave starts there
       It reloads when you save. F1 shows names, F5 starts again.
 
+  smolengine export <folder> <where>      a program to give to people, for the system this runs on
+
   smolengine mcp                          the same for agents, as MCP tools: guide, check and play
 
 It exits with 1 when something is wrong.";
@@ -79,7 +84,10 @@ struct Files {
 
 fn read(folder: &str) -> Result<Files, Vec<String>> {
     let folder = Path::new(folder);
-    let text = |path: &Path| fs::read_to_string(path).map_err(|e| vec![format!("cannot read {}: {e}", path.display())]);
+    let text = |path: &Path| {
+        let text = bytes(path).and_then(|b| String::from_utf8(b).map_err(|_| "it is not text".into()));
+        text.map_err(|e| vec![format!("cannot read {}: {e}", path.display())])
+    };
     let mut plays = Vec::new();
     for entry in fs::read_dir(folder.join("plays")).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -93,14 +101,22 @@ fn read(folder: &str) -> Result<Files, Vec<String>> {
     Ok(Files { game: text(&folder.join("game.json"))?, rules: text(&folder.join("game.rhai"))?, plays })
 }
 
-/// Reads a file of the game in this folder.
-fn asset(folder: &str, path: &str) -> Result<Vec<u8>, String> {
-    let path = Path::new(folder).join(path);
-    let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
-    if size > MOST_BYTES {
-        return Err(format!("it has {} MB, and the limit is {}", size >> 20, MOST_BYTES >> 20));
+/// Reads a file, but not without end: a link in a game from somebody else can lead to a device or a pipe.
+fn bytes(path: &Path) -> Result<Vec<u8>, String> {
+    if !fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err("it is not a file".into());
     }
-    fs::read(&path).map_err(|e| e.to_string())
+    let mut out = Vec::new();
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    file.take(MOST_BYTES + 1).read_to_end(&mut out).map_err(|e| e.to_string())?;
+    if out.len() as u64 > MOST_BYTES { Err(format!("the limit is {} MB", MOST_BYTES >> 20)) } else { Ok(out) }
+}
+
+/// Reads a file of the game in this folder, and nothing outside it.
+fn asset(folder: &str, path: &str) -> Result<Vec<u8>, String> {
+    let real = |p: &Path| fs::canonicalize(p).map_err(|e| e.to_string());
+    let (folder, path) = (real(Path::new(folder))?, real(&Path::new(folder).join(path))?);
+    if path.starts_with(folder) { bytes(&path) } else { Err("it is a link to a file outside the game's folder".into()) }
 }
 
 fn open(folder: &str, files: &Files) -> Result<Rc<Game>, Vec<String>> {
@@ -121,13 +137,22 @@ use smolengine::film::{Film, film as filmed};
 
 #[cfg(not(target_env = "musl"))]
 fn run_window(folder: &str, level: Option<&str>) -> Result<bool, Vec<String>> {
+    // The models and sounds that were asked for, to notice when one of them changes.
+    let used = Rc::new(RefCell::new(BTreeSet::new()));
     let load = {
-        let folder = folder.to_string();
-        move || read(&folder).map(|f| (f.game, f.rules))
+        let (folder, used) = (folder.to_string(), used.clone());
+        move || {
+            let changed = |path: &String| fs::metadata(Path::new(&folder).join(path)).and_then(|m| m.modified()).ok();
+            let f = read(&folder)?;
+            Ok((f.game, f.rules, format!("{:?}", used.borrow().iter().map(changed).collect::<Vec<_>>())))
+        }
     };
     let files = {
         let folder = folder.to_string();
-        Rc::new(move |path: &str| asset(&folder, path))
+        Rc::new(move |path: &str| {
+            used.borrow_mut().insert(path.to_string());
+            asset(&folder, path)
+        })
     };
     smolengine::window::run(load, files, level).map(|()| true)
 }
@@ -135,6 +160,67 @@ fn run_window(folder: &str, level: Option<&str>) -> Result<bool, Vec<String>> {
 #[cfg(target_env = "musl")]
 fn run_window(folder: &str, _: Option<&str>) -> Result<bool, Vec<String>> {
     Err(vec![format!("this build has no graphics; smolengine play {folder} tells in words what happens")])
+}
+
+/// The game of an exported program lies beside it, and in an app of a Mac in its own folder.
+#[cfg(not(target_env = "musl"))]
+fn packed() -> Option<String> {
+    let me = std::env::current_exe().ok()?;
+    let folder = me.parent()?;
+    let games = [folder.join("game"), folder.join("../Resources/game")];
+    games.iter().find(|g| g.join("game.json").is_file()).map(|g| g.to_string_lossy().into_owned())
+}
+
+/// Puts this program and the files that the game uses into one folder, which starts with a click.
+#[cfg(not(target_env = "musl"))]
+fn export(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
+    let files = read(folder)?;
+    let used = RefCell::new(BTreeSet::from(["game.json".to_string(), "game.rhai".into()]));
+    let load = |path: &str| {
+        used.borrow_mut().insert(path.to_string());
+        asset(folder, path)
+    };
+    let game = Rc::new(Game::open(&files.game, &files.rules, &load)?);
+    say!(out, "{}", check_game(&game, &files.plays)?);
+    let name: String = game.name.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect();
+    let name = if name.trim().is_empty() { "Game" } else { name.trim() };
+    let mac = cfg!(target_os = "macos");
+    let place = Path::new(to).join(if mac { format!("{name}.app") } else { name.to_string() });
+    let (program, inside) = if mac {
+        (place.join("Contents/MacOS").join(name), place.join("Contents/Resources/game"))
+    } else {
+        (place.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)), place.join("game"))
+    };
+    // Something of an older export could stay behind, and it is not for us to remove what is there.
+    if place.exists() {
+        return Err(vec![format!("{} is already there: remove it, or choose another folder", place.display())]);
+    }
+    let write = || -> std::io::Result<()> {
+        for path in used.borrow().iter() {
+            let copy = inside.join(path);
+            fs::create_dir_all(copy.parent().unwrap_or(&inside))?;
+            fs::copy(Path::new(folder).join(path), copy)?;
+        }
+        fs::create_dir_all(program.parent().unwrap_or(&place))?;
+        fs::copy(std::env::current_exe()?, &program)?;
+        if mac {
+            let id: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+            let list = include_str!("Info.plist").replace("@id@", &id).replace("@name@", name);
+            fs::write(place.join("Contents/Info.plist"), list)?;
+        }
+        Ok(())
+    };
+    write().map_err(|e| vec![format!("cannot write {}: {e}", place.display())])?;
+    say!(out, "exported to {}", place.display());
+    if mac {
+        say!(out, "to give it to others, sign it with your Apple certificate, or their Mac will warn about it");
+    }
+    Ok(())
+}
+
+#[cfg(target_env = "musl")]
+fn export(_: &str, _: &str, _: &mut Out) -> Result<(), Vec<String>> {
+    Err(vec!["this build has no graphics, so it cannot make a program for people".into()])
 }
 
 /// Stands in for the real one where there is no graphics.
@@ -204,6 +290,9 @@ fn run_find(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
     if let Some(name) = save {
         let (plays, old) = (Path::new(folder).join("plays"), files.plays.iter().any(|p| p.0 == name));
         let path = plays.join(format!("{name}.json"));
+        if path.is_symlink() {
+            return Err(vec![format!("{} is a link, so it is not replaced", path.display())]);
+        }
         fs::create_dir_all(&plays)
             .and_then(|()| fs::write(&path, found.play.json()))
             .map_err(|e| vec![format!("cannot write {}: {e}", path.display())])?;
@@ -278,7 +367,10 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
         r.notes.push("no keys were given, so nothing was pressed; without options, this runs the saved plays".into());
     }
     if felt {
-        r.story.extend(feel(&game, &one, r.ticks)?);
+        match feel(&game, &one, r.ticks) {
+            Ok(said) => r.story.extend(said),
+            Err(e) => r.notes.push(format!("--feel stopped at the same mistake: {}", e.join(", "))),
+        }
     }
     for text in &asked {
         r.story.extend(why(&game, &one, r.ticks, text)?);
@@ -328,6 +420,10 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             [folder, flag, level] if flag == "--level" => run_window(folder, Some(level)),
             _ => Err(vec!["write: smolengine run <folder>, or smolengine run <folder> --level cave".into()]),
         },
+        Some("export") => match &args[1..] {
+            [folder, to] => export(folder, to, out).map(|()| true),
+            _ => Err(vec!["write: smolengine export <folder> <where>".into()]),
+        },
         Some("mcp") => {
             mcp::serve(&command);
             Ok(true)
@@ -337,13 +433,19 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             Ok(true)
         }
         Some("check") => Err(vec!["write: smolengine check <folder>".into()]),
-        Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play", "find", "run", "mcp"])]),
+        Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play", "find", "run", "export", "mcp"])]),
     }
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = Out::default();
+    #[cfg(not(target_env = "musl"))]
+    let done = match packed().filter(|_| args.is_empty()) {
+        Some(game) => run_window(&game, None),
+        None => command(&args, &mut out),
+    };
+    #[cfg(target_env = "musl")]
     let done = command(&args, &mut out);
     // Unlike `print!`, this does not panic when the reader has stopped reading, as in `smolengine guide | head`.
     let _ = std::io::stdout().write_all(out.text.as_bytes());

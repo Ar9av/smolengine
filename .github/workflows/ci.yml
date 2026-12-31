@@ -1,0 +1,38 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+env: { CARGO_TERM_COLOR: always }
+
+jobs:
+  # Tests, lints, and the limits on size, memory and speed. The limits also compare how a play ends on the Mac and the web.
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
+      - run: rustup target add wasm32-unknown-unknown x86_64-unknown-linux-musl
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: sh tests/limits.sh
+
+  # What a small server runs: one file without graphics. The same tests, so the same worlds.
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup target add x86_64-unknown-linux-musl
+      - run: cargo test --target x86_64-unknown-linux-musl
+        env: { CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld }
+
+  # The window has only been used on a Mac. This shows that it compiles elsewhere, and that worlds end the same.
+  desktop:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo build
+      - run: cargo test --lib --test core --test starter --test feel --test find --test games

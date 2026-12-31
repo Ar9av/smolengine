@@ -17,23 +17,23 @@ use winit::window::{Window, WindowId};
 /// How often the files are read to see whether they changed.
 const LOOK: Duration = Duration::from_millis(250);
 
-/// Gives the text of game.json and game.rhai, or why they cannot be read.
-type Load = Box<dyn Fn() -> Result<(String, String), Vec<String>>>;
+/// game.json, game.rhai, and something that differs when a model or sound was changed.
+pub type Texts = (String, String, String);
+
+/// Gives them, or why they cannot be read.
+type Load = Box<dyn Fn() -> Result<Texts, Vec<String>>>;
 
 /// Opens the game in a window and returns when it is closed.
 pub fn run(
-    load: impl Fn() -> Result<(String, String), Vec<String>> + 'static,
+    load: impl Fn() -> Result<Texts, Vec<String>> + 'static,
     files_of: Files,
     level: Option<&str>,
 ) -> Result<(), Vec<String>> {
     let files = load()?;
     let live = Live::open(&files.0, &files.1, level, files_of)?;
+    // Again, because only now it is known which models and sounds there are.
+    let files = load()?;
     let mixer = Arc::new(Mutex::new(Mixer::default()));
-    if !live.game.sounds.is_empty()
-        && let Err(e) = speaker::open(mixer.clone())
-    {
-        eprintln!("{e}");
-    }
     let now = Instant::now();
     let mut app = App {
         live,
@@ -45,6 +45,7 @@ pub fn run(
         screen: None,
         failed: None,
         mixer,
+        speaking: false,
         mouse: (0.0, 0.0),
     };
     app.load_sounds();
@@ -63,13 +64,15 @@ struct Screen {
 struct App {
     live: Live,
     load: Load,
-    files: (String, String),
+    files: Texts,
     looked: Instant,
     before: Instant,
     labels: bool,
     screen: Option<Screen>,
     failed: Option<String>,
     mixer: Arc<Mutex<Mixer>>,
+    /// Whether the loudspeakers were asked for.
+    speaking: bool,
     mouse: (f32, f32),
 }
 
@@ -136,7 +139,13 @@ impl Screen {
 }
 
 impl App {
-    fn load_sounds(&self) {
+    fn load_sounds(&mut self) {
+        if !self.speaking && !self.live.game.sounds.is_empty() {
+            self.speaking = true;
+            if let Err(e) = speaker::open(self.mixer.clone()) {
+                eprintln!("{e}");
+            }
+        }
         if let Ok(mut m) = self.mixer.lock() {
             m.load(&self.live.game, speaker::RATE);
         }

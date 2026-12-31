@@ -136,6 +136,8 @@ impl Live {
             Err(e) => self.mistake = e.join("\n"),
         }
         self.pressed.clear();
+        // The controls may have other numbers now.
+        self.clicked = None;
     }
 
     /// Takes over changed files. With new rules the game goes on where it is; with a new game.json the level starts again.

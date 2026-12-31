@@ -1,0 +1,45 @@
+{
+  "smolengine": 1,
+  "name": "Marble Garden",
+  "gravity": 20,
+  "controls": {"left": ["A", "Left"], "right": ["D", "Right"], "up": ["W", "Up"], "down": ["S", "Down"]},
+  "game": {"gems": 0, "need": 4},
+  "sounds": {"gem": "sine 880>1760 .15", "bump": "noise .08 + square 180>90 .1", "fall": "saw 300>50 .5", "goal": "sine 440>880 .5"},
+  "look": {"camera": [0, 9, 8], "follow": "marble", "sun": [-2, 4, 1], "sky": "#c7e3dc", "fog": 80},
+  "kinds": {
+    "marble": {"shape": "sphere .5", "color": "#3f7cff", "metal": 0.3, "rough": 0.08, "body": "dynamic", "friction": 0.6, "bounce": 0.2, "fields": {"push": 14.0, "top": 7}},
+    "gem": {"shape": "cone .3 .6", "color": "#ff5fa2", "glow": 2, "body": "trigger"},
+    "sweeper": {"shape": "box 2.4 .8 .5", "color": "#e8574a", "body": "moving", "fields": {"speed": 2.5, "home": 0.0}},
+    "goal": {"shape": "cylinder 1 .1", "color": "#7dff9a", "glow": 2, "light": 4, "body": "trigger"},
+    "lawn": {"shape": "box 8 1 8", "color": "#79b86a", "pattern": "checks", "body": "fixed"},
+    "path": {"shape": "box 3 1 8", "color": "#d9cba3", "pattern": "checks", "body": "fixed"},
+    "ramp": {"shape": "wedge 3 1.5 4", "color": "#d9cba3", "body": "fixed"},
+    "curb": {"shape": "box .3 .6 8", "color": "#f5f1e6", "body": "fixed"},
+    "tree": {"shape": "cone 1.1 3", "color": "#3f7a4e", "rough": 1, "body": "fixed"}
+  },
+  "levels": {
+    "garden": [
+      {"kind": "lawn", "at": [0, -0.5, 0]},
+      {"kind": "marble", "at": [0, 0.5, 2.5]},
+      {"kind": "tree", "at": [-3, 1.5, -2.5]},
+      {"kind": "tree", "at": [3, 1.5, 2.5]},
+      {"kind": "gem", "at": [-3, 0.4, 2]},
+      {"kind": "path", "at": [0, -0.5, -8]},
+      {"kind": "curb", "at": [-1.6, 0.2, -8]},
+      {"kind": "gem", "at": [0.8, 0.4, -8]},
+      {"kind": "ramp", "at": [0, 0.75, -14]},
+      {"kind": "lawn", "at": [0, 1, -20]},
+      {"kind": "sweeper", "at": [0, 1.95, -19]},
+      {"kind": "gem", "at": [2.8, 1.9, -22.5]},
+      {"kind": "tree", "at": [-3, 3, -22]},
+      {"kind": "path", "at": [5.5, 1, -20], "turn": 90},
+      {"kind": "gem", "at": [7, 1.9, -20]},
+      {"kind": "lawn", "at": [13.5, 1, -20]},
+      {"kind": "sweeper", "at": [13.5, 1.95, -20]},
+      {"kind": "goal", "at": [16, 1.56, -22]}
+    ]
+  },
+  "hud": [
+    {"text": "gems {gems} / {need}", "at": "top left"}
+  ]
+}

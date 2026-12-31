@@ -1,0 +1,1 @@
+{ "input": "hold left 24; wait 24; hold left,up 23; hold right,up 48; hold up 24; hold right,up 24; hold up 139; hold right 23; hold up 24; hold right 24; hold down,right 48; hold up 39; wait 48; hold right 24; hold down,right 48; hold right 24; hold right,up 40", "until": ["gems == 1", "gems == 2", "gems == 3", "gems == 4", "won"] }

@@ -1,0 +1,1 @@
+{ "input": "hold left 5s", "until": "over", "expect": ["lost == \"rolled off\"", "gems == 1"] }

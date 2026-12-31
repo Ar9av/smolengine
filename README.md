@@ -2,7 +2,9 @@
 
 *smol + engine.* A tiny 3D game engine in Rust, made for AI agents to build games with.
 
-> **Status: early. You can write, check, film and play games.** The window and films are tested on a Mac only. Sound output, bars and buttons on the screen, web export and the agent server do not exist yet.
+![Six small games: a candle in a cellar, a biplane, a car on a desert road, falling towers, a marble in a garden, and falling blocks](docs/games.png)
+
+> **Status: early.** You can write, check, film, play and export games. The window is tested on a Mac only, and sound comes out only there. There is no web export yet.
 
 ## The idea
 
@@ -12,18 +14,33 @@
 - **Say the result, not the numbers.** `jump(me, "jump", 1.6)` rises exactly 1.6 units and forgives a press that is 0.1 s early or late. Then `play` measures what really happened: `player jumped at tick 50 from (2.17, 0.81, 0): rose 1.6, crossed 3.25, landed on floor at tick 88, 1 higher`.
 - **Mistakes are loud.** A misspelled field, action or rule is an error that says what you probably meant.
 - **Few calls, small guide.** An agent gets three tools: `guide`, `check` and `play`. It edits files the way it already does.
+- **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. Every winning play in [games](games) was found like this.
+- **Questions have tools.** `--why score` names the rule that changed a number, `--vary player.jump=1.2,1.6` compares values, and `--feel` tells which keys answer late and what happens without a sound.
 - **Small is tested.** Package count and guide length have limits that fail `cargo test`. Program size, memory and speed have limits that fail [tests/limits.sh](tests/limits.sh).
-- **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one 4 MB file to copy, and a play ends in exactly the same world there as on a Mac or on the web.
+- **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one 5 MB file to copy, and a play ends in exactly the same world there as on a Mac or on the web.
 
 ## Try it
 
 ```
 cargo run --release -- check games/starter
 cargo run --release -- play games/starter "hold right 0-5s; tap jump 50" --until over --film out.png
-cargo run --release -- run games/starter
+cargo run --release -- run games/last-light
 ```
 
 `--film` saves six moments of the play as one picture. `run` opens a window: A and D walk, Space jumps, F1 shows names, F5 starts again. Save a file of the game and the window takes it over; a mistake is shown over the game until you repair it.
+
+Give the program to an agent as MCP tools:
+
+```
+cargo install --path .
+claude mcp add smolengine -- smolengine mcp
+```
+
+Give a game to people. On a Mac this makes an app, elsewhere a folder with a program in it. It only runs on the kind of system that made it, and other Macs warn about an app that is not signed with an Apple certificate:
+
+```
+smolengine export games/last-light ~/Desktop
+```
 
 For a small server, build one file on your own computer and copy it over. Nothing needs to be installed or compiled there:
 
@@ -32,7 +49,21 @@ rustup target add x86_64-unknown-linux-musl
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-[GUIDE.md](GUIDE.md) is all an agent needs to write a game. `smolengine guide` prints it, and `smolengine guide move` and `smolengine guide look` print the details.
+[GUIDE.md](GUIDE.md) is all an agent needs to write a game. `smolengine guide` prints it, and `smolengine guide move`, `look` and `feel` print the details.
+
+## The games
+
+Each is two text files. They are different on purpose, to find out what the engine cannot do.
+
+| Game | What it tries |
+|---|---|
+| [last-light](games/last-light) | Two levels to jump through before the candle burns down: a lift, moths, a bell to bounce on |
+| [biplane](games/biplane) | One button, always moving |
+| [lanes](games/lanes) | Single presses, traffic and speed |
+| [topple](games/topple) | Aiming at towers that really fall |
+| [marble](games/marble) | Rolling, where stopping takes time |
+| [blocks](games/blocks) | A grid without any physics |
+| [starter](games/starter) | The smallest one, to copy |
 
 ## What exists
 
@@ -45,22 +76,26 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --t
 | [rules.rs](src/rules.rs) | Runs `game.rhai`, and reads it first to find mistakes that would rarely run |
 | [sim.rs](src/sim.rs) | The world as a value you can copy, movement, physics and touching |
 | [run.rs](src/run.rs) | `check` and `play`, with a report in words |
+| [find.rs](src/find.rs) | Searches for the keys that make something true |
+| [why.rs](src/why.rs), [vary.rs](src/vary.rs), [feel.rs](src/feel.rs) | Which rule changed a value, which number is best, and what feels late or silent |
+| [mcp.rs](src/mcp.rs) | The three tools for agents |
+| [model.rs](src/model.rs) | Reads `.glb` models |
 | [describe.rs](src/describe.rs) | The world in words |
 | [render.rs](src/render.rs), [shader.wgsl](src/shader.wgsl), [text.rs](src/text.rs) | Draws a world: shadows, glow, fog, lights, patterns, text and labels. Every shader is built before the first frame |
 | [film.rs](src/film.rs) | A play as one picture |
-| [live.rs](src/live.rs), [window.rs](src/window.rs) | The window, and taking over changed files while a game runs |
+| [live.rs](src/live.rs), [window.rs](src/window.rs), [speaker.rs](src/speaker.rs) | The window, sound on a Mac, and taking over changed files while a game runs |
 
 `cargo test` runs the tests. One of them compares how two plays end with recorded numbers, so it fails on any system that ends them differently. [tests/limits.sh](tests/limits.sh) checks the limits on release builds; it needs a Mac, Node and two extra Rust targets.
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 4.8 MB | 5 MB |
-| Linux program, one file | 4.4 MB | 6 MB |
-| Web build, gzipped | 1.34 MB | 1.5 MB |
+| Mac program, stripped | 5.0 MB | 5 MB |
+| Linux program, one file | 4.8 MB | 6 MB |
+| Web build, gzipped | 1.36 MB | 1.5 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |
-| Guide | 998 words | 1,000 words |
+| Guide | 1,000 words | 1,000 words |
 
 [The gate](gate/README.md) records why the rules are written in Rhai and where the limits come from.
 

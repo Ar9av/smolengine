@@ -1,0 +1,1 @@
+{ "input": "wait 168; hold right 96; hold left 12; wait 12; hold left 24; hold right 156; wait 12; hold right 96; hold left 36; wait 12; hold left 72; hold right 96; hold left 6", "while": "hits == 0", "until": "won" }

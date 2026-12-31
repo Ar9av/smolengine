@@ -1,0 +1,61 @@
+{
+  "smolengine": 1,
+  "name": "Topple",
+  "gravity": 14,
+  "controls": {"up": ["W", "Up"], "down": ["S", "Down"], "fire": ["Space"]},
+  "game": {"angle": 30.0, "shots": 6, "left": 3, "wait": 0},
+  "sounds": {"fire": "noise .15 + square 140>40 .3", "thud": "noise .06", "crown": "sine 880>1760 .2", "win": "sine 440>880 .5", "lost": "saw 300>60 .5"},
+  "look": {"camera": [0, 3, 19], "follow": "eye", "sun": [-1, 2, 2], "sky": "#b9d6e8", "fog": 90},
+  "kinds": {
+    "eye": {"body": "none"},
+    "cannon": {"shape": "cylinder .7 .9", "color": "#3b3f46", "metal": 0.9, "rough": 0.35, "body": "none", "fields": {"power": 17}},
+    "dot": {"shape": "sphere .09", "color": "#ffffff", "glow": 1.5, "body": "none", "fields": {"n": 0}},
+    "ball": {"shape": "sphere .45", "color": "#22252b", "metal": 0.8, "rough": 0.3, "body": "dynamic", "friction": 0.6, "fields": {"age": 0}},
+    "brick": {"shape": "box .5 1 1", "color": "#c96f4a", "pattern": "bricks", "body": "dynamic", "friction": 0.8},
+    "plank": {"shape": "box 2.2 .3 1.1", "color": "#d9b27c", "pattern": "stripes", "body": "dynamic", "friction": 0.8},
+    "crown": {"shape": "cone .4 .6", "color": "#ffd34d", "glow": 1.2, "metal": 1, "rough": 0.2, "body": "dynamic", "friction": 0.8},
+    "ground": {"shape": "box 80 1 30", "color": "#8fb573", "rough": 1, "body": "fixed"}
+  },
+  "levels": {
+    "yard": [
+      {"kind": "ground", "at": [0, -0.5, 0]},
+      {"kind": "eye", "at": [0, 3, 0]},
+      {"kind": "cannon", "at": [-11, 0.45, 0]},
+      {"kind": "dot", "at": [-11, 1, 0], "n": 1},
+      {"kind": "dot", "at": [-11, 1, 0], "n": 2},
+      {"kind": "dot", "at": [-11, 1, 0], "n": 3},
+      {"kind": "dot", "at": [-11, 1, 0], "n": 4},
+      {"kind": "dot", "at": [-11, 1, 0], "n": 5},
+      {"kind": "dot", "at": [-11, 1, 0], "n": 6},
+      {"kind": "dot", "at": [-11, 1, 0], "n": 7},
+      {"kind": "dot", "at": [-11, 1, 0], "n": 8},
+      {"kind": "brick", "at": [0.25, 0.5, 0]},
+      {"kind": "brick", "at": [1.75, 0.5, 0]},
+      {"kind": "plank", "at": [1, 1.15, 0]},
+      {"kind": "brick", "at": [0.25, 1.8, 0]},
+      {"kind": "brick", "at": [1.75, 1.8, 0]},
+      {"kind": "plank", "at": [1, 2.45, 0]},
+      {"kind": "crown", "at": [1, 2.91, 0]},
+      {"kind": "brick", "at": [5.25, 0.5, 0]},
+      {"kind": "brick", "at": [6.75, 0.5, 0]},
+      {"kind": "plank", "at": [6, 1.15, 0]},
+      {"kind": "brick", "at": [5.25, 1.8, 0]},
+      {"kind": "brick", "at": [6.75, 1.8, 0]},
+      {"kind": "plank", "at": [6, 2.45, 0]},
+      {"kind": "brick", "at": [5.25, 3.1, 0]},
+      {"kind": "brick", "at": [6.75, 3.1, 0]},
+      {"kind": "plank", "at": [6, 3.75, 0]},
+      {"kind": "crown", "at": [6, 4.21, 0]},
+      {"kind": "brick", "at": [10.25, 0.5, 0]},
+      {"kind": "brick", "at": [11.75, 0.5, 0]},
+      {"kind": "plank", "at": [11, 1.15, 0]},
+      {"kind": "crown", "at": [11, 1.61, 0]}
+    ]
+  },
+  "hud": [
+    {"text": "crowns left {left}", "at": "top left"},
+    {"text": "balls {shots}", "at": "top right"},
+    {"text": "angle {angle}", "at": "bottom left"},
+    {"text": "Fire", "button": "fire", "at": "bottom right"}
+  ]
+}

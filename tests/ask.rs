@@ -129,3 +129,58 @@ fn the_server_plays_like_the_command_line() {
         assert!(good && parts == 2 && said.contains("filmed ticks [10, 60]"), "{said}");
     }
 }
+
+/// A game can come from anybody, so its links must not lead out of its folder, nor to something without an end.
+#[cfg(unix)]
+#[test]
+fn links_do_not_lead_out_of_the_folder() {
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/links");
+    let _ = std::fs::remove_dir_all(folder);
+    std::fs::create_dir_all(format!("{folder}/plays")).unwrap();
+    let json = std::fs::read_to_string("games/starter/game.json").unwrap();
+    std::fs::write(format!("{folder}/game.json"), json.replace("sine 880>1760 .15", "a.wav")).unwrap();
+    std::fs::copy("games/starter/game.rhai", format!("{folder}/game.rhai")).unwrap();
+    std::fs::write(concat!(env!("CARGO_TARGET_TMPDIR"), "/outside.json"), "{}").unwrap();
+    let link = |to: &str, name: &str| {
+        let name = format!("{folder}/{name}");
+        let _ = std::fs::remove_file(&name);
+        std::os::unix::fs::symlink(to, name).unwrap();
+    };
+    link("../outside.json", "a.wav");
+    let (said, good) = run(&["check", folder]);
+    assert!(!good && said.contains("outside the game's folder"), "{said}");
+    // A folder stands for everything that is not a plain file. A device without an end could take all memory if this breaks.
+    link("plays", "a.wav");
+    let (said, good) = run(&["check", folder]);
+    assert!(!good && said.contains("it is not a file"), "{said}");
+    std::fs::copy("games/starter/game.json", format!("{folder}/game.json")).unwrap();
+    link("../../outside.json", "plays/win.txt");
+    std::fs::rename(format!("{folder}/plays/win.txt"), format!("{folder}/plays/win.json")).unwrap();
+    let (said, good) = run(&["find", folder, "score == 1", "--save", "win"]);
+    assert!(!good && said.contains("is a link, so it is not replaced"), "{said}");
+}
+
+/// The exported folder holds only what the game uses, and nothing that was there is replaced.
+#[test]
+fn exports_what_the_game_uses() {
+    let to = concat!(env!("CARGO_TARGET_TMPDIR"), "/export");
+    let _ = std::fs::remove_dir_all(to);
+    let (said, good) = run(&["export", "games/last-light", to]);
+    if cfg!(target_env = "musl") {
+        assert!(!good && said.contains("no graphics"), "{said}");
+        return;
+    }
+    assert!(good, "{said}");
+    let mac = cfg!(target_os = "macos");
+    let inside = if mac { "Last Light.app/Contents/Resources/game" } else { "Last Light/game" };
+    let mut files: Vec<_> = std::fs::read_dir(format!("{to}/{inside}")).unwrap().map(|f| f.unwrap().file_name()).collect();
+    files.sort();
+    assert_eq!(files, ["game.json", "game.rhai"]);
+    let program = if mac { "Last Light.app/Contents/MacOS/Last Light" } else { "Last Light/Last Light" };
+    let program = format!("{to}/{program}{}", std::env::consts::EXE_SUFFIX);
+    // With words after it, it is still the whole engine.
+    let checked = std::process::Command::new(program).args(["check", &format!("{to}/{inside}")]).output().unwrap();
+    assert!(checked.status.success(), "{checked:?}");
+    let (said, good) = run(&["export", "games/last-light", to]);
+    assert!(!good && said.contains("is already there"), "{said}");
+}

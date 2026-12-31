@@ -1,0 +1,1 @@
+{ "input": "", "until": "over", "expect": ["lost == \"hit the ground\""] }

@@ -1,0 +1,1 @@
+{ "input": "wait 1260", "until": "lost == \"the well is full\"" }

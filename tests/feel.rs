@@ -74,6 +74,15 @@ fn a_glide_continues_after_going_back_in_time() {
 }
 
 #[test]
+fn putting_a_gliding_thing_elsewhere_ends_the_glide() {
+    let rules = "fn lift_tick(g, me) { if tick() == 0 { glide(me, 0, 5, 0, 1); } if tick() == 30 { me.x = 9; } }";
+    let expect = vec!["abs(lift.x - 9.0) < 0.1".into(), "lift.vx == 0".into()];
+    let g = game(r#"{ "kind": "lift", "at": [0, 0.2, 0] }"#, rules);
+    let r = play(&g, &Play { expect, ..one("", 40) }).unwrap();
+    assert!(r.failures.is_empty(), "{:?}", r.failures);
+}
+
+#[test]
 fn seek_and_toward_stop_where_they_should() {
     let g = game(
         r#"{ "kind": "hero", "at": [-3, 0.8, 0] }, { "kind": "coin", "at": [2, 0.8, 0] }"#,
@@ -125,6 +134,10 @@ fn the_report_finds_late_keys_and_silent_moments() {
     assert!(bad.contains("feel: jump pressed at tick 80 changed nothing"), "{bad}");
     assert!(bad.contains("feel: score changed in silence, 1 of 1 times"), "{bad}");
     assert!(bad.contains("feel: coin removed in silence, 1 of 1 times"), "{bad}");
+    // At even times, but still not a clock. And a mistake after the end of the play is not its mistake.
+    let rules = "fn hero_tick(g, me) { if tick() % 20 == 19 { g.score += 1; } if tick() == 85 { let a = [1]; g.score = a[7]; } }";
+    let even = feel(&game(&things, rules), &one("tap jump 80", 82), 82).unwrap().join("\n");
+    assert!(even.contains("feel: score changed in silence, 4 of 4 times"), "{even}");
 }
 
 #[test]
@@ -136,6 +149,8 @@ fn a_button_on_the_screen_is_the_control() {
     l.advance(0.1);
     assert!(l.sim.world().things.iter().any(|t| t.vel[1] > 1.0), "a click shorter than a tick still counts");
     let wrong = json("", HERO).replace("\"button\": \"jump\"", "\"button\": \"jmup\"");
+    let both = json("", HERO).replace("\"bar\": \"score\"", "\"button\": \"jump\", \"bar\": \"score\"");
+    assert!(Game::parse(&both, "").unwrap_err().join("\n").contains("a bar and a button at once"));
     let said = Game::parse(&wrong.replace("\"bar\": \"score\"", "\"bar\": \"scoer\""), "").unwrap_err().join("\n");
     assert!(said.contains("did you mean \"jump\"") && said.contains("did you mean \"score\""), "{said}");
 }
@@ -205,6 +220,20 @@ fn wrong_models_are_refused_by_name() {
     says(&glb([0.0; 3], ""), "assets/ship.glb", "no size");
     let packed = glb([1.0; 3], r#", "extensionsRequired": ["KHR_draco_mesh_compression"]"#);
     says(&packed, "assets/ship.glb", "KHR_draco_mesh_compression");
+    // Small files that would unfold into millions of triangles.
+    let text = |from: &str, to: &str| {
+        let g = String::from_utf8_lossy(&glb([0.0; 3], "")).into_owned();
+        assert!(g.contains(from));
+        let json = g[g.find('{').unwrap()..=g.rfind('}').unwrap()].replace(from, to);
+        let long = (json.len() as u32).to_le_bytes();
+        [b"glTF", &2u32.to_le_bytes()[..], &[0; 4], &long, b"JSON", json.as_bytes(), &[0; 8], &good[good.len() - 168..]].concat()
+    };
+    let node = r#"{ "mesh": 0, "translation": [50, 9, 0] }"#;
+    let itself = format!(r#"{{ "children": [{}] }}"#, vec!["0"; 200].join(","));
+    says(&text(node, &itself), "assets/ship.glb", "more than 10000 parts");
+    let part = r#"{ "attributes": { "POSITION": 0 }, "indices": 1, "material": 0 }"#;
+    assert!(with_model(&text(part, &vec![part; 5000].join(",")), "assets/ship.glb").is_ok());
+    says(&text(part, &vec![part; 10_000].join(",")), "assets/ship.glb", "more than 10000 parts");
     // Cut anywhere, or with any byte changed, it may be refused or look odd, but nothing may break.
     for n in 0..good.len() {
         assert!(with_model(&good[..n], "assets/ship.glb").is_err(), "cut at {n}");

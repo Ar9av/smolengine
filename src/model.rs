@@ -106,6 +106,9 @@ impl File<'_> {
             let at = place.transform_point3(Vec3::from(at[i])).to_array();
             Vertex { at, normal: normal.to_array(), color: [0, 1, 2].map(|c| tint[c] * paint[c]) }
         };
+        if out.indices.len() + order.len() > MOST_CORNERS * 6 {
+            return Err(format!("it is too detailed: the limit is {} triangles", MOST_CORNERS * 2));
+        }
         let base = out.vertices.len() as u32;
         let added = if normals.is_some() { at.len() } else { order.len() };
         if out.vertices.len() + added > MOST_CORNERS {
@@ -157,11 +160,13 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, String> {
         nodes(&j["scenes"][whole(&j["scene"])]["nodes"]).into_iter().map(|n| (n, Mat4::IDENTITY)).collect();
     let mut seen = 0;
     while let Some((n, above)) = left.pop() {
-        seen += 1;
+        let node = &j["nodes"][n];
+        let parts = j["meshes"][node["mesh"].as_u64().map_or(usize::MAX, |m| m as usize)]["primitives"].as_array();
+        // Counted before they are kept, because a part can name itself many times.
+        seen += 1 + node["children"].as_array().map_or(0, Vec::len) + parts.map_or(0, Vec::len);
         if seen > MOST_PARTS {
             return Err(format!("it has more than {MOST_PARTS} parts"));
         }
-        let node = &j["nodes"][n];
         let own = if node["matrix"].is_null() {
             Mat4::from_scale_rotation_translation(
                 floats(&node["scale"], [1.0; 3]).into(),
@@ -173,10 +178,8 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, String> {
         };
         let place = above * own;
         left.extend(nodes(&node["children"]).into_iter().map(|c| (c, place)));
-        if !node["mesh"].is_null() {
-            for p in j["meshes"][whole(&node["mesh"])]["primitives"].as_array().into_iter().flatten() {
-                file.primitive(p, place, &mut out)?;
-            }
+        for p in parts.into_iter().flatten() {
+            file.primitive(p, place, &mut out)?;
         }
     }
     if out.indices.is_empty() {

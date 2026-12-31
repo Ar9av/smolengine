@@ -4,7 +4,7 @@
 use crate::play::{Inputs, Keys};
 use crate::rules::GONE;
 use crate::run::{LONGEST, Play, level, play, question, seconds};
-use crate::sim::{Sim, Thing, World, hash};
+use crate::sim::{Over, Sim, Thing, World, hash};
 use crate::world::{Body, Game, Value};
 use rhai::AST;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +17,8 @@ const MOST_TRIED: u32 = 1_000_000;
 const TIDYING: u32 = 60_000;
 /// Heavy games stop here instead, before the tools of an agent give up. Only then does the answer depend on the machine.
 const MOST_TIME: u64 = 90;
+/// How long doing nothing must be safe after a goal, when the way on from it was a dead end.
+const CALM: u32 = 180;
 /// Pressing nothing is tried for this long, for goals that only need patience.
 const PATIENCE: u32 = 120 * crate::play::TICKS_PER_SECOND;
 /// A field with more values than this counts something, so a new value is not a new situation. The first is for fields of the
@@ -76,6 +78,8 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
         tried: 0,
         began: Instant::now(),
         time: Duration::from_secs(search.seconds.unwrap_or(MOST_TIME)),
+        careful: false,
+        speeds: false,
         broken: None,
         before: search.from.clone(),
         from: Vec::new(),
@@ -118,9 +122,27 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
             return Err(one(format!("from: the game is over at {}, before the search begins", seconds(tick + 1))));
         }
     }
+    let failure = |s: &Searcher, seen: &Seen, text: &str, at: &[u32]| {
+        let mut said = vec![format!("not found: `{text}`, after trying {} ticks. {}", s.tried, seen.why)];
+        if let Some(last) = at.last() {
+            let keys = write(&search.from, &s.from);
+            said.push(format!(
+                "`{}` was reached at {} with: {keys}\nThe search went on from there only. If that is a dead end, ask for more in that goal.",
+                search.goals[at.len() - 1],
+                seconds(*last)
+            ));
+        }
+        said.push(seen.tell(game));
+        said
+    };
     let mut held = if before.end() > 0 { before.keys(before.end() - 1).held } else { Vec::new() };
-    for (n, goal) in goals.iter().enumerate().skip(at.len()) {
-        let (start, text) = (s.sim.snapshot(), &search.goals[n]);
+    // Where the search for each goal began, and whether it was a careful one, to go back to.
+    let mut begun: Vec<(usize, World, Vec<String>, usize, bool)> = Vec::new();
+    // The furthest goal that was not reached, and what was said then.
+    let mut said: Option<(usize, Vec<String>)> = None;
+    while at.len() < goals.len() {
+        let n = at.len();
+        let (start, text, goal) = (s.sim.snapshot(), &search.goals[n], &goals[n]);
         if start.tick > 0 && n > 0 && done(&s, n)? {
             at.push(start.tick);
             continue;
@@ -133,6 +155,8 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
             )));
         }
         s.tried = 0;
+        // Everything before the goal that failed is done again with care.
+        s.careful = said.as_ref().is_some_and(|(last, _)| n < *last);
         let named: Vec<usize> = words(text).filter_map(|w| game.kind(w)).collect();
         let missing = |k: &usize| !named.contains(k) && start.things.iter().all(|t| !t.alive || t.kind != *k);
         let mut seen = Seen { shots: (0..game.kinds.len()).filter(missing).collect(), ..Seen::default() };
@@ -140,19 +164,22 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
             if let Some(e) = s.broken {
                 return Err(vec![e]);
             }
-            let mut said = vec![format!("not found: `{text}`, after trying {} ticks. {}", s.tried, seen.why)];
-            if let Some(last) = at.last() {
-                let keys = write(&search.from, &s.from);
-                said.push(format!(
-                    "`{}` was reached at {} with: {keys}\nThe search went on from there only. If that is a dead end, ask for more in that goal.",
-                    search.goals[at.len() - 1],
-                    seconds(*last)
-                ));
+            if said.as_ref().is_none_or(|(last, _)| *last <= n) {
+                said = Some((n, failure(&s, &seen, text, &at)));
             }
-            said.push(seen.tell(game));
-            return Err(said);
+            // The way to a goal before may end in a fall. Look for a calmer one, once from each place.
+            while begun.pop_if(|b| b.4).is_some() {}
+            if let Some((back, world, keys, long, _)) = begun.pop().filter(|_| s.time > s.began.elapsed()) {
+                s.sim.restore(&world);
+                (held, s.speeds) = (keys, true);
+                s.from.truncate(long);
+                at.truncate(back);
+                continue;
+            }
+            return Err(said.map(|s| s.1).unwrap_or_default());
         };
         let (route, end) = s.tidy(&start, &held, goal, route);
+        begun.push((n, start, held.clone(), s.from.len(), s.careful));
         s.sim.restore(&end);
         held = route.last().map_or(held, |r| r.0.clone());
         s.from.extend(route);
@@ -375,6 +402,10 @@ struct Searcher {
     tried: u32,
     began: Instant,
     time: Duration,
+    /// The goal counts only where doing nothing does not lose at once.
+    careful: bool,
+    /// Slow and fast are different places, because it matters whether one can stop.
+    speeds: bool,
     /// What a rule did wrong. A game with such a mistake must be mended first, so the search ends.
     broken: Option<String>,
     /// What was pressed before the search.
@@ -398,6 +429,14 @@ impl Searcher {
         }
         // A thing that is gone makes a question false: it may come back.
         let is = |q: &AST| self.sim.rules.is_true(q).unwrap_or(false);
+        if self.careful && is(goal) && self.stay.as_ref().is_none_or(is) && self.sim.world().over.is_none() {
+            let now = self.sim.snapshot();
+            let calm = (0..CALM)
+                .all(|_| self.sim.step(Keys::default()).is_ok() && !matches!(self.sim.world().over, Some(Over::Lost(_))));
+            self.tried += CALM;
+            self.sim.restore(&now);
+            return if calm { After::Goal } else { After::Dead };
+        }
         match () {
             () if self.stay.as_ref().is_some_and(|q| !is(q)) => After::Dead,
             () if is(goal) => After::Goal,
@@ -475,6 +514,9 @@ impl Searcher {
             let way = i32::from(t.vel[1] > 1.0) - i32::from(t.vel[1] < -1.0);
             all = format!("{:?} {} {way}", t.at.map(|n| block(n, cell)), t.grounded);
             lively |= !t.grounded;
+            if self.speeds {
+                all.push_str(&format!(" {:?}", [t.vel[0], t.vel[2]].map(|v| block(v, 2.5))));
+            }
         }
         let moves = |i: &usize| {
             let t = &w.things[*i];

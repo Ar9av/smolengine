@@ -1,0 +1,1 @@
+{ "input": "hold right 9s", "until": "over", "expect": ["lost == \"fell\"", "sparks == 0"] }

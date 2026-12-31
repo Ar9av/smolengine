@@ -1,0 +1,1 @@
+{ "input": "hold drop,left 24; hold right 24; hold down 24; hold down,right 18; hold drop,left 24; hold right 24; hold down 24; hold down,right 14", "until": ["lines == 1", "won"] }

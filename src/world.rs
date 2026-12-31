@@ -3,6 +3,7 @@
 use crate::mesh::{self, Mesh};
 use crate::{audio, model};
 use serde_json::{Map, Value as Json};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
@@ -84,9 +85,9 @@ pub struct Kind {
 
 impl Kind {
     /// What is drawn.
-    pub fn mesh(&self) -> Mesh {
-        let shape = || self.shape.as_ref().and_then(|s| mesh::shape(s).ok());
-        self.model.clone().or_else(shape).unwrap_or_default()
+    pub fn mesh(&self) -> Cow<'_, Mesh> {
+        let shape = || self.shape.as_ref().and_then(|s| mesh::shape(s).ok()).unwrap_or_default();
+        self.model.as_ref().map_or_else(|| Cow::Owned(shape()), Cow::Borrowed)
     }
 }
 
@@ -461,6 +462,9 @@ impl Reader {
                 }
                 found
             });
+            if bar.is_some() && button.is_some() {
+                self.say(&at, "cannot be a bar and a button at once: make two lines");
+            }
             let text =
                 if bar.is_some() && v.get("text").is_none() { "" } else { self.text(&format!("{at}.text"), v.get("text")) };
             if text.matches('{').count() != text.matches('}').count() {

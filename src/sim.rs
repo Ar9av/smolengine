@@ -184,7 +184,7 @@ fn shape(text: &str) -> Option<SharedShape> {
 
 /// A move that starts and ends slowly.
 #[derive(Clone, Debug)]
-struct Glide {
+pub(crate) struct Glide {
     from: [f32; 3],
     to: [f32; 3],
     start: u32,
@@ -231,7 +231,7 @@ pub struct Thing {
     /// The tick of its last `jump`.
     pub jumped: Option<u32>,
     pub fields: Vec<Value>,
-    glide: Option<Glide>,
+    pub(crate) glide: Option<Glide>,
     /// When it last flashed, and when and to which height it was squashed. Only to be seen.
     pub flash: Option<u32>,
     pub squash: Option<(u32, f32)>,

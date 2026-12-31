@@ -1,0 +1,1 @@
+{ "input": "hold up 100; tap fire 180; tap fire 200; tap fire 220; tap fire 240; tap fire 260; tap fire 280", "until": "over", "expect": ["lost == \"out of balls\"", "left > 0"], "ticks": 900 }

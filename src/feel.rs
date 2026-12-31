@@ -19,13 +19,17 @@ const NEAR: u32 = 3;
 /// Something that a player should notice, and when.
 type Moments = BTreeMap<String, Vec<u32>>;
 
+fn seen_at_all(game: &Game, kind: usize) -> bool {
+    game.kinds[kind].shape.is_some()
+}
+
 fn differ(a: &Sim, b: &Sim) -> bool {
     let (v, w, game) = (a.world(), b.world(), &a.shared.game);
     let hud = |w: &[Value]| game.hud.iter().map(|h| fill(&h.text, &game.fields, w)).collect::<Vec<_>>();
     let noticed = |s: &Sim| -> Vec<Event> {
         s.shared.events.borrow().iter().filter(|e| effect(game, &e.what).is_some()).cloned().collect()
     };
-    let seen = |k: usize| !game.kinds[k].mesh().indices.is_empty() || game.look.follow == Some(k);
+    let seen = |k: usize| seen_at_all(game, k) || game.look.follow == Some(k);
     let shown =
         |w: &crate::sim::World| w.things.iter().filter(|t| seen(t.kind)).map(|t| (t.id, t.at, t.turn)).collect::<Vec<_>>();
     let (p, q) = (shown(&v), shown(&w));
@@ -58,7 +62,7 @@ fn effect(game: &Game, what: &What) -> Option<String> {
 /// A clock runs by itself, so nobody waits for a sound.
 fn is_clock(ticks: &[u32], all: u32) -> bool {
     let gaps: Vec<u32> = ticks.windows(2).map(|t| t[1] - t[0]).collect();
-    ticks.len() as u32 * 4 > all.max(40) || gaps.len() >= 2 && gaps.iter().all(|g| *g == gaps[0])
+    ticks.len() as u32 * 4 > all.max(40) || gaps.len() >= 9 && gaps.iter().all(|g| *g == gaps[0])
 }
 
 /// Plays again for `ticks` ticks. Each press is also tried without it, so what differs can only come from the press.
@@ -72,6 +76,7 @@ pub fn feel(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec
     // For each control, the ticks it took and when it was pressed. `None` when nothing came of it.
     let mut delays: BTreeMap<String, Vec<(Option<u32>, u32)>> = BTreeMap::new();
     let mut moments = Moments::new();
+    let mut effects = BTreeSet::new();
     let hero = |s: &Sim| {
         let w = s.world();
         let t = w.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character);
@@ -95,7 +100,10 @@ pub fn feel(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec
                 let keys = input.keys(now + n);
                 let left = |names: &[String]| names.iter().filter(|k| *k != name).cloned().collect::<Vec<_>>();
                 let other = Keys { held: left(&keys.held), pressed: left(&keys.pressed) };
-                with.step(keys).and_then(|()| without.step(other)).map_err(fail)?;
+                // These go on after the end of the play, where a mistake is not its mistake.
+                if with.step(keys).and_then(|()| without.step(other)).is_err() {
+                    break;
+                }
                 if differ(&with, &without) {
                     late = Some(n + 1);
                     break;
@@ -124,12 +132,12 @@ pub fn feel(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec
                 note(format!("{} landed", b.3));
             }
         }
-    }
-    for e in real.shared.events.borrow().iter() {
-        if let What::Removed(kind) = e.what
-            && !game.kinds[kind].mesh().indices.is_empty()
-        {
-            moments.entry(format!("{} removed", game.kinds[kind].name)).or_default().push(e.tick);
+        // Taken on every tick, because the list has an end.
+        for e in real.shared.events.take() {
+            match e.what {
+                What::Removed(kind) if seen_at_all(game, kind) => note(format!("{} removed", game.kinds[kind].name)),
+                _ => effects.extend(effect(game, &e.what).map(|what| (e.tick, what))),
+            }
         }
     }
 
@@ -147,8 +155,6 @@ pub fn feel(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec
             out.push(format!("feel: {name} pressed at tick {} changed nothing for 0.5 s", nothing.join(", ")));
         }
     }
-    let effects: Vec<(u32, String)> =
-        real.shared.events.borrow().iter().filter_map(|e| Some((e.tick, effect(game, &e.what)?))).collect();
     for (what, when) in moments.into_iter().filter(|m| !m.0.ends_with(" changed") || !is_clock(&m.1, ticks)) {
         let near = |t: &u32| effects.iter().filter(|e| e.0.abs_diff(*t) <= NEAR).map(|e| e.1.clone()).collect::<BTreeSet<_>>();
         let silent: Vec<String> = when.iter().filter(|t| near(t).is_empty()).map(u32::to_string).collect();

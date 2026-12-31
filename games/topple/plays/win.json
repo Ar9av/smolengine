@@ -1,0 +1,1 @@
+{ "input": "hold fire 121; hold up 24; hold fire 24; hold up 24; hold down,fire 165; hold up 108; wait 24; hold up 24; hold down 48; hold down,fire 168; hold down 3", "until": ["left == 2", "left == 1", "won"] }

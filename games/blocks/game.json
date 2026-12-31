@@ -1,0 +1,32 @@
+{
+  "smolengine": 1,
+  "name": "Falling Blocks",
+  "controls": {"left": ["A", "Left"], "right": ["D", "Right"], "turn": ["W", "Up"], "drop": ["Space"], "down": ["S", "Down"]},
+  "game": {"lines": 0, "need": 2, "wait": 0, "pace": 30, "shape": 0, "spin": 0, "col": 2, "row": 11},
+  "sounds": {"turn": "sine 500>700 .05", "set": "noise .05 + sine 160>90 .1", "line": "sine 660>1320 .25", "win": "sine 440>880 .5", "lost": "saw 300>60 .5"},
+  "look": {"camera": [0, 0, 19], "follow": "eye", "sun": [-1, 2, 3], "sky": "#20263a"},
+  "kinds": {
+    "eye": {"body": "none"},
+    "part": {"shape": "box .94 .94 .94", "color": "#ffd34d", "glow": 0.7, "rough": 0.3, "body": "none", "fields": {"n": 0}},
+    "cell": {"shape": "box .94 .94 .94", "color": "#4fa3ff", "rough": 0.35, "body": "none", "fields": {"col": 0, "row": 0}},
+    "side": {"shape": "box .3 13 1", "color": "#59617f", "body": "none"},
+    "base": {"shape": "box 6.6 .3 1", "color": "#59617f", "body": "none"},
+    "back": {"shape": "box 6 13 .1", "color": "#2c3450", "pattern": "checks", "body": "none"}
+  },
+  "levels": {
+    "well": [
+      {"kind": "eye", "at": [2.5, 6, 0]},
+      {"kind": "back", "at": [2.5, 6, -0.6]},
+      {"kind": "side", "at": [-0.65, 6, 0]},
+      {"kind": "side", "at": [5.65, 6, 0]},
+      {"kind": "base", "at": [2.5, -0.65, 0]},
+      {"kind": "part", "at": [2, 11, 0], "n": 0},
+      {"kind": "part", "at": [2, 11, 0], "n": 1},
+      {"kind": "part", "at": [2, 11, 0], "n": 2},
+      {"kind": "part", "at": [2, 11, 0], "n": 3}
+    ]
+  },
+  "hud": [
+    {"text": "lines {lines} / {need}", "at": "top left"}
+  ]
+}

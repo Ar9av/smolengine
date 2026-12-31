@@ -117,3 +117,19 @@ fn reports_a_rule_that_fails_on_the_way() {
     let e = look(&rules, &["lives == 1"], |_| {}).unwrap_err();
     assert!(e.contains("a rule fails: game.rhai:6") && e.contains("keys that lead there: hold "), "{e}");
 }
+
+#[test]
+fn goes_back_when_a_goal_was_reached_in_a_fall() {
+    // The ball is fastest at the gem when it can no longer stop before the edge, and the way on is back.
+    let game = r#"{ "smolengine": 1, "name": "Ball", "controls": { "left": "A", "right": "D" }, "game": { "gems": 0 },
+      "kinds": { "ball": { "shape": "sphere .5", "body": "dynamic" }, "gem": { "shape": "sphere .3", "body": "trigger" },
+        "floor": { "shape": "box 20 1 4", "body": "fixed" } },
+      "levels": { "one": [ { "kind": "floor", "at": [0, -0.5, 0] }, { "kind": "ball", "at": [0, 0.5, 0] },
+        { "kind": "gem", "at": [-9.2, 0.5, 0] }, { "kind": "gem", "at": [9, 0.5, 0] } ] } }"#;
+    let rules = r#"fn ball_tick(g, me) { me.vx = toward(me.vx, (held("right") - held("left")) * 9, 0.2); if me.y < -4 { lose("fell"); } }
+      fn gem_touch(g, me, other) { if other.kind == "ball" { g.gems += 1; remove(me); } }"#;
+    let goals = vec!["gems == 1 && ball.x < 0".to_string(), "gems == 2".into()];
+    let search = Search { goals, seed: 1, ..Search::default() };
+    let found = find(&Rc::new(Game::parse(game, rules).unwrap()), &search);
+    assert!(found.is_ok(), "{found:?}");
+}

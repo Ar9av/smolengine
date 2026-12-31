@@ -245,6 +245,8 @@ fn engine(s: &Rc<Shared>) -> Engine {
                 t.stood = None;
             }
             if i < 3 {
+                // It would fly back to its way at a great speed.
+                t.glide = None;
                 t.at[i] = n;
             } else if i < 6 {
                 t.vel[i - 3] = n;

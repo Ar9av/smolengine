@@ -54,7 +54,7 @@ To ask whether a guard sees the player: `let seen = ray(me, p.x - me.x, p.y - me
 
 ## Going somewhere
 
-- `glide(me, x, y, z, 1.5)` takes a `moving`, `trigger` or `none` thing there in 1.5 seconds, starting and stopping softly. It is `true` when the move begins, and `false`, changing nothing, while one is under way. A lift that goes up and down:
+- `glide(me, x, y, z, 1.5)` takes a `moving`, `trigger` or `none` thing there in 1.5 seconds, starting and stopping softly. It is `true` when the move begins, and `false`, changing nothing, while one is under way. Setting `x`, `y` or `z` ends the move. A lift that goes up and down:
 
 ```
 fn lift_tick(g, me) {
