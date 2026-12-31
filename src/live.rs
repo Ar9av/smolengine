@@ -38,6 +38,8 @@ pub struct Live {
     due: f64,
     /// Ticks since the game was over.
     pub after: u32,
+    /// Why the other computer is gone, when it left after the end.
+    pub note: String,
     /// Which finger is on the button of which control. The mouse is a finger too.
     clicked: Vec<(i32, usize)>,
     pub paused: bool,
@@ -76,6 +78,7 @@ impl Live {
             pressed: Vec::new(),
             due: 0.0,
             after: 0,
+            note: String::new(),
             clicked: Vec::new(),
             paused: false,
             muted: false,
@@ -267,6 +270,8 @@ impl Live {
                 self.part();
                 if self.sim.world().over.is_none() {
                     self.mistake = format!("{e}; {ALONE}");
+                } else {
+                    self.note = e;
                 }
             }
         }
@@ -302,6 +307,7 @@ impl Live {
             Err(e) => self.mistake = e.join("\n"),
         }
         self.pressed.clear();
+        self.note.clear();
         self.moment += 1;
         (self.paused, self.after) = (false, 0);
         // The controls may have other numbers now.

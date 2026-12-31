@@ -69,9 +69,10 @@ fn two_computers_play_in_the_same_world() {
     assert_eq!(guest.join().unwrap(), mine);
     // The other one has gone. That is no mistake after the end, and this one can start again alone.
     wait(&mut live, "going on alone", |l| l.link.is_none());
+    assert_eq!((live.note.as_str(), live.mistake.as_str()), ("the other computer has left the game", ""));
     live.restart();
     live.advance(0.02);
-    assert!(live.sim.world().over.is_none() && live.mistake.is_empty(), "{}", live.mistake);
+    assert!(live.sim.world().over.is_none() && live.mistake.is_empty() && live.note.is_empty(), "{}", live.mistake);
 
     // The door is still open, so somebody else can come, and both begin anew.
     let guest = std::thread::spawn(move || {

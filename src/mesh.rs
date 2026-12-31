@@ -5,6 +5,11 @@ use crate::world::unknown;
 use rapier3d::math::{Pose, Vector};
 use std::f32::consts::{PI, TAU};
 
+/// Each system has its own sine, and these corners are touched in games that two computers play together.
+fn sin_cos(turn: f32) -> (f32, f32) {
+    libm::sincosf(turn)
+}
+
 /// Sides of a round shape.
 const SEGMENTS: usize = 24;
 
@@ -59,7 +64,7 @@ impl Mesh {
 }
 
 /// Every shape with the sizes it takes, in order.
-pub const SHAPES: [(&str, &[&str]); 10] = [
+pub const SHAPES: [(&str, &[&str]); 12] = [
     ("box", &["width", "height", "depth"]),
     ("sphere", &["radius"]),
     ("capsule", &["radius", "height"]),
@@ -70,6 +75,8 @@ pub const SHAPES: [(&str, &[&str]); 10] = [
     ("roof", &["width", "height", "depth"]),
     ("dome", &["radius"]),
     ("ring", &["radius", "width"]),
+    ("rock", &["width", "height", "depth"]),
+    ("prism", &["sides", "radius", "height"]),
 ];
 
 /// Small things fall through shapes that are 1,000 wide, because the physics engine counts in 32-bit numbers.
@@ -90,9 +97,12 @@ pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
         Some(n) if *name == "ring" && n.len() == 2 && n[1] > n[0] * 2.0 => {
             Err(format!("\"{text}\": a ring's width can be at most twice its radius"))
         }
+        Some(n) if *name == "prism" && n.len() == 3 && (n[0].fract() != 0.0 || !(3.0..=24.0).contains(&n[0])) => {
+            Err(format!("\"{text}\": a prism has 3 to 24 sides, and they come first: \"prism 6 1 .5\""))
+        }
         Some(n) if n.len() == sizes.len() => Ok((name, n)),
         _ => {
-            let example = ["1", "2", "1"][..sizes.len()].join(" ");
+            let example = if *name == "prism" { "6 1 .5".into() } else { ["1", "2", "1"][..sizes.len()].join(" ") };
             Err(format!(
                 "\"{text}\": {name} takes {}, each from 0.001 to {LARGEST}, with spaces between: \"{name} {example}\"",
                 sizes.join(", ")
@@ -130,6 +140,8 @@ pub fn shape(text: &str) -> Result<Mesh, String> {
             lathe(&p)
         }
         "ring" => ring(n[0], n[1]),
+        "rock" => rock([n[0], n[1], n[2]]),
+        "prism" => prism(n[0] as usize, n[1], n[2]),
         "sphere" => lathe(&arc(n[0], 0.0, 0.0, PI)),
         "cylinder" => {
             let (r, h) = (n[0], n[1] / 2.0);
@@ -177,13 +189,69 @@ fn hull(corners: &[[f32; 3]], faces: &[&[usize]]) -> Mesh {
     m
 }
 
+/// Rings of corners, listed from the bottom up, closed by a point or a flat face at both ends.
+fn stack(rings: &[Vec<[f32; 3]>], flat: bool) -> Mesh {
+    let sides = rings[0].len();
+    let corners = rings.concat();
+    let mut faces: Vec<Vec<usize>> = vec![(0..sides).rev().collect()];
+    for (low, s) in (0..rings.len() - 1).flat_map(|r| (0..sides).map(move |s| (r * sides, s))) {
+        let next = (s + 1) % sides;
+        let [a, b, c, d] = [low + s, low + next, low + sides + next, low + sides + s];
+        faces.extend(if flat { vec![vec![a, b, c, d]] } else { vec![vec![a, b, c], vec![a, c, d]] });
+    }
+    faces.push((corners.len() - sides..corners.len()).collect());
+    hull(&corners, &faces.iter().map(Vec::as_slice).collect::<Vec<_>>())
+}
+
+/// Flat sides, and a narrow slanted edge at the top that catches the light. A corner points at the viewer.
+fn prism(sides: usize, radius: f32, height: f32) -> Mesh {
+    let edge = (radius.min(height) * 0.12).min(0.06);
+    let around = |r: f32, y: f32| {
+        let corner = |s| sin_cos(s as f32 / sides as f32 * TAU);
+        (0..sides).map(corner).map(|(sin, cos)| [r * sin, y, r * cos]).collect()
+    };
+    let top = height / 2.0;
+    stack(&[around(radius, -top), around(radius, top - edge), around(radius - edge, top)], true)
+}
+
+/// A stone with flat faces, as large as its box. Other sizes give another stone, and the same sizes always the same one.
+fn rock(size: [f32; 3]) -> Mesh {
+    const SIDES: u32 = 8;
+    let by = |i: u32| {
+        let bytes: Vec<u8> = i.to_le_bytes().into_iter().chain(size.iter().flat_map(|n| n.to_le_bytes())).collect();
+        (crate::sim::hash(&bytes) >> 24 & 0xffff) as f32 / 65535.0
+    };
+    // The top leans to one side.
+    let lean = [by(900) - 0.5, by(901) - 0.5];
+    // How high each ring is, how wide, and how uneven.
+    let rings = [(0.0, 0.88, 0.0), (0.3, 1.0, 0.16), (0.66, 0.68, 0.2), (1.0, 0.24, 0.0)].iter().enumerate();
+    let mut rings: Vec<Vec<[f32; 3]>> = rings
+        .map(|(r, (high, wide, uneven))| {
+            let corner = |s: u32| {
+                let i = r as u32 * 100 + s * 3;
+                let (sin, cos) = sin_cos((s as f32 + 0.7 * (by(i) - 0.5)) / SIDES as f32 * TAU);
+                // The faces at both ends are flat, so their corners are all as far out.
+                let far = wide * if *uneven > 0.0 { 0.84 + 0.32 * by(i + 1) } else { 1.0 };
+                [sin * far + lean[0] * high * 0.7, high + uneven * (by(i + 2) - 0.5), cos * far + lean[1] * high * 0.7]
+            };
+            (0..SIDES).map(corner).collect()
+        })
+        .collect();
+    for i in 0..3 {
+        let all = || rings.iter().flatten().map(|c| c[i]);
+        let (low, high) = (all().fold(f32::MAX, f32::min), all().fold(f32::MIN, f32::max));
+        rings.iter_mut().flatten().for_each(|c| c[i] = ((c[i] - low) / (high - low) - 0.5) * size[i]);
+    }
+    stack(&rings, false)
+}
+
 /// A flat band around the middle. It begins away from the viewer and goes to the right, like a clock.
 fn ring(radius: f32, width: f32) -> Mesh {
     let mut m = Mesh::default();
     let color = [1.0, 1.0, 1.0, FOLLOWS + RING];
     for s in 0..=SEGMENTS * 2 {
         // A little less than all the way, or the shader could not tell the end from the beginning.
-        let (sin, cos) = (s as f32 / (SEGMENTS * 2) as f32 * TAU * 0.99999).sin_cos();
+        let (sin, cos) = sin_cos(s as f32 / (SEGMENTS * 2) as f32 * TAU * 0.99999);
         for r in [radius - width / 2.0, radius + width / 2.0] {
             m.vertices.push(Vertex { at: [r * sin, 0.0, -r * cos], normal: [0.0, 1.0, 0.0], color, skin: NO_SKIN });
         }
@@ -200,7 +268,7 @@ fn arc(r: f32, lift: f32, from: f32, to: f32) -> Vec<[f32; 4]> {
     let steps = ((to - from) / PI * SEGMENTS as f32 / 2.0).round() as usize;
     (0..=steps)
         .map(|i| {
-            let (s, c) = (from + (to - from) * i as f32 / steps as f32).sin_cos();
+            let (s, c) = sin_cos(from + (to - from) * i as f32 / steps as f32);
             // sin(PI) is not quite 0 in floats, which would leave a pinhole at the pole.
             let [s, c] = [s, c].map(|n| if n.abs() < 1e-6 { 0.0 } else { n });
             [r * s, lift + r * c, s, c]
@@ -214,7 +282,7 @@ fn lathe(profile: &[[f32; 4]]) -> Mesh {
     for [r, y, out, up] in profile {
         for s in 0..=SEGMENTS {
             // The last column lands exactly on the first, so the seam cannot open.
-            let (sin, cos) = ((s % SEGMENTS) as f32 / SEGMENTS as f32 * TAU).sin_cos();
+            let (sin, cos) = sin_cos((s % SEGMENTS) as f32 / SEGMENTS as f32 * TAU);
             let (at, normal) = ([r * sin, *y, r * cos], [out * sin, *up, out * cos]);
             m.vertices.push(Vertex { at, normal, color: PLAIN, skin: NO_SKIN });
         }
@@ -277,6 +345,7 @@ mod tests {
             ("capsule .4 1.8", PI * 0.16 * 1.0 + 4.0 / 3.0 * PI * 0.064),
             ("roof 1 2 3", 3.0),
             ("dome .5", 2.0 / 3.0 * PI * 0.125),
+            ("prism 4 1 2", 4.0),
         ] {
             let m = shape(text).unwrap();
             let volume: f32 = triangles(&m).iter().map(|[a, b, c]| dot(a.at, cross(b.at, c.at)) / 6.0).sum();
@@ -287,9 +356,18 @@ mod tests {
 
     #[test]
     fn solids_have_no_open_edges() {
-        for text in
-            ["box 1 2 3", "wedge 1 2 3", "sphere .5", "cylinder .5 2", "cone .5 2", "capsule .4 1.8", "roof 1 2 3", "dome .5"]
-        {
+        for text in [
+            "box 1 2 3",
+            "wedge 1 2 3",
+            "sphere .5",
+            "cylinder .5 2",
+            "cone .5 2",
+            "capsule .4 1.8",
+            "roof 1 2 3",
+            "dome .5",
+            "prism 6 1 .5",
+            "rock 1 2 3",
+        ] {
             let mut edges: HashMap<_, i32> = HashMap::new();
             let key = |v: Vertex| v.at.map(|c| (c * 1e4).round() as i32);
             for t in triangles(&shape(text).unwrap()) {
@@ -305,10 +383,10 @@ mod tests {
     #[test]
     fn normals_point_the_way_the_triangles_face() {
         for (name, sizes) in SHAPES {
-            let text = if name == "ring" {
-                "ring 1 .4".into()
-            } else {
-                format!("{name} {}", ["0.4", "1.8", "1.2"][..sizes.len()].join(" "))
+            let text = match name {
+                "ring" => "ring 1 .4".into(),
+                "prism" => "prism 6 1 .5".into(),
+                _ => format!("{name} {}", ["0.4", "1.8", "1.2"][..sizes.len()].join(" ")),
             };
             for [a, b, c] in triangles(&shape(&text).unwrap()) {
                 let face = unit(cross(sub(b.at, a.at), sub(c.at, a.at)));
@@ -330,6 +408,8 @@ mod tests {
             ("cone .5 2", 0.5, -1.0, 1.0, 0.5),
             ("capsule .4 1.8", 0.4, -0.9, 0.9, 0.4),
             ("plane 2 6", 1.0, 0.0, 0.0, 3.0),
+            ("rock 1 2 3", 0.5, -1.0, 1.0, 1.5),
+            ("prism 4 1 2", 1.0, -1.0, 1.0, 1.0),
         ] {
             let m = shape(text).unwrap();
             let side = |i: usize, f: fn(f32, f32) -> f32| m.vertices.iter().map(|v| v.at[i]).reduce(f).unwrap();
@@ -348,6 +428,18 @@ mod tests {
         assert!(shape("wedge 1 2 3").unwrap().vertices.iter().all(|v| v.at[1] < 0.0 || v.at[2] < 0.0), "a ramp rises toward -z");
     }
 
+    /// Whatever its size, a stone is not inside out, and neither a block nor a splinter.
+    #[test]
+    fn every_rock_is_a_stone() {
+        for i in 1..60 {
+            let [x, y, z] = [0.3 * i as f32, 0.2 + i as f32 % 7.0, 1.0 + i as f32 % 5.0];
+            let m = shape(&format!("rock {x} {y} {z}")).unwrap();
+            let volume: f32 = triangles(&m).iter().map(|[a, b, c]| dot(a.at, cross(b.at, c.at)) / 6.0).sum();
+            assert!((0.3..0.75).contains(&(volume / (x * y * z))), "rock {x} {y} {z}: {}", volume / (x * y * z));
+            assert!(m.vertices.iter().flat_map(|v| v.normal).all(f32::is_finite), "{x} {y} {z}");
+        }
+    }
+
     #[test]
     fn mistakes_say_what_to_write() {
         assert!(shape("spere 1").unwrap_err().contains("did you mean \"sphere\"?"));
@@ -362,6 +454,9 @@ mod tests {
             "box 1e20 1 1",
             "box 1,2,1",
             "capsule 1 1",
+            "prism 2 1 1",
+            "prism 6.5 1 1",
+            "prism 1 1",
         ] {
             assert!(shape(bad).is_err(), "{bad}");
         }

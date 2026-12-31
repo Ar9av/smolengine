@@ -10,7 +10,7 @@ Edit, then `smolengine check <folder>`, then `smolengine play <folder> "hold rig
 
 `smolengine find <folder> "score == 1" "won" --while "lives == 3" --save win`
 
-It makes these true in turn and keeps the keys and goals as `plays/win.json`. Far goals need nearer ones before them. It also finds how to lose. `smolengine share <folder> --at <player page>` makes the game a link.
+It makes these true in turn and keeps the keys and goals as `plays/win.json`. Far goals need nearer ones first. It also finds how to lose. `smolengine share <folder> --at <player page>` makes the game a link.
 
 More: `smolengine guide look` (read it to make a game beautiful: light, parts, patterns, screen texts), `guide move` (jumps, enemies, lifts), `guide feel` (effects, tuning).
 
@@ -42,12 +42,12 @@ More: `smolengine guide look` (read it to make a game beautiful: light, parts, p
 ```
 
 - `at` is the centre of the shape: x right, y up, z toward the viewer. This floor's top is at 0, so the player stands at 0.8.
-- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `dome <radius>`, `capsule <radius> <height>`, `cylinder` and `cone` the same, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `roof` the same, `plane <width> <depth>`, `ring <radius> <width>` (flat).
+- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `dome <radius>`, `capsule <radius> <height>`, `cylinder` and `cone` the same, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `roof` and `rock` the same, `plane <width> <depth>`, `ring <radius> <width>` (flat), `prism <sides> <radius> <height>`.
 - `parts` are drawn instead of the shape, seen from its centre and facing +z. Others still touch the shape.
 - Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. `none` only runs rules.
 - `bounce` 0 to 1 and `friction` are for `dynamic` bodies.
 - `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
-- `camera` is where it is, seen from the player.
+- `camera`: seen from the player.
 - `"first": "cave"` starts there.
 - Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has none.
 

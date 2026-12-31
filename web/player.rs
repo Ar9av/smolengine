@@ -222,8 +222,15 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
 pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
     list(with(|p| {
         let l = &p.live;
-        let extra =
-            Extra { labels: p.labels, alarm: l.alarm(), paused: l.paused, touch: p.touch, after: l.after, ..Extra::default() };
+        let extra = Extra {
+            labels: p.labels,
+            alarm: l.alarm(),
+            paused: l.paused,
+            touch: p.touch,
+            after: l.after,
+            note: l.note.clone(),
+            ..Extra::default()
+        };
         let new = Picture::new(&l.game, &p.shapes, &l.sim.world(), (wide, high), &extra);
         let picture = p.picture.insert(new);
         let globals = [&raw const picture.globals as usize, size_of::<Globals>() / 4];

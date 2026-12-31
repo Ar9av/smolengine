@@ -209,7 +209,7 @@ pub struct Game {
 pub const BUILT_IN: [&str; 16] =
     ["x", "y", "z", "vx", "vy", "vz", "turn", "kind", "grounded", "color", "glow", "light", "bright", "size", "opacity", "arc"];
 const ANCHORS: [&str; 9] = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"];
-const PATTERNS: [&str; 8] = ["bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water"];
+const PATTERNS: [&str; 10] = ["bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water", "grain", "cracks"];
 const NAMED_KEYS: [&str; 11] = ["Space", "Enter", "Tab", "Escape", "Shift", "Control", "Alt", "Left", "Right", "Up", "Down"];
 
 impl Game {

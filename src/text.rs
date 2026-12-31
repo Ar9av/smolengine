@@ -100,8 +100,9 @@ pub struct Flat {
 }
 
 impl Flat {
-    pub fn new(height: u32) -> Self {
-        Self { rects: Vec::new(), dot: (height as f32 / 270.0).max(1.4) }
+    /// Texts are as large as the smaller side of the picture allows, so a line that fits elsewhere also fits on an upright phone.
+    pub fn new(size: (u32, u32)) -> Self {
+        Self { rects: Vec::new(), dot: (size.0.min(size.1) as f32 / 270.0).max(1.4) }
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
@@ -180,7 +181,7 @@ mod tests {
         let all: std::collections::BTreeSet<_> = LETTERS.iter().collect();
         assert_eq!(all.len(), 95, "two characters look the same");
         assert!(LETTERS.iter().flatten().all(|row| *row < 32));
-        let mut flat = Flat::new(240);
+        let mut flat = Flat::new((320, 240));
         flat.text(0.0, 0.0, "é", [1.0; 4]);
         assert!(!flat.rects.is_empty(), "an unknown character is still visible");
     }

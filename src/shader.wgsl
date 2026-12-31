@@ -126,6 +126,27 @@ fn block(uv: vec2f, size: vec2f, shift: f32) -> Block {
   return Block(floor(at), (0.5 - abs(fract(at) - 0.5)) * size);
 }
 
+// How far it is to the nearest crack. Cracks run between cells of all sizes and are bent, so none is straight.
+fn crack(uv: vec2f) -> f32 {
+  let p = uv + 0.16 * vec2f(cloud(uv * 5.0), cloud(uv * 5.0 + 31.0)) + 0.05 * vec2f(cloud(uv * 17.0), cloud(uv * 17.0 + 9.0));
+  let i = floor(p);
+  var near = vec2f(9.0);
+  var first = 9.0;
+  for (var k = 0; k < 9; k++) {
+    let c = i + vec2f(f32(k % 3 - 1), f32(k / 3 - 1));
+    let to = c + 0.1 + 0.8 * vec2f(chance(c), chance(c + 57.0)) - p;
+    if (dot(to, to) < first) { first = dot(to, to); near = to; }
+  }
+  var edge = 9.0;
+  for (var k = 0; k < 25; k++) {
+    let c = i + vec2f(f32(k % 5 - 2), f32(k / 5 - 2));
+    let to = c + 0.1 + 0.8 * vec2f(chance(c), chance(c + 57.0)) - p;
+    let way = to - near;
+    if (dot(way, way) > 0.0001) { edge = min(edge, dot(0.5 * (near + to), normalize(way))); }
+  }
+  return edge;
+}
+
 // What a pattern does here: how bright, and how high above the surface. Sizes are in world units, so big and small things match.
 fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   if (kind < 0.5) { return vec2f(1.0, 0.0); }
@@ -170,6 +191,25 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
     let blades = cloud(uv * vec2f(22.0, 13.0)) * (1.0 - far) + 0.5 * far;
     let tufts = cloud(uv * 3.0);
     return vec2f(0.55 + 0.35 * blades + 0.3 * cloud(uv * 0.7) + 0.15 * tufts, (blades * 0.004 + tufts * 0.03) * (1.0 - far));
+  }
+  if (kind > 8.5) {
+    // Snow, ice, sand, stone: patches, soft bumps and fine grains.
+    let patches = cloud(uv * 1.3) * 0.6 + cloud(uv * 3.1 + 5.0) * 0.4;
+    let bumps = cloud(uv * 7.0) * 0.6 + cloud(uv * 15.0 + 3.0) * 0.4;
+    let grains = chance(floor(uv * 60.0)) * (1.0 - far);
+    var bright = 0.8 + 0.22 * patches + 0.08 * bumps + 0.06 * grains;
+    var high = (0.05 * patches + 0.022 * bumps) * (1.0 - far);
+    if (kind > 9.5) {
+      // Broken: wide cracks with thin ones between them, and a pale edge where it splinters.
+      let wide = crack(uv * 1.15 + 3.0) / 1.15;
+      let thin = crack(uv * 2.9 + 11.0) / 2.9;
+      let thick = 0.012 + 0.03 * cloud(uv * 2.0 + 20.0);
+      let soft = max(blur.x, blur.y);
+      let open = min(smoothstep(thick - soft, thick + 0.012 + soft, wide), mix(0.6, 1.0, smoothstep(0.004 - soft, 0.012 + soft, thin)));
+      bright = mix(0.16, bright * mix(1.12, 0.9, smoothstep(thick, thick + 0.12, wide)), open);
+      high += open * 0.03 * (1.0 - far);
+    }
+    return vec2f(bright, high);
   }
   // Water: waves that go different ways.
   let t = g.sunlight.w;

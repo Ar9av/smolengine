@@ -19,6 +19,7 @@ To see it, film a play and open the picture:
     "tree": { "shape": "cylinder .35 4", "body": "fixed", "color": "#2f5b3c", "parts": [
       { "shape": "cylinder .22 1.4", "at": [0, -1.3, 0], "color": "#5a4030" },
       { "shape": "cone 1.4 1.8", "at": [0, 0, 0] }, { "shape": "cone 1.1 1.6", "at": [0, 0.9, 0] }, { "shape": "cone .8 1.4", "at": [0, 1.8, 0] }] },
+    "stone": { "shape": "rock 1.2 .8 1", "body": "fixed", "color": "#8a8494", "pattern": "grain" },
     "tent": { "shape": "box 3 2 3.4", "body": "fixed", "color": "#c8683c", "parts": [
       { "shape": "roof 3.4 2 3", "turn": 90 }, { "shape": "roof .2 1.5 1.4", "at": [0, -0.2, 1.65], "turn": 90, "color": "#ffd9a0", "glow": 0.8 }] },
     "fire": { "shape": "cylinder .5 .5", "body": "fixed", "color": "#ff9a3c", "glow": 3, "light": 9, "bright": 1.6, "parts": [
@@ -33,6 +34,7 @@ To see it, film a play and open the picture:
   "levels": { "camp": [
     { "kind": "ground", "at": [0, -0.5, 0] }, { "kind": "path", "at": [0, -0.48, 0] },
     { "kind": "tree", "at": [-5, 2, -4] }, { "kind": "tree", "at": [5.5, 2, -5], "size": 1.3 }, { "kind": "tree", "at": [7, 2, 1], "color": "#3d6b3a" },
+    { "kind": "stone", "at": [-2, 0.3, -3] }, { "kind": "stone", "at": [4.5, 0.3, 1.6], "turn": 110, "size": 1.4 },
     { "kind": "tent", "at": [-4, 1, 0], "turn": 60 }, { "kind": "fire", "at": [2.5, 0.25, -1] },
     { "kind": "zone", "at": [2.5, 0.05, -1] }, { "kind": "player", "at": [0, 0.8, 1.5] }
   ] },
@@ -48,11 +50,14 @@ What makes the difference:
 
 - A floor with a pattern that goes past the edges of the picture, and things around the place where one plays.
 - Everything that matters is made of 3 to 8 `parts` in 2 or 3 colors. What one plays is bright and at least a tenth of the picture high: move the camera closer.
-- Danger and progress shown at the thing itself, with a ring or a color, not only as text.
+- Danger and progress shown at the thing itself, with a ring or a color, not only as text. Danger is red or orange; blue and white read as safe.
+- Nothing plain and large: floors, walls, ice, sand and stone get a pattern. Rocks, icebergs and rubble are 2 or 3 `rock` parts of different sizes, not cones and boxes. Tiles with corners are one `prism`, not crossed boxes.
+- Things of one kind next to each other look stamped. Give each another `turn` (for a `prism 6`, steps of 60) and a slightly different `color`.
+- Nothing tall between the camera and the place where the player starts, and nothing important behind the texts at the top.
 - At night: a dark blue `sky`, `sunlight` around `#3a4a78` so that nothing gets lost, and warm lights that overlap. Orange light, `#ffb060`, on stone that is a little red or violet, `#8a7884`, looks warm; yellow light on brown or gray stone looks like mud. By day leave `sunlight` alone.
 - From a high camera one sees the tops. A lamp's cap must be narrower than its bulb, and a hat narrower than the shoulders; put faces high and toward the camera. A body is wider at the bottom, a head clearly smaller, each in its own color.
 - `glow` over 0.4 takes away the shading, so only small parts such as eyes, bulbs and windows get more.
-- Hints at the `bottom`, where they hide nothing that matters.
+- One hint at the `bottom`, in one line, not a stack of them. Empty its text once the player has done it.
 - Look at one moment large with `--at` before it is finished: can you tell at once what each thing is?
 
 ## The scene: `look` in game.json
@@ -83,13 +88,15 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 | `size` | 0 to 100, default 1 | drawn that much larger; what others touch stays |
 | `opacity` | 0 to 1, default 1 | 0.5 is like colored glass, 0 cannot be seen |
 | `arc` | 0 to 1, default 1 | how far its rings go around: 0.25 is a quarter |
-| `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `grass`, `water`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves |
+| `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `grass`, `water`, `grain`, `cracks`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves. `grain` is for snow, ice, sand and stone; `cracks` for what is about to break |
 | `rough` | 0 to 1, default 0.7 | 0.1 is polished, 1 is chalk |
 | `metal` | 0 to 1, default 0 | mirrors the sky in its own color |
 
 A level can give one thing its own first seven. Rules read and set them too: `me.color = "#ff5a5a"; me.glow = 3; me.opacity -= 0.02; me.arc = me.fill;`
 
-`parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. `at` is the middle of every shape, also of a dome, which is as high as its radius: on a `cylinder .5 .6` at 0, a `dome .5` sits at 0.3 + 0.25 = 0.55. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up.
+`parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. `at` is the middle of every shape, also of a dome, which is as high as its radius: on a `cylinder .5 .6` at 0, a `dome .5` sits at 0.3 + 0.25 = 0.55. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up. `rock` fills the box of its three sizes, and other sizes give another stone. A corner of a `prism` points at the viewer; `prism 6` with radius 1 is 1.73 wide from side to side.
+
+Rules cannot change a pattern. When ice breaks, put another kind in its place: `create("cracked", me.x, me.y, me.z); remove(me);`
 
 ## Models
 
@@ -103,7 +110,7 @@ A level can give one thing its own first seven. Rules read and set them too: `me
 
 - A bar: `{ "text": "health", "bar": "health", "of": 5, "at": "top right" }` is full when the `game` field `health` is 5, and red when little is left.
 - A button: `{ "text": "Jump", "button": "jump", "at": "bottom right" }`. A click on it holds the control `jump`, so rules, plays and `find` treat it like the key. Phones get a stick and buttons by themselves.
-- The end: `win("You kept {wood} logs")` and `lose("why")` darken the game and show a title, that text, and how to play again. `"end": { "won": "Good morning", "lost": "Too cold" }` in game.json changes the titles. Do not build your own end screen.
+- The end: `win("You kept {wood} logs")` and `lose("why")` show a panel at the top with a title, that text, and how to play again, and in a game for two also when the other one has left. It covers the upper third, so bring the winner to the middle first. `"end": { "won": "Good morning", "lost": "Too cold" }` in game.json changes the titles. Do not build your own end screen.
 
 ## Limits
 

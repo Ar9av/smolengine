@@ -133,7 +133,14 @@ impl Screen {
             Timeout | Occluded | Validation => return false,
         };
         if new {
-            let extra = Extra { labels, alarm: live.alarm(), paused: live.paused, after: live.after, ..Extra::default() };
+            let extra = Extra {
+                labels,
+                alarm: live.alarm(),
+                paused: live.paused,
+                after: live.after,
+                note: live.note.clone(),
+                ..Extra::default()
+            };
             self.renderer.draw(&live.game, &live.sim.world(), (self.config.width, self.config.height), &extra);
         }
         self.renderer.show(&frame.texture.create_view(&Default::default()));

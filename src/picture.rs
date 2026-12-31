@@ -38,6 +38,8 @@ pub struct Extra {
     pub touch: bool,
     /// Ticks since the game was over. The world stands still then, but its last sparks go on.
     pub after: u32,
+    /// One more line under the end of the game.
+    pub note: String,
 }
 
 /// How far the camera is moved by a shake.
@@ -111,7 +113,10 @@ fn upward(way: Vec3) -> Vec3 {
 fn view(eye: Vec3, target: Vec3, size: (u32, u32)) -> Mat4 {
     // Depth is coarse far from the eye, and finer when it need not begin so close.
     let near = ((eye - target).length() * 0.01).max(0.05);
-    let lens = directx::perspective(HALF_VIEW * 2.0, size.0 as f32 / size.1 as f32, near, 50_000.0);
+    // An upright screen sees as much from left to right as others see from top to bottom, so nothing is cut off at its sides.
+    let wide = size.0 as f32 / size.1 as f32;
+    let half = (HALF_VIEW.tan() / wide.min(1.0)).atan();
+    let lens = directx::perspective(half * 2.0, wide, near, 50_000.0);
     lens * look_at_mat4(eye, target, upward(target - eye))
 }
 
@@ -310,7 +315,7 @@ const PAD: f32 = 5.0;
 
 /// Where each line of the HUD is: left, top, width and height of its box in pixels. Lines without a text have none.
 fn places(game: &Game, w: &World, size: (u32, u32), caption: bool) -> Vec<Option<[f32; 4]>> {
-    let flat = Flat::new(size.1);
+    let flat = Flat::new(size);
     let (wide, high, d) = (size.0 as f32, size.1 as f32, flat.dot);
     let edge = 4.0 * d;
     // A caption has the lowest line for itself.
@@ -363,7 +368,7 @@ pub fn button_at(game: &Game, w: &World, size: (u32, u32), (x, y): (f32, f32)) -
 
 /// Everything flat that lies over the game.
 fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extra: &Extra) -> Flat {
-    let mut flat = Flat::new(size.1);
+    let mut flat = Flat::new(size);
     let (wide, high, d) = (size.0 as f32, size.1 as f32, flat.dot);
     if extra.labels {
         labels(game, w, target, view, (wide, high), &mut flat);
@@ -393,7 +398,7 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
         }
     }
     if !extra.labels {
-        end(game, w, (wide, high), extra, &mut flat);
+        end(game, w, size, extra, &mut flat);
     }
     if !extra.caption.is_empty() {
         flat.plate(edge, high - edge - 7.0 * d, &extra.caption, WHITE);
@@ -415,7 +420,8 @@ fn seen(color: u32) -> [f32; 4] {
 }
 
 /// Over the game when it is over or stands still: what happened, and how to go on.
-fn end(game: &Game, w: &World, (wide, high): (f32, f32), extra: &Extra, flat: &mut Flat) {
+fn end(game: &Game, w: &World, size: (u32, u32), extra: &Extra, flat: &mut Flat) {
+    let (wide, high) = (size.0 as f32, size.1 as f32);
     let words = |text: &str| fill(text, &game.fields, &w.game);
     let (title, more, color) = match &w.over {
         _ if extra.paused => ("Paused".to_string(), String::new(), WHITE),
@@ -435,11 +441,28 @@ fn end(game: &Game, w: &World, (wide, high): (f32, f32), extra: &Extra, flat: &m
     // The title is as large as fits.
     let large = (small * 3.0).min(small * most / flat.width(&title).max(1.0));
     flat.dot = small * 1.25;
-    let lines = if more.trim().is_empty() { Vec::new() } else { wrap(&more, (most / flat.width("n")) as usize) };
+    let texts = [more, extra.note.clone()];
+    let lines: Vec<String> =
+        texts.iter().filter(|t| !t.trim().is_empty()).flat_map(|t| wrap(t, (most / flat.width("n")) as usize)).collect();
+    let longest = lines.iter().map(|l| flat.width(l)).fold(0.0, f32::max);
     let (step, pill) = (HIGH * flat.dot, 18.0 * small);
     let all = 7.0 * large + 6.0 * small + lines.len() as f32 * step + 6.0 * small + pill;
-    flat.rect(0.0, 0.0, wide, high, [0.01, 0.01, 0.03, 0.7]);
-    let mut y = ((high - all) / 2.0).round();
+    flat.rect(0.0, 0.0, wide, high, [0.01, 0.01, 0.03, 0.2]);
+    flat.dot = large;
+    let title_wide = flat.width(&title);
+    flat.dot = small;
+    let long = flat.width(&hint) + 16.0 * small;
+    // The camera looks at who has won, so the panel stays above the middle, below what the game shows at the top.
+    let (side, edge) = (16.0 * small, 9.0 * small);
+    let panel = title_wide.max(longest).max(long) + 2.0 * side;
+    let (left, right) = ((wide - panel) / 2.0, (wide + panel) / 2.0);
+    let above = game.hud.iter().zip(places(game, w, size, false)).filter(|(h, _)| h.at.starts_with("top"));
+    let hits = above.filter_map(|(_, p)| p).filter(|p| p[0] < right && left < p[0] + p[2]);
+    let top = hits.map(|p| p[1] + p[3]).fold(0.0, f32::max) + 6.0 * small;
+    let mut y = (top + edge).min((high - all) / 2.0).round();
+    let at = [left.round(), y - edge, panel.round(), (all + 2.0 * edge).round()];
+    flat.round(at, 8.0 * small, [0.03, 0.035, 0.08, 0.9]);
+    flat.frame(at, 8.0 * small, [color[0], color[1], color[2], 0.45]);
     let line = |flat: &mut Flat, dot: f32, y: f32, text: &str, color| {
         flat.dot = dot;
         flat.text((wide - flat.width(text)) / 2.0, y, text, color);
@@ -452,7 +475,6 @@ fn end(game: &Game, w: &World, (wide, high): (f32, f32), extra: &Extra, flat: &m
     }
     y += 6.0 * small;
     flat.dot = small;
-    let long = flat.width(&hint) + 16.0 * small;
     let at = [((wide - long) / 2.0).round(), y, long, pill];
     flat.round(at, 6.0 * small, DARK);
     flat.frame(at, 6.0 * small, [color[0], color[1], color[2], 0.8]);

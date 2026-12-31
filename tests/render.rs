@@ -254,6 +254,18 @@ fn labels_reach_behind_the_camera_and_can_be_many() {
 }
 
 #[test]
+fn an_upright_screen_shows_the_sides_too() {
+    let sides = r#"{ "kind": "red", "at": [-3, 0, 0] }, { "kind": "red", "at": [3, 0, 0] }"#;
+    let g = game(r##", "sky": "#0000ff""##, BOX, sides, "");
+    let Ok(mut r) = pollster::block_on(Renderer::offscreen(&g)) else { return };
+    r.draw(&g, &Sim::new(&g, 1, 0).unwrap().world(), (180, 320), &Extra::default());
+    let p = r.pixels().unwrap();
+    // The view is 8.3 wide here, as it is high on other screens.
+    let red = |x: f32| p[(160 * 180 + ((0.5 + x / 8.3) * 180.0) as usize) * 4] > 100;
+    assert_eq!([-3.0, 0.0, 3.0].map(red), [true, false, true]);
+}
+
+#[test]
 fn a_caption_does_not_cover_the_text_of_the_game() {
     // The game's text is all blocks of white at the bottom left, and the caption is empty dark space.
     let g = game("", BOX, r#"{ "kind": "red", "at": [90, 0, 0] }"#, r#"{ "text": "MMMMMM", "at": "bottom left" }"#);
