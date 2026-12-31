@@ -1,0 +1,5 @@
+# The same bytes everywhere: guides and games are built into the program.
+* text=auto eol=lf
+*.png binary
+*.glb binary
+*.wav binary

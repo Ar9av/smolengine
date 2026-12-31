@@ -7,6 +7,8 @@ fn the_guide_stays_short() {
     assert!(words <= 1000, "{words} words");
 }
 
+/// Of the Mac program. On other systems, cargo also lists what those need to build it.
+#[cfg(target_os = "macos")]
 #[test]
 fn the_packages_stay_few() {
     let tree =
@@ -65,6 +67,10 @@ fn the_command_line_fails_when_something_is_wrong() {
         &["play", "games/starter", "win", "--film", "--labels"],
         &["play", "games/starter", "win", "--film", "no/such/folder/a.png"],
     ] {
+        // Without graphics there is no film, and words instead.
+        if cfg!(target_env = "musl") && bad.contains(&"no/such/folder/a.png") {
+            continue;
+        }
         assert!(!run(bad), "{bad:?}");
     }
 }

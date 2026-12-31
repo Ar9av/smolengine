@@ -184,7 +184,7 @@ fn run_window(folder: &str, level: Option<&str>, host: bool) -> Result<bool, Vec
         live.new_game(seed);
     }
     let load: Load = Box::new(load);
-    window::run(live, Some(load).filter(|_| !host)).map(|()| true)
+    window::run(live, (!host).then_some(load)).map(|()| true)
 }
 
 #[cfg(target_env = "musl")]
