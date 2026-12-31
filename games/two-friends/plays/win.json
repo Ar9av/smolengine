@@ -1,0 +1,1 @@
+{ "input": "hold right 29; hold right2 96; hold jump2,right2 69; hold right 48; hold jump,right 118; hold right2 49", "until": ["open && ember.x > -3", "moss.x > 7", "ember.x > 11", "won"] }

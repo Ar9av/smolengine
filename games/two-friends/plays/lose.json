@@ -1,0 +1,1 @@
+{ "input": "hold right 9s; hold right2 9s", "until": "over", "expect": ["lost == \"the night is over\""], "ticks": 3700 }

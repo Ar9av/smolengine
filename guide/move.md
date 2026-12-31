@@ -69,3 +69,9 @@ fn lift_tick(g, me) {
 ## Lifts
 
 A `moving` body goes where its speed says and carries characters: `me.vy = cos(tick() / 40.0);`. A jump from a lift rises as high as from the floor, measured from where it began, unless the lift is faster than the jump.
+
+## Two players
+
+A second player is only more controls: `"left": "A", "left2": "Left"`. Rules ask `held("left2")`, plays write `hold right 0-90; hold right2 30-60`. Name both in the goals of `find`, because it follows only one of them by itself: `find games/two-friends "open && ember.x > -3" "moss.x > 7" "won"`.
+
+`smolengine run <folder> --host` waits for a second computer, and `smolengine join <address>` there needs no files. The keys of who joins become `left2` and so on by themselves; without such controls, both move the same thing. `smolengine join <address> "hold right 5s"` plays along without a window. Nothing in the rules is different.

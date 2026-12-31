@@ -31,9 +31,9 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# Rules take most of each tick. This makes games run twice as fast for 0.8 MB, which small servers need.
+# Rules take most of each tick. This makes games run twice as fast for 0.75 MB, which small servers need. Level 3 is not faster.
 [profile.release.package.rhai]
-opt-level = 3
+opt-level = 2
 
 # Physics is too slow to test without optimising it.
 [profile.dev.package."*"]

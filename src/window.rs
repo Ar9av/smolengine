@@ -1,7 +1,7 @@
 //! The window: shows the renderer's picture, passes on keys, and looks for changed files.
 
 use crate::audio::Mixer;
-use crate::live::{Files, Live};
+use crate::live::Live;
 use crate::render::{Extra, Renderer, button_at, instance, open};
 use crate::sim::What;
 use crate::speaker;
@@ -21,23 +21,16 @@ const LOOK: Duration = Duration::from_millis(250);
 pub type Texts = (String, String, String);
 
 /// Gives them, or why they cannot be read.
-type Load = Box<dyn Fn() -> Result<Texts, Vec<String>>>;
+pub type Load = Box<dyn Fn() -> Result<Texts, Vec<String>>>;
 
-/// Opens the game in a window and returns when it is closed.
-pub fn run(
-    load: impl Fn() -> Result<Texts, Vec<String>> + 'static,
-    files_of: Files,
-    level: Option<&str>,
-) -> Result<(), Vec<String>> {
-    let files = load()?;
-    let live = Live::open(&files.0, &files.1, level, files_of)?;
-    // Again, because only now it is known which models and sounds there are.
-    let files = load()?;
+/// Opens the game in a window and returns when it is closed. With `load`, it takes over changed files.
+pub fn run(live: Live, load: Option<Load>) -> Result<(), Vec<String>> {
+    let files = load.as_ref().map(|l| l()).transpose()?.unwrap_or_default();
     let mixer = Arc::new(Mutex::new(Mixer::default()));
     let now = Instant::now();
     let mut app = App {
         live,
-        load: Box::new(load),
+        load,
         files,
         looked: now,
         before: now,
@@ -63,7 +56,7 @@ struct Screen {
 
 struct App {
     live: Live,
-    load: Load,
+    load: Option<Load>,
     files: Texts,
     looked: Instant,
     before: Instant,
@@ -158,7 +151,7 @@ impl App {
         }
         self.looked = Instant::now();
         // An editor may be writing at this moment. If the files are really gone, the game simply goes on.
-        let Ok(files) = (self.load)() else { return };
+        let Some(Ok(files)) = self.load.as_ref().map(|l| l()) else { return };
         if files == self.files {
             return;
         }

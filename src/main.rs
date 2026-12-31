@@ -1,11 +1,18 @@
 //! The command line. Only this file reads the disk.
 
+use smolengine::describe::describe;
 use smolengine::feel::feel;
 use smolengine::find::{Search, find};
+use smolengine::net;
 use smolengine::run::{Play, Report, check_game, play};
 use smolengine::vary;
 use smolengine::why::why;
 use smolengine::world::{Game, unknown};
+#[cfg(not(target_env = "musl"))]
+use smolengine::{
+    live::Live,
+    window::{self, Load},
+};
 use std::io::{Read, Write};
 #[cfg(not(target_env = "musl"))]
 use std::{cell::RefCell, collections::BTreeSet};
@@ -66,6 +73,11 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
 
   smolengine run <folder>                 play it in a window; --level cave starts there
       It reloads when you save. F1 shows names, F5 starts again.
+
+  smolengine run <folder> --host          wait for a second computer in the same game
+  smolengine join <address>               be the second player there; the game comes from the other computer
+  smolengine join <address> \"hold right 2s\"
+                                          the same without a window
 
   smolengine export <folder> <where>      a program to give to people, for the system this runs on
 
@@ -136,7 +148,7 @@ fn show(r: &Report, out: &mut Out) {
 use smolengine::film::{Film, film as filmed};
 
 #[cfg(not(target_env = "musl"))]
-fn run_window(folder: &str, level: Option<&str>) -> Result<bool, Vec<String>> {
+fn run_window(folder: &str, level: Option<&str>, host: bool) -> Result<bool, Vec<String>> {
     // The models and sounds that were asked for, to notice when one of them changes.
     let used = Rc::new(RefCell::new(BTreeSet::new()));
     let load = {
@@ -154,12 +166,30 @@ fn run_window(folder: &str, level: Option<&str>) -> Result<bool, Vec<String>> {
             asset(&folder, path)
         })
     };
-    smolengine::window::run(load, files, level).map(|()| true)
+    let first = read(folder)?;
+    // Both computers would have to change the game in the same tick, so it stays as it is.
+    let live = if host {
+        net::host(&first.game, &first.rules, level, files, |s| println!("{s}"))?
+    } else {
+        Live::open(&first.game, &first.rules, level, files)?
+    };
+    let load: Load = Box::new(load);
+    window::run(live, Some(load).filter(|_| !host)).map(|()| true)
 }
 
 #[cfg(target_env = "musl")]
-fn run_window(folder: &str, _: Option<&str>) -> Result<bool, Vec<String>> {
+fn run_window(folder: &str, _: Option<&str>, _: bool) -> Result<bool, Vec<String>> {
     Err(vec![format!("this build has no graphics; smolengine play {folder} tells in words what happens")])
+}
+
+#[cfg(not(target_env = "musl"))]
+fn join_window(address: &str) -> Result<bool, Vec<String>> {
+    window::run(net::join(address)?, None).map(|()| true)
+}
+
+#[cfg(target_env = "musl")]
+fn join_window(address: &str) -> Result<bool, Vec<String>> {
+    Err(vec![format!("this build has no graphics; write the keys too: smolengine join {address} \"hold right 2s\"")])
 }
 
 /// The game of an exported program lies beside it, and in an app of a Mac in its own folder.
@@ -415,10 +445,24 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
         }
         Some("play") => run_plays(&args[1..], out),
         Some("find") => run_find(&args[1..], out),
-        Some("run") => match &args[1..] {
-            [folder] => run_window(folder, None),
-            [folder, flag, level] if flag == "--level" => run_window(folder, Some(level)),
-            _ => Err(vec!["write: smolengine run <folder>, or smolengine run <folder> --level cave".into()]),
+        Some("run") => {
+            let host = args.iter().any(|a| a == "--host");
+            match &args[1..].iter().filter(|a| *a != "--host").map(String::as_str).collect::<Vec<_>>()[..] {
+                [folder] => run_window(folder, None, host),
+                [folder, "--level", level] => run_window(folder, Some(level), host),
+                _ => Err(vec!["write: smolengine run <folder>, and if you like --level cave or --host after it".into()]),
+            }
+        }
+        Some("join") => match &args[1..] {
+            [address] => join_window(address),
+            [address, keys] => {
+                let mut live = net::join(address)?;
+                net::play_along(&mut live, keys)?;
+                let w = live.sim.world();
+                say!(out, "{}\nworld hash {:016x}", describe(&live.game, &w).trim_end(), w.hash());
+                Ok(true)
+            }
+            _ => Err(vec!["write: smolengine join <address>, or smolengine join <address> \"hold right 2s\"".into()]),
         },
         Some("export") => match &args[1..] {
             [folder, to] => export(folder, to, out).map(|()| true),
@@ -433,7 +477,7 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             Ok(true)
         }
         Some("check") => Err(vec!["write: smolengine check <folder>".into()]),
-        Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play", "find", "run", "export", "mcp"])]),
+        Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play", "find", "run", "join", "export", "mcp"])]),
     }
 }
 
@@ -442,7 +486,7 @@ fn main() -> ExitCode {
     let mut out = Out::default();
     #[cfg(not(target_env = "musl"))]
     let done = match packed().filter(|_| args.is_empty()) {
-        Some(game) => run_window(&game, None),
+        Some(game) => run_window(&game, None, false),
         None => command(&args, &mut out),
     };
     #[cfg(target_env = "musl")]

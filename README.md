@@ -14,7 +14,7 @@
 - **Say the result, not the numbers.** `jump(me, "jump", 1.6)` rises exactly 1.6 units and forgives a press that is 0.1 s early or late. Then `play` measures what really happened: `player jumped at tick 50 from (2.17, 0.81, 0): rose 1.6, crossed 3.25, landed on floor at tick 88, 1 higher`.
 - **Mistakes are loud.** A misspelled field, action or rule is an error that says what you probably meant.
 - **Few calls, small guide.** An agent gets three tools: `guide`, `check` and `play`. It edits files the way it already does.
-- **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. Every winning play in [games](games) was found like this.
+- **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. The winning plays of all games below but the starter were found like this.
 - **Questions have tools.** `--why score` names the rule that changed a number, `--vary player.jump=1.2,1.6` compares values, and `--feel` tells which keys answer late and what happens without a sound.
 - **Small is tested.** Package count and guide length have limits that fail `cargo test`. Program size, memory and speed have limits that fail [tests/limits.sh](tests/limits.sh).
 - **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one 5 MB file to copy, and a play ends in exactly the same world there as on a Mac or on the web.
@@ -42,6 +42,15 @@ Give a game to people. On a Mac this makes an app, elsewhere a folder with a pro
 smolengine export games/last-light ~/Desktop
 ```
 
+Play with somebody on another computer. The first line waits, the second goes there, and the game itself comes over the network:
+
+```
+smolengine run games/two-friends --host
+smolengine join 192.168.1.20
+```
+
+Only keys travel, because worlds with the same keys end the same everywhere. Any game works: without controls for a second player, both move the same thing. An agent or a server joins without a window: `smolengine join 192.168.1.20 "hold right 5s"`. Port 7777 has no password and no encryption, so use it in a network that you trust, or through an SSH tunnel.
+
 For a small server, build one file on your own computer and copy it over. Nothing needs to be installed or compiled there:
 
 ```
@@ -63,6 +72,7 @@ Each is two text files. They are different on purpose, to find out what the engi
 | [topple](games/topple) | Aiming at towers that really fall |
 | [marble](games/marble) | Rolling, where stopping takes time |
 | [blocks](games/blocks) | A grid without any physics |
+| [two-friends](games/two-friends) | Two players who need each other, on one keyboard or on two computers |
 | [starter](games/starter) | The smallest one, to copy |
 
 ## What exists
@@ -79,6 +89,7 @@ Each is two text files. They are different on purpose, to find out what the engi
 | [find.rs](src/find.rs) | Searches for the keys that make something true |
 | [why.rs](src/why.rs), [vary.rs](src/vary.rs), [feel.rs](src/feel.rs) | Which rule changed a value, which number is best, and what feels late or silent |
 | [mcp.rs](src/mcp.rs) | The three tools for agents |
+| [net.rs](src/net.rs) | A second computer in the same game |
 | [model.rs](src/model.rs) | Reads `.glb` models |
 | [describe.rs](src/describe.rs) | The world in words |
 | [render.rs](src/render.rs), [shader.wgsl](src/shader.wgsl), [text.rs](src/text.rs) | Draws a world: shadows, glow, fog, lights, patterns, text and labels. Every shader is built before the first frame |
@@ -91,7 +102,7 @@ Each is two text files. They are different on purpose, to find out what the engi
 |---|---|---|
 | Mac program, stripped | 5.0 MB | 5 MB |
 | Linux program, one file | 4.8 MB | 6 MB |
-| Web build, gzipped | 1.36 MB | 1.5 MB |
+| Web build, gzipped | 1.34 MB | 1.5 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |

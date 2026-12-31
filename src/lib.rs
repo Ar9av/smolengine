@@ -12,6 +12,8 @@ pub mod find;
 pub mod live;
 pub mod mesh;
 pub mod model;
+#[cfg(not(target_family = "wasm"))]
+pub mod net;
 pub mod play;
 /// Drawing needs a graphics card, which small servers and their static Linux build do not have.
 #[cfg(not(target_env = "musl"))]

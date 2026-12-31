@@ -1,5 +1,7 @@
 //! A game that a person plays while its files change. It knows nothing about windows, so all of it can be tested.
 
+#[cfg(not(target_family = "wasm"))]
+use crate::net::Next;
 use crate::play::{Keys, TICKS_PER_SECOND};
 use crate::sim::{Event, Sim};
 use crate::world::{Game, unknown};
@@ -32,6 +34,9 @@ pub struct Live {
     /// The control whose button on the screen is down.
     clicked: Option<usize>,
     files: Files,
+    /// Another computer in the same game.
+    #[cfg(not(target_family = "wasm"))]
+    pub link: Option<crate::net::Link>,
 }
 
 impl Live {
@@ -59,6 +64,8 @@ impl Live {
             after: 0,
             clicked: None,
             files,
+            #[cfg(not(target_family = "wasm"))]
+            link: None,
         })
     }
 
@@ -108,6 +115,25 @@ impl Live {
         self.due += if (ticks - whole).abs() < 0.06 { whole } else { ticks };
         while self.due >= 1.0 {
             self.due -= 1.0;
+            #[cfg(not(target_family = "wasm"))]
+            if self.link.is_some() {
+                let mut held = self.held();
+                held.extend(self.pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
+                let mut taken = false;
+                let went = self.tick(|| {
+                    taken = true;
+                    held
+                });
+                if taken {
+                    self.pressed.clear();
+                }
+                if !went {
+                    // The keys of the other computer are still on their way. Try again with the next picture.
+                    self.due = self.due.min(1.0) + 1.0;
+                    break;
+                }
+                continue;
+            }
             self.after = if self.sim.world().over.is_some() { self.after + 1 } else { 0 };
             if self.mistake.is_empty() {
                 let mut held = self.held();
@@ -121,8 +147,37 @@ impl Live {
         std::mem::take(&mut self.sim.shared.events.borrow_mut())
     }
 
+    /// One tick together with the other computer. False when its keys are not here yet.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn tick(&mut self, held: impl FnOnce() -> Vec<String>) -> bool {
+        let Some(link) = self.link.as_mut().filter(|_| self.mistake.is_empty()) else { return true };
+        let controls: Vec<&str> = self.game.controls.iter().map(|c| c.0.as_str()).collect();
+        match link.next(held, &controls, || self.sim.world().hash()) {
+            Ok(Next::Wait) => return false,
+            Ok(Next::Again) => {
+                let level = self.sim.world().level;
+                self.start(self.game.clone(), level);
+            }
+            Ok(Next::Step(keys)) => {
+                self.after = if self.sim.world().over.is_some() { self.after + 1 } else { 0 };
+                if let Err(e) = self.sim.step(keys) {
+                    (self.mistake, self.broken) = (e, true);
+                }
+            }
+            // Whoever stays can go on alone after the end.
+            Err(_) if self.sim.world().over.is_some() => self.link = None,
+            Err(e) => self.mistake = e,
+        }
+        true
+    }
+
     /// Starts the level again, unless the files need a repair first.
     pub fn restart(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(link) = &mut self.link {
+            link.again = true;
+            return;
+        }
         if self.wrong_files {
             return;
         }

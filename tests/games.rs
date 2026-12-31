@@ -4,7 +4,7 @@ use smolengine::world::Game;
 use std::{fs, rc::Rc};
 
 /// A mistake for each game that an agent could make, and that a winning play must notice.
-const BREAK: [(&str, &str, &str); 7] = [
+const BREAK: [(&str, &str, &str); 8] = [
     ("biplane", "g.far >= g.goal", "g.far >= g.goal * 2"),
     ("blocks", "g.lines += 1", "g.lines += 0"),
     ("lanes", "me.lane = to;", "me.lane = 0;"),
@@ -12,6 +12,7 @@ const BREAK: [(&str, &str, &str); 7] = [
     ("marble", "x * me.top", "-x * me.top"),
     ("starter", "score += 1", "score += 0"),
     ("topple", "* me.power;", "* 5;"),
+    ("two-friends", "me.low + 3", "me.low + 0.5"),
 ];
 
 #[test]
