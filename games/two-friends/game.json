@@ -7,12 +7,19 @@
   "sounds": {"hop": "sine 300>560 .1", "gate": "noise .08 + sine 180>320 .25", "shut": "noise .08 + sine 320>160 .2", "home": "sine 440>880 .5", "late": "saw 300>60 .6"},
   "look": {"camera": [0, 3, 15], "follow": "eye", "sun": [-1, 2, 2], "sky": "#24304f", "fog": 60},
   "kinds": {
-    "ember": {"shape": "capsule .35 1.2", "color": "#ff8a4c", "glow": 0.6, "light": 3, "body": "character"},
-    "moss": {"shape": "capsule .35 1.2", "color": "#7ddc7a", "glow": 0.6, "light": 3, "body": "character"},
+    "ember": {"shape": "capsule .35 1.2", "color": "#ff8a4c", "glow": 0.6, "light": 3, "body": "character", "parts": [
+      {"shape": "capsule .35 1.2"},
+      {"shape": "sphere .08", "at": [-0.12, 0.22, 0.3], "color": "#1a1420", "glow": 0, "copies": 2, "step": [0.24, 0, 0]}]},
+    "moss": {"shape": "capsule .35 1.2", "color": "#7ddc7a", "glow": 0.6, "light": 3, "body": "character", "parts": [
+      {"shape": "capsule .35 1.2"},
+      {"shape": "sphere .08", "at": [-0.12, 0.22, 0.3], "color": "#1a1420", "glow": 0, "copies": 2, "step": [0.24, 0, 0]}]},
     "eye": {"body": "none"},
     "plate": {"shape": "box 1.6 .12 3", "color": "#ffd34d", "glow": 0.8, "body": "none"},
     "gate": {"shape": "box .5 4 3", "color": "#8a93b8", "metal": 0.7, "rough": 0.35, "pattern": "stripes", "body": "moving", "fields": {"low": 0.0}},
-    "home": {"shape": "cone 1 2", "color": "#fff1c0", "glow": 2, "light": 8, "body": "none"},
+    "home": {"shape": "cone 1 2", "color": "#fff1c0", "glow": 2, "light": 8, "body": "none", "parts": [
+      {"shape": "box 1.8 1.2 1.8", "at": [0, -0.4, 0], "color": "#7a4f3a", "glow": 0, "pattern": "planks"},
+      {"shape": "roof 2.2 1 2.2", "at": [0, 0.7, 0], "color": "#b0503c", "glow": 0, "pattern": "tiles"},
+      {"shape": "box .5 .8 .1", "at": [0, -0.6, 0.9]}]},
     "step": {"shape": "box 2 1 3", "color": "#5b6187", "pattern": "bricks", "body": "fixed"},
     "floor": {"shape": "box 26 1 4", "color": "#4c5270", "pattern": "bricks", "body": "fixed"},
     "wall": {"shape": "box 1 8 4", "color": "#4c5270", "pattern": "bricks", "body": "fixed"}

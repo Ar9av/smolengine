@@ -267,6 +267,8 @@ fn effects_bars_and_buttons_are_drawn() {
     let differ = |p: Option<Vec<u8>>, from: &[u8]| p.unwrap().chunks(4).zip(from.chunks(4)).filter(|(a, b)| a != b).count();
     let changed = |p| differ(p, &plain);
     assert!(changed(Some(won.clone())) > 20_000, "the end is seen");
+    let said = see("g.score = 7; win(\"{score} left\");", 1, 0).unwrap();
+    assert_eq!(differ(see("g.score = 7; win(\"7 left\");", 1, 0), &said), 0, "the end text can name fields of the game");
     assert_eq!(changed(see("g.score = 7;", 9, 0)), 0);
     // Sparks begin inside the box and need a moment to come out.
     for (rule, soon) in [("burst(me);", 25), ("flash(me);", 3), ("squash(me, 0.5);", 3), ("shake(1);", 3)] {

@@ -10,7 +10,7 @@ fn plane_tick(g, me) {
   g.tank -= 1.0 / 60;
   if g.tank <= 0 { crash(me, "out of fuel"); }
   if me.y < 0.3 { crash(me, "hit the ground"); }
-  if g.far >= g.goal { sound("home"); win(); }
+  if g.far >= g.goal { sound("home"); win("The mail is there in time."); }
 }
 
 fn crash(me, why) { sound("crash"); burst(me); shake(0.5); lose(why); }

@@ -10,7 +10,7 @@ fn car_tick(g, me) {
   g.speed = (-me.vz * 6).to_int();
   g.time -= 1.0 / 60;
   if g.time <= 0 { sound("crash"); shake(0.3); lose("out of time"); }
-  if me.z < -340 { sound("flag"); flash(me); shake(0.2); win(); }
+  if me.z < -340 { sound("flag"); flash(me); shake(0.2); win(`With ${g.time.to_int()} seconds to spare.`); }
 }
 
 fn car_touch(g, me, other) {

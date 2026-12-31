@@ -1,10 +1,12 @@
 # Smolengine
 
-*smol + engine.* A tiny 3D game engine in Rust, made for AI agents to build games with.
+**Ask an agent for a 3D game. Get a link. Whoever opens it plays, together with you.**
 
-![Six small games: a candle in a cellar, a biplane, a car on a desert road, falling towers, a marble in a garden, and falling blocks](docs/games.png)
+![Six small games: a candle in a cellar, a biplane, a car on a desert road, falling towers, a marble in a garden, and two friends on their way home](docs/games.png)
 
-> **Status: early.** You can write, check, film, play and export games. The window is tested on a Mac only, and sound comes out only there. In a browser, every game runs with WebGL 2, on phones too.
+Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agents to build games with. A whole game is a few thousand letters, so it fits into its own link. No account, no upload, nothing to install for who plays.
+
+> **Status: early.** You can write, check, film, play, share and export games. In a browser every game runs with WebGL 2, on phones too. The window is tested on a Mac only, and sound outside of a browser comes out only there. No public player page exists yet: until then, `share` needs a page that you put on the web yourself, which takes the three lines below.
 
 ## The idea
 
@@ -36,36 +38,11 @@ cargo install --path .
 claude mcp add smolengine -- smolengine mcp
 ```
 
-Give a game to people. On a Mac this makes an app, elsewhere a folder with a program in it. It only runs on the kind of system that made it, and other Macs warn about an app that is not signed with an Apple certificate:
+Or make a program of it. On a Mac this makes an app, elsewhere a folder with a program in it. It only runs on the kind of system that made it, and other Macs warn about an app that is not signed with an Apple certificate:
 
 ```
 smolengine export games/last-light ~/Desktop
 ```
-
-Put a game on a web page. The first line builds the player once; the last one makes a folder of 1.1 MB for any web host. Keys, touch, sound, pause and mute come with it, and a play ends in the same world as on a Mac:
-
-```
-rustup target add wasm32-unknown-unknown
-sh web/build.sh
-smolengine export games/last-light page --web
-```
-
-Or put the whole game into a link. It comes after the `#`, so it never reaches a server, and one such page plays every game:
-
-```
-smolengine share games/last-light --at https://example.com/page/
-```
-
-Small games need 1,000 to 3,000 characters. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer.
-
-Play with somebody on another computer in the same network. The first line waits. The other one opens the address that it prints in a browser, also on a phone, and needs nothing else; or it goes there with the second line:
-
-```
-smolengine run games/two-friends --host
-smolengine join 192.168.1.20
-```
-
-Only keys travel, because worlds with the same keys end the same everywhere. Any game works: without controls for a second player, both move the same thing. Who loses the page or closes the lid can come back, and the level starts again. An agent or a server joins without a window: `smolengine join 192.168.1.20 "hold right 5s"`. Port 7777 has no password and no encryption, so use it in a network that you trust. For an SSH tunnel, also close the port in the firewall: the host listens to every network.
 
 For a small server, build one file on your own computer and copy it over. Nothing needs to be installed or compiled there:
 
@@ -75,6 +52,30 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --t
 ```
 
 [GUIDE.md](GUIDE.md) is all an agent needs to write a game. `smolengine guide` prints it, and `smolengine guide move`, `look` and `feel` print the details.
+
+## Give a game to people
+
+**As a link.** The first two lines build the player once. The third makes a folder of 1.1 MB for any web host, and that page plays every game:
+
+```
+rustup target add wasm32-unknown-unknown
+sh web/build.sh
+smolengine export games/last-light page --web
+smolengine share games/last-light --at https://example.com/page/
+```
+
+The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 3,000 characters. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
+
+A link can come from a stranger: a game cannot reach the page, your files or the network, and has limits for memory. One that computes without end can still make its tab hang until you close it.
+
+**Together.** For somebody on another computer in the same network. The first line waits. The other one opens the address that it prints in a browser, also on a phone, and needs nothing else; or it goes there with the second line:
+
+```
+smolengine run games/two-friends --host
+smolengine join 192.168.1.20
+```
+
+Only keys travel, because worlds with the same keys end the same everywhere. Any game works: without controls for a second player, both move the same thing. Who loses the page or closes the lid can come back, and the level starts again. An agent or a server joins without a window: `smolengine join 192.168.1.20 "hold right 5s"`. Port 7777 has no password and no encryption, so use it in a network that you trust. For an SSH tunnel, also close the port in the firewall: the host listens to every network.
 
 ## The games
 
@@ -105,7 +106,10 @@ Each is two text files. They are different on purpose, to find out what the engi
 | [find.rs](src/find.rs) | Searches for the keys that make something true |
 | [why.rs](src/why.rs), [vary.rs](src/vary.rs), [feel.rs](src/feel.rs) | Which rule changed a value, which number is best, and what feels late or silent |
 | [mcp.rs](src/mcp.rs) | The three tools for agents |
-| [net.rs](src/net.rs) | A second computer in the same game |
+| [net.rs](src/net.rs), [link.rs](src/link.rs) | A second computer in the same game: only keys travel |
+| [pack.rs](src/pack.rs) | A game as a link |
+| [web/](web) | The player for browsers |
+| [picture.rs](src/picture.rs) | What to draw, for the window and the browser alike |
 | [model.rs](src/model.rs) | Reads `.glb` models |
 | [describe.rs](src/describe.rs) | The world in words |
 | [render.rs](src/render.rs), [shader.wgsl](src/shader.wgsl), [text.rs](src/text.rs) | Draws a world: shadows, glow, fog, lights, patterns, text and labels. Every shader is built before the first frame |

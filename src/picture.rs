@@ -419,8 +419,8 @@ fn end(game: &Game, w: &World, (wide, high): (f32, f32), extra: &Extra, flat: &m
     let (title, more, color) = match &w.over {
         _ if extra.paused => ("Paused".to_string(), String::new(), WHITE),
         None => return,
-        Some(Over::Won) => (words(&game.end[0]), w.show.said.clone(), [1.0, 0.84, 0.45, 1.0]),
-        Some(Over::Lost(why)) => (words(&game.end[1]), why.clone(), [0.66, 0.74, 1.0, 1.0]),
+        Some(Over::Won) => (words(&game.end[0]), words(&w.show.said), [1.0, 0.84, 0.45, 1.0]),
+        Some(Over::Lost(why)) => (words(&game.end[1]), words(why), [0.66, 0.74, 1.0, 1.0]),
     };
     let key = if game.uses("Enter") { "F5" } else { "Enter" };
     let hint = match (extra.paused, extra.touch) {

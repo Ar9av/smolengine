@@ -67,7 +67,7 @@ fn land(g) {
     g.lines += 1;
     sound("line"); shake(0.15);
   }
-  if g.lines >= g.need { sound("win"); win(); } else { next(g); }
+  if g.lines >= g.need { sound("win"); win("The well is clear."); } else { next(g); }
 }
 
 fn cell_tick(g, me) { me.x = me.col; me.y = toward(me.y, me.row, 0.25); }

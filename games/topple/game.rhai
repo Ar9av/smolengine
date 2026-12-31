@@ -11,7 +11,7 @@ fn cannon_tick(g, me) {
     g.shots -= 1; g.wait = 0;
     sound("fire"); squash(me, 0.6); shake(0.3); burst(b);
   }
-  if g.left == 0 { sound("win"); win(); }
+  if g.left == 0 { sound("win"); win("And {shots} balls left."); }
   // The last ball gets six seconds to finish its work.
   if g.shots == 0 { g.wait += 1; }
   if g.wait > 360 { sound("lost"); lose("out of balls"); }

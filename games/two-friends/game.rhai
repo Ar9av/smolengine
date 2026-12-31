@@ -23,7 +23,7 @@ fn eye_tick(g, me) {
 
   g.time -= 1.0 / 60;
   if g.time <= 0 { sound("late"); lose("the night is over"); }
-  if a.x > 11 && b.x > 11 { sound("home"); for h in all("home") { burst(h); flash(h); } win(); }
+  if a.x > 11 && b.x > 11 { sound("home"); for h in all("home") { burst(h); flash(h); } win("Both are home before the night is over."); }
 }
 
 fn gate_start(g, me) { me.low = me.y; }

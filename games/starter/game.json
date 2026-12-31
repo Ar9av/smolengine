@@ -7,7 +7,9 @@
   "look": { "sun": [-1, 2, 1], "sky": "#1b2233", "fog": 40 },
   "budget": { "draws": 50, "triangles": 50000, "script": 20000 },
   "kinds": {
-    "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 1.6 } },
+    "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 1.6 } , "parts": [
+      { "shape": "capsule .4 1.6" },
+      { "shape": "box .6 .2 .3", "at": [0, 0.4, 0.3], "color": "#203040" }]},
     "coin": { "shape": "cylinder .3 .08", "color": "#ffd34d", "glow": 2, "body": "trigger" },
     "door": { "shape": "box 1.2 2.4 .3", "color": "#5ad1a0", "body": "trigger" },
     "floor": { "shape": "box 6 1 4", "color": "#4a5068", "pattern": "bricks", "body": "fixed" }

@@ -67,5 +67,5 @@ fn door_touch(g, me, other) {
 }
 
 fn lamp_touch(g, me, other) {
-  if other.kind == "courier" { sound("lamp"); flash(me); burst(me); shake(0.2); win(); }
+  if other.kind == "courier" { sound("lamp"); flash(me); burst(me); shake(0.2); win("The old lamp burns again."); }
 }

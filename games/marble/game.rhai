@@ -10,7 +10,7 @@ fn marble_tick(g, me) {
 
 fn marble_touch(g, me, other) {
   if other.kind == "gem" { g.gems += 1; sound("gem"); burst(other); flash(me); remove(other); }
-  if other.kind == "goal" && g.gems >= g.need { sound("goal"); burst(other); win(); }
+  if other.kind == "goal" && g.gems >= g.need { sound("goal"); burst(other); win("All gems, no scratch."); }
   if other.kind == "sweeper" {
     if tick() - me.bumped > 20 { sound("bump"); shake(0.15); }
     me.bumped = tick();

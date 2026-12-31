@@ -8,14 +8,20 @@
   "look": {"camera": [0, 9, 8], "follow": "marble", "sun": [-2, 4, 1], "sky": "#c7e3dc", "fog": 80},
   "kinds": {
     "marble": {"shape": "sphere .5", "color": "#3f7cff", "metal": 0.3, "rough": 0.08, "body": "dynamic", "friction": 0.6, "bounce": 0.2, "fields": {"push": 14.0, "top": 7, "bumped": -99}},
-    "gem": {"shape": "cone .3 .6", "color": "#ff5fa2", "glow": 2, "body": "trigger"},
+    "gem": {"shape": "cone .3 .6", "color": "#ff5fa2", "glow": 1.2, "body": "trigger", "parts": [
+      {"shape": "cone .3 .4", "at": [0, 0.2, 0]},
+      {"shape": "cone .3 .4", "at": [0, -0.2, 0], "turn": [180, 0, 0]}]},
     "sweeper": {"shape": "box 2.4 .8 .5", "color": "#e8574a", "body": "moving", "fields": {"speed": 2.5, "home": 0.0}},
     "goal": {"shape": "cylinder 1 .1", "color": "#7dff9a", "glow": 2, "light": 4, "body": "trigger"},
-    "lawn": {"shape": "box 8 1 8", "color": "#79b86a", "pattern": "checks", "body": "fixed"},
-    "path": {"shape": "box 3 1 8", "color": "#d9cba3", "pattern": "checks", "body": "fixed"},
-    "ramp": {"shape": "wedge 3 1.5 4", "color": "#d9cba3", "body": "fixed"},
+    "lawn": {"shape": "box 8 1 8", "color": "#79b86a", "pattern": "grass", "body": "fixed"},
+    "path": {"shape": "box 3 1 8", "color": "#d9cba3", "pattern": "cobbles", "body": "fixed"},
+    "ramp": {"shape": "wedge 3 1.5 4", "color": "#d9cba3", "pattern": "cobbles", "body": "fixed"},
     "curb": {"shape": "box .3 .6 8", "color": "#f5f1e6", "body": "fixed"},
-    "tree": {"shape": "cone 1.1 3", "color": "#3f7a4e", "rough": 1, "body": "fixed"}
+    "tree": {"shape": "cone 1.1 3", "color": "#3f7a4e", "rough": 1, "body": "fixed", "parts": [
+      {"shape": "cylinder .2 .8", "at": [0, -1.1, 0], "color": "#6a4a32"},
+      {"shape": "cone 1.1 1.4", "at": [0, -0.1, 0]},
+      {"shape": "cone .85 1.2", "at": [0, 0.5, 0]},
+      {"shape": "cone .6 1", "at": [0, 1.05, 0]}]}
   },
   "levels": {
     "garden": [
