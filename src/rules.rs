@@ -296,7 +296,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     for timed in [false, true] {
         let c = s.clone();
         let change = move |name: &str, v: Dynamic, seconds: Dynamic| -> Res<()> {
-            let which = SCENE.iter().position(|s| *s == name).ok_or_else(|| unknown("look", name, SCENE.into_iter()))?;
+            let which = SCENE.iter().position(|s| *s == name).ok_or_else(|| unknown("look", name, SCENE))?;
             let to = if which == 2 { [within("fog", &v, 0.0, 10000.0)?; 3] } else { linear(color(&v)?) };
             let ticks = (within("look", &seconds, 0.0, 600.0)? * TICKS_PER_SECOND as f32) as u32;
             let mut w = c.world.borrow_mut();
