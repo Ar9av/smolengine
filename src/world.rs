@@ -257,7 +257,10 @@ pub(crate) struct Reader {
     pub said: Vec<String>,
     /// Corners of all kinds so far.
     corners: usize,
-    textures: Vec<Texture>,
+    /// What each was called in the game, and what it is.
+    textures: Vec<(String, Texture)>,
+    /// By their files. None: something was wrong with it.
+    models: BTreeMap<String, Option<Mesh>>,
 }
 
 impl Reader {
@@ -267,7 +270,7 @@ impl Reader {
             return Err(vec![format!("{file}:{twice}")]);
         }
         let Json::Object(root) = root else { return Err(vec![format!("{file}: must be one {{ ... }} object")]) };
-        Ok((Self { file: file.to_string(), said: Vec::new(), corners: 0, textures: Vec::new() }, root))
+        Ok((Self { file: file.to_string(), said: Vec::new(), corners: 0, textures: Vec::new(), models: BTreeMap::new() }, root))
     }
 
     /// The value, if nothing was wrong.
@@ -375,10 +378,10 @@ impl Reader {
             if found.is_some() {
                 self.say(at, "has a pattern and a texture, and only one can be drawn");
             }
-            let new = self.texture(&format!("{at}.texture"), t, load);
+            let at = format!("{at}.texture");
+            found = Some(self.textured(&at, t.to_string(), |r| r.texture(&at, t, load)));
             // What the picture says about it counts, not the usual.
-            rough = if new.files[2].is_some() { 1.0 } else { rough };
-            found = Some(self.textures(at, vec![new])[0]);
+            rough = if t.get("rough").is_some() { 1.0 } else { rough };
         }
         [
             glow,
@@ -409,22 +412,38 @@ impl Reader {
         Texture { files, size: self.number(&format!("{at}.size"), v.get("size"), 1.0, 0.01, 1000.0) }
     }
 
-    /// Keeps textures, each only once, and gives the patterns that stand for them.
-    fn textures(&mut self, at: &str, new: Vec<Texture>) -> Vec<f32> {
-        let place = |t: Texture| {
-            let known = self.textures.iter().position(|k| *k == t);
-            TEXTURES
-                + known.unwrap_or_else(|| {
-                    self.textures.push(t);
-                    self.textures.len() - 1
-                }) as f32
-        };
-        let all = new.into_iter().map(place).collect();
-        if self.textures.len() > texture::MOST {
-            self.textures.truncate(texture::MOST);
+    /// The pattern that stands for a texture. Each is read only once: a small game could name a large picture very often.
+    fn textured(&mut self, at: &str, key: String, read: impl FnOnce(&mut Self) -> Texture) -> f32 {
+        let known = self.textures.iter().position(|t| t.0 == key);
+        if known.is_none() && self.textures.len() == texture::MOST {
             self.say(at, format!("a game can have up to {} textures", texture::MOST));
+            return 0.0;
         }
-        all
+        TEXTURES
+            + known.unwrap_or_else(|| {
+                let new = read(self);
+                self.textures.push((key, new));
+                self.textures.len() - 1
+            }) as f32
+    }
+
+    /// A model, whose corners know the textures that it brings.
+    fn model(&mut self, at: &str, path: &str, load: Load) -> Option<Mesh> {
+        let read = model::read(&self.file(at, path, load)?);
+        let (mut mesh, textures) = read.map_err(|e| self.say(at, format!("{path}: {e}"))).ok()?;
+        let mut places = Vec::new();
+        for (i, t) in textures.into_iter().enumerate() {
+            places.push(self.textured(at, format!("{path} {i}"), |r| {
+                for e in t.files.iter().flatten().filter_map(|f| texture::check(f).err()) {
+                    r.say(at, format!("{path}: a picture in it: {e}"));
+                }
+                t
+            }));
+        }
+        for v in mesh.vertices.iter_mut().filter(|v| v.skin[1] > 0.0) {
+            v.skin[1] = places[(v.skin[1] - TEXTURES) as usize];
+        }
+        Some(mesh)
     }
 
     /// Many shapes as one, and where its light is: in the first part that glows.
@@ -699,7 +718,7 @@ impl Reader {
             look,
             budget,
             kinds,
-            textures: std::mem::take(&mut self.textures),
+            textures: std::mem::take(&mut self.textures).into_iter().map(|t| t.1).collect(),
             levels,
             first,
             hud,
@@ -800,15 +819,18 @@ impl Reader {
             match shape.as_ref().and_then(|s| mesh::shape(s).ok()) {
                 None => self.say(&at, "also needs a \"shape\": the model is made as large as it, and others touch it"),
                 Some(shape) if !path.is_empty() => {
-                    let read =
-                        self.file(&at, &path, load).map(|b| model::read(&b).and_then(|(m, t)| Ok((model::fit(m, &shape)?, t))));
-                    match read {
-                        Some(Ok(((mut mesh, fits), textures))) => {
-                            let places = self.textures(&at, textures);
+                    // Each file is read only once, however many kinds use it.
+                    if !self.models.contains_key(&path) {
+                        let new = self.model(&at, &path, load);
+                        self.models.insert(path.clone(), new);
+                    }
+                    let found = self.models[&path].as_ref().filter(|_| self.corners <= MOST_CORNERS).cloned();
+                    match found.map(|m| model::fit(m, &shape)) {
+                        Some(Ok((mut mesh, fits))) => {
                             for v in &mut mesh.vertices {
                                 // Its own pictures, unless the kind has another look for all of it.
-                                let own = if skin[1] > 0.0 { None } else { places.get((v.skin[1] - TEXTURES) as usize) };
-                                v.skin = own.filter(|_| v.skin[1] > 0.0).map_or(skin, |p| [skin[0], *p, v.skin[2], v.skin[3]]);
+                                let own = skin[1] == 0.0 && v.skin[1] > 0.0;
+                                v.skin = if own { [skin[0], v.skin[1], v.skin[2], v.skin[3]] } else { skin };
                             }
                             (model, better) = (Some(mesh), fits);
                         }

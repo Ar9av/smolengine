@@ -51,6 +51,7 @@ For a scene that looks close to real, `"style": "real"` in `look` gives a sky wi
 - A camera low enough to see the horizon, like `[2, 2, 5]`, things far away such as hills, and `fog` around 300 for the air between.
 - Sun from the side and low, `[-3, 2, -1]`, a little warm, `#ffe2bd`, and a clear blue `sky`, `#6fa3d8`.
 - Colors of real materials, duller than in a toy: wood `#a07a55`, stone `#8d8a84`, grass `#4f6340`. `rough` 0.8 to 1 for wood, stone and earth; 0.1 to 0.3 only for what is wet, glazed or polished.
+- By night it is darker than the toy style: `sunlight` around `#5a6fb0`.
 - Textures (below) on what is close to the camera. They do more than anything else.
 
 What makes the difference:
@@ -114,6 +115,7 @@ Rules cannot change a pattern. When ice breaks, put another kind in its place: `
 `"texture": { "color": "assets/wood.png", "normal": "assets/wood_normal.png", "rough": "assets/wood_rough.png", "size": 2 }`
 
 - `normal` gives it relief (the kind for OpenGL, where green is up), `rough` says where it is dull (bright) and where it shines (dark). `size` is how many meters wide the picture is.
+- Letters in a picture can be mirrored on some sides of a box.
 - Only `.png`, up to 2048 pixels, up to 16 textures in a game. They are drawn with 1024 pixels, or 512 when there are more than 8. JPEG has to be saved as PNG first: on a Mac, `sips -s format png wood.jpg --out wood.png`.
 - `color` multiplies the picture, and `rough` and `metal` its numbers.
 - Poly Haven and ambientCG have photographed surfaces that anybody may use. Ask before you download.

@@ -30,3 +30,26 @@ fn names_as_text_do_not_get_past_the_check() {
     // Functions that take something with them still work.
     first_tick("let n = 2; let twice = |x| x * n; if twice.call(4) != 8 { let bad = [1][7]; }").unwrap();
 }
+
+/// A few KB can hold a large empty picture, and the game can name it on thousands of things.
+#[test]
+fn a_large_picture_is_read_once() {
+    let part = |name: &[u8], data: &[u8]| [&(data.len() as u32).to_be_bytes(), name, data, &[0; 4]].concat();
+    let head = part(b"IHDR", &[0, 0, 1, 0, 0, 0, 1, 0, 8, 6, 0, 0, 0]);
+    let data = miniz_oxide::deflate::compress_to_vec_zlib(&vec![0; (256 * 4 + 1) * 256], 1);
+    let png = [b"\x89PNG\r\n\x1a\n".to_vec(), head, part(b"IDAT", &data)].concat();
+    let open = |texture: &dyn Fn(usize) -> String| {
+        let parts: Vec<_> = (0..2000).map(|i| format!(r#"{{ "shape": "box 1 1 1", "texture": {} }}"#, texture(i))).collect();
+        let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "a": { "shape": "box 1 1 1", "body": "none", "parts": [PARTS] } }, "levels": { "l": [{ "kind": "a", "at": [0, 0, 0] }] } }"#;
+        let read = std::cell::Cell::new(0);
+        let load = |_: &str| {
+            read.set(read.get() + 1);
+            Ok(png.clone())
+        };
+        (Game::open(&json.replace("PARTS", &parts.join(",")), "", &load), read.get())
+    };
+    let (game, read) = open(&|_| r#""a.png""#.into());
+    assert_eq!((game.unwrap().textures.len(), read), (1, 1));
+    let (game, read) = open(&|i| format!(r#"{{ "color": "a.png", "size": {} }}"#, i % 999 + 1));
+    assert!(game.unwrap_err().join("\n").contains("up to 16 textures") && read == 16, "{read}");
+}

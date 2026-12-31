@@ -103,8 +103,12 @@ fn real_sky(dir: vec3f, clouds: bool) -> vec3f {
   let bright = dot(g.sky.rgb, vec3f(0.3, 0.5, 0.2));
   let haze = mix(g.sky.rgb, vec3f(bright) + g.sunlight.rgb * 0.25, 0.65) * 1.25;
   var c = mix(g.sky.rgb * vec3f(0.45, 0.7, 1.0), haze, exp(-max(up, 0.0) * 5.0));
-  c += g.sunlight.rgb * (0.22 * pow(sun, 8.0) + 0.6 * pow(sun, 180.0) + 30.0 * smoothstep(0.99985, 0.99995, sun));
-  if (clouds) { c = mix(c, haze * 0.75 + g.sunlight.rgb * (0.45 + 0.5 * pow(sun, 4.0)), cloudy(dir) * 0.85); }
+  c += g.sunlight.rgb * (0.22 * pow(sun, 8.0) + 0.6 * pow(sun, 180.0));
+  if (clouds) {
+    // Only the sky itself shows the sun as a disc: surfaces have their own highlight of it, and only where it reaches them.
+    c += g.sunlight.rgb * 30.0 * smoothstep(0.99985, 0.99995, sun);
+    c = mix(c, haze * 0.75 + g.sunlight.rgb * (0.45 + 0.5 * pow(sun, 4.0)), cloudy(dir) * 0.85);
+  }
   return mix(c, haze * vec3f(0.4, 0.37, 0.32), smoothstep(0.0, -0.15, up));
 }
 
@@ -350,7 +354,9 @@ fn open(pixel: vec2f, far: f32) -> f32 {
     rough = clamp(rough * (0.8 + 0.4 * worn), 0.03, 1.0);
   }
 
-  var light = shine(n, v, g.sun.xyz, color, metal, rough) * g.sunlight.rgb * mix(3.0, 5.5, g.look.x) * sunlit(in.world, plain, in.screen.xy);
+  var light = shine(n, v, g.sun.xyz, color, metal, rough) * g.sunlight.rgb * mix(3.0, 5.5, g.look.x) * sunlit(in.world, plain, in.screen.xy)
+    // Where the light only grazes a surface, the shadow map leaves specks.
+    * mix(1.0, smoothstep(0.0, 0.15, dot(plain, g.sun.xyz)), g.look.x);
   for (var i = 0; i < i32(g.sky.w); i++) {
     let to = g.lights[i].at - in.world;
     let far = length(to);
@@ -369,14 +375,19 @@ fn open(pixel: vec2f, far: f32) -> f32 {
   var free = 1.0;
   if (g.look.x > 0.5 && in.surface.w >= 1.0) { free = open(in.screen.xy, length(to_eye)); }
   light += free * (color * (1.0 - metal) * around + mirror * mix(sky(reflect(-v, n)) + 0.1 * day, around, rough));
+  var air = sky(-v);
+  if (g.look.x > 0.5) {
+    light = film(light);
+    air = film(air);
+  }
+  // What glows stays brighter than white, for its halo.
   light += in.color.rgb * in.color.w;
 
   let away = length(to_eye) / max(g.eye.w, 0.001);
   let fog = select(0.0, 1.0 - exp(-away * away), g.eye.w > 0.0);
   // The last number says how much of this belongs in the bloom: only what glows. For what one can see through, it is the opacity.
   let last = select(min(in.color.w, 1.0) * (1.0 - fog), in.surface.w, in.surface.w < 1.0);
-  let seen = mix(light, sky(-v), fog);
-  return vec4f(select(seen, film(seen), g.look.x > 0.5), last);
+  return vec4f(mix(light, air, fog), last);
 }
 
 // ---- Full screen passes
@@ -404,7 +415,11 @@ fn spot(pixel: vec2i) -> vec3f {
   return p.xyz / p.w;
 }
 
-fn shorter(a: vec3f, b: vec3f) -> vec3f { return select(b, a, dot(a, a) < dot(b, b)); }
+// At the edge of the picture one of them has no length, and says nothing.
+fn shorter(a: vec3f, b: vec3f) -> vec3f {
+  let long = vec2f(dot(a, a), dot(b, b));
+  return select(b, a, long.y == 0.0 || (long.x > 0.0 && long.x < long.y));
+}
 
 // How much of the sky a place sees, from what stands out around it: the closer, the darker (after Alchemy, McGuire 2011).
 @fragment fn corner_fs(in: Screen) -> @location(0) vec4f {
@@ -416,7 +431,8 @@ fn shorter(a: vec3f, b: vec3f) -> vec3f { return select(b, a, dot(a, a) < dot(b,
   // The nearer neighbor lies on the same surface.
   let dx = shorter(here - spot(at - vec2i(1, 0)), spot(at + vec2i(1, 0)) - here);
   let dy = shorter(here - spot(at - vec2i(0, 1)), spot(at + vec2i(0, 1)) - here);
-  let across = cross(dx, dy);
+  let flat = cross(dx, dy);
+  let across = select(flat, to_eye, dot(flat, flat) == 0.0);
   let n = normalize(across) * sign(dot(across, to_eye));
   let reach = g.look.y;
   let wide = reach / far * 0.5 * f32(textureDimensions(deep).y) * length(vec3f(g.view[0].y, g.view[1].y, g.view[2].y));

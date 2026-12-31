@@ -158,10 +158,11 @@ impl Layers {
             let mut color = color.unwrap_or_else(|| many([255; 4]));
             let mut relief = normal.unwrap_or_else(|| many([128, 128, 255, 255]));
             relief.iter_mut().for_each(|r| r[2] = 255);
+            // In a grey picture blue says nothing.
+            let grey = rough.iter().flatten().all(|p| p[0] == p[1] && p[1] == p[2]);
             for ((c, r), from) in color.iter_mut().zip(&mut relief).zip(rough.iter().flatten()) {
                 c[3] = from[1];
-                // In a grey picture blue says nothing.
-                r[2] = if from[1] == from[2] { 255 } else { from[2] };
+                r[2] = if grey { 255 } else { from[2] };
             }
             now.push([color, relief].map(|pixels| Image { wide: side, high: side, pixels }));
         }
@@ -219,5 +220,10 @@ mod tests {
         let l = Layers::new(&[one(png(4, 2, 8, 0, &[0, 0, 0, 100, 100, 0, 0, 0, 100, 100])), Texture::default()]);
         assert_eq!((l.side, l.count, l.color.len()), (4, 2, (16 + 4 + 1) * 2 * 4));
         assert_eq!(l.color[l.color.len() - 8..], [50, 50, 50, 255, 255, 255, 255, 255]);
+        // Rough and metal: equal numbers mean nothing special unless the whole picture is grey.
+        let metal =
+            |rows: &[u8]| Layers::new(&[Texture { files: [None, None, Some(png(2, 2, 8, 2, rows))], size: 1.0 }]).relief[2];
+        assert_eq!(metal(&[0, 9, 0, 0, 0, 80, 0, 0, 0, 90, 0, 0, 70, 0]), 0);
+        assert_eq!(metal(&[0, 9, 9, 9, 8, 8, 8, 0, 7, 7, 7, 6, 6, 6]), 255);
     }
 }

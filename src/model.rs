@@ -89,7 +89,6 @@ impl File<'_> {
         let view = &self.json["bufferViews"][whole(&image["bufferView"])];
         let from = whole(&view["byteOffset"]);
         let bytes = self.data.get(from..from.saturating_add(whole(&view["byteLength"]))).ok_or("it is cut off or broken")?;
-        texture::check(bytes).map_err(|e| format!("a picture in it: {e}"))?;
         Ok(Some(bytes.to_vec()))
     }
 
