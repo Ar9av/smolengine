@@ -298,7 +298,7 @@ pub fn join(address: &str) -> Result<Live, Vec<String>> {
     let until = Instant::now() + GREETING;
     let mut to = Within(&stream, until);
     to.write_all(HELLO).map_err(no)?;
-    // The host says nothing more before it has heard from us, so nothing is lost with this reader.
+    // After the game the host waits for our answer, so this reader never holds more than the game.
     let mut from = BufReader::new(Within(&stream, until));
     let mut list = Vec::new();
     from.by_ref().take(LARGEST_LIST).read_until(b'\n', &mut list).map_err(no)?;
@@ -327,7 +327,8 @@ pub fn join(address: &str) -> Result<Live, Vec<String>> {
     let mut live = Live::open(&game, &rules, list["level"].as_str(), Rc::new(unpack))?;
     live.new_game(list["seed"].as_u64().unwrap_or(1).min(u64::MAX / 2));
     let mut greet = || -> std::io::Result<usize> {
-        let mut asked = [0];
+        // Without the reader from above: the keys of the host follow the last answer at once, and it would keep them.
+        let (mut asked, mut from) = ([0], Within(&stream, until));
         to.write_all(b"!")?;
         for _ in 0..3 {
             from.read_exact(&mut asked)?;

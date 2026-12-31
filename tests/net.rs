@@ -47,7 +47,7 @@ fn two_computers_play_in_the_same_world() {
             }
         }
     };
-    let start = || host(&json, &rules, None, 7, Rc::new(files), |_| {}).unwrap();
+    let start = || host(&json, &rules, None, 7, Rc::new(files), |s| println!("host: {s}")).unwrap();
 
     // The second player presses `right` and moves the second friend. It has no files of the game.
     let guest = std::thread::spawn(move || {

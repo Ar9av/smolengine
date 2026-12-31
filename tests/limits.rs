@@ -7,12 +7,24 @@ fn the_guide_stays_short() {
     assert!(words <= 1000, "{words} words");
 }
 
-/// Of the Mac program. On other systems, cargo also lists what those need to build it.
+/// Of the Mac program. Only a Mac has fetched all of them.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_packages_stay_few() {
-    let tree =
-        ["tree", "--offline", "--target", "aarch64-apple-darwin", "--edges", "normal", "--prefix", "none", "--format", "{p}"];
+    let tree = [
+        "tree",
+        "--color",
+        "never",
+        "--offline",
+        "--target",
+        "aarch64-apple-darwin",
+        "--edges",
+        "normal",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+    ];
     let out = Command::new(env!("CARGO")).args(tree).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     let packages: std::collections::BTreeSet<&str> = text.lines().map(|l| l.trim_end_matches(" (*)")).collect();
