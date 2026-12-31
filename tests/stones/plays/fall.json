@@ -1,0 +1,1 @@
+{ "input": "hold left 80", "ticks": 400, "expect": ["player.y > 1.05", "player.x < 7", "mark.y > 0.4", "high > 1.5"] }

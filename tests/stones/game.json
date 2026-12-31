@@ -1,0 +1,26 @@
+{
+  "smolengine": 1, "name": "Stones", "controls": { "left": "A" }, "game": { "high": 0.0 },
+  "kinds": {
+    "floor": { "shape": "box 40 1 40", "body": "fixed" },
+    "stone": { "shape": "rock 3 2 3", "body": "fixed" },
+    "tile": { "shape": "prism 6 1.5 .3", "body": "fixed" },
+    "dome": { "shape": "dome 1.5", "body": "fixed" },
+    "ball": { "shape": "sphere .3", "body": "dynamic", "bounce": 0.4 },
+    "mark": { "shape": "rock .7 .5 .6", "body": "dynamic" },
+    "player": { "shape": "capsule .4 1.6", "body": "character" }
+  },
+  "levels": { "a": [
+    {"kind": "floor", "at": [0, -0.5, 0]},
+    {"kind": "stone", "at": [0, 1, 0]},
+    {"kind": "tile", "at": [6, 0.15, 0]},
+    {"kind": "dome", "at": [-6, 0.75, 0]},
+    {"kind": "player", "at": [10, 0.8, 0]},
+    {"kind": "mark", "at": [6, 3, 0.4]},
+    {"kind": "ball", "at": [-6.3, 4.0, -0.2]},
+    {"kind": "ball", "at": [-5.6, 4.7, 0.0]},
+    {"kind": "ball", "at": [-0.6, 5.4, 0.2]},
+    {"kind": "ball", "at": [0.1, 6.1, -0.2]},
+    {"kind": "ball", "at": [0.7, 6.8, 0.0]},
+    {"kind": "ball", "at": [0.3, 7.5, 0.2]}
+  ] }
+}

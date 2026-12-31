@@ -32,7 +32,8 @@ limit "one tick of 500 things, microseconds" "$(awk '/ user / {print int($3 * 10
 
 "$work/smolengine" play games/starter win > "$work/starter"
 "$work/smolengine" play tests/math all > "$work/math"
-mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" "$work/math" | tr '\n' ' ')
-theirs=$(node tests/web.mjs tests/busy long games/starter win tests/math all)
-if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end three plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
+"$work/smolengine" play tests/stones fall > "$work/stones"
+mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" "$work/math" "$work/stones" | tr '\n' ' ')
+theirs=$(node tests/web.mjs tests/busy long games/starter win tests/math all tests/stones fall)
+if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end four plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
 exit $failed

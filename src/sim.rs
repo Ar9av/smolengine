@@ -836,6 +836,20 @@ impl Sim {
 mod tests {
     use super::*;
 
+    /// A shape without a body would be seen, and everything would fall through it.
+    #[test]
+    fn every_rock_and_prism_can_be_touched() {
+        for i in 1..60 {
+            let (x, y, z) = (0.3 * i as f32, 0.02 + i as f32 % 7.0, 1.0 + i as f32 % 5.0);
+            assert!(shape(&format!("rock {x} {y} {z}")).is_some(), "rock {x} {y} {z}");
+        }
+        for sides in 3..=24 {
+            for size in ["1 .02", "1 .5", ".1 6", "40 1"] {
+                assert!(shape(&format!("prism {sides} {size}")).is_some(), "prism {sides} {size}");
+            }
+        }
+    }
+
     #[test]
     fn matches_published_vectors() {
         // Reference outputs of splitmix64 for seed 0, and of 64-bit FNV-1a.

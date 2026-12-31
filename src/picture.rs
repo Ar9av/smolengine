@@ -313,6 +313,11 @@ const BOX: f32 = 14.0;
 const BUTTON: f32 = 20.0;
 const PAD: f32 = 5.0;
 
+/// More space on each side of a button, in dots. Texts are small on an upright phone, but thumbs are not.
+fn spare(h: &Hud, size: (u32, u32)) -> f32 {
+    if h.button.is_some() && size.0 < size.1 { 8.0 } else { 0.0 }
+}
+
 /// Where each line of the HUD is: left, top, width and height of its box in pixels. Lines without a text have none.
 fn places(game: &Game, w: &World, size: (u32, u32), caption: bool) -> Vec<Option<[f32; 4]>> {
     let flat = Flat::new(size);
@@ -320,7 +325,7 @@ fn places(game: &Game, w: &World, size: (u32, u32), caption: bool) -> Vec<Option
     let edge = 4.0 * d;
     // A caption has the lowest line for itself.
     let floor = if caption { high - 13.0 * d } else { high };
-    let tall = |h: &Hud| if h.button.is_some() { BUTTON * d } else { BOX * d };
+    let tall = |h: &Hud| if h.button.is_some() { (BUTTON + 2.0 * spare(h, size)) * d } else { BOX * d };
     let texts: Vec<String> = game.hud.iter().map(|h| fill(&h.text, &game.fields, &w.game)).collect();
     let shown = |i: usize| !texts[i].trim().is_empty() || game.hud[i].bar.is_some();
     // Lines in the same place go below each other.
@@ -330,7 +335,7 @@ fn places(game: &Game, w: &World, size: (u32, u32), caption: bool) -> Vec<Option
     let place = |(i, h): (usize, &Hud)| {
         let text = flat.width(&texts[i]);
         let gap = if texts[i].is_empty() { 0.0 } else { PAD * d };
-        let long = text + 2.0 * PAD * d + h.bar.map_or(0.0, |_| BAR * d + gap);
+        let long = text + 2.0 * (PAD + spare(h, size)) * d + h.bar.map_or(0.0, |_| BAR * d + gap);
         let x = match h.at.as_str() {
             a if a.ends_with("left") => edge,
             a if a.ends_with("right") => wide - edge - long,
@@ -381,14 +386,15 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
         flat.round([x, y, long, tall], 4.0 * d, DARK);
         let edge = [color[0], color[1], color[2], if h.button.is_some() { 0.9 } else { 0.28 }];
         flat.frame([x, y, long, tall], 4.0 * d, edge);
-        flat.text(x + PAD * d, y + (tall - 7.0 * d) / 2.0, &text, color);
+        flat.text(x + (PAD + spare(h, size)) * d, y + (tall - 7.0 * d) / 2.0, &text, color);
         if let Some((field, of)) = h.bar {
             let now = match w.game[field] {
                 Value::Int(n) => n as f32,
                 Value::Float(n) => n as f32,
                 _ => 0.0,
             };
-            let (x, y, full) = (x + long - (PAD + BAR) * d, y + (tall - 6.0 * d) / 2.0, (now / of).clamp(0.0, 1.0));
+            let (x, y, full) =
+                (x + long - (PAD + spare(h, size) + BAR) * d, y + (tall - 6.0 * d) / 2.0, (now / of).clamp(0.0, 1.0));
             flat.round([x, y, BAR * d, 6.0 * d], 3.0 * d, [1.0, 1.0, 1.0, 0.18]);
             // Red when little is left.
             let color = if full > 0.3 { color } else { [1.0, 0.35, 0.25, 1.0] };
@@ -439,26 +445,26 @@ fn end(game: &Game, w: &World, size: (u32, u32), extra: &Extra, flat: &mut Flat)
     let small = flat.dot;
     let most = wide * 0.8;
     // The title is as large as fits.
-    let large = (small * 3.0).min(small * most / flat.width(&title).max(1.0));
+    let large = (small * 2.2).min(small * most / flat.width(&title).max(1.0));
     flat.dot = small * 1.25;
     let texts = [more, extra.note.clone()];
     let lines: Vec<String> =
         texts.iter().filter(|t| !t.trim().is_empty()).flat_map(|t| wrap(t, (most / flat.width("n")) as usize)).collect();
     let longest = lines.iter().map(|l| flat.width(l)).fold(0.0, f32::max);
-    let (step, pill) = (HIGH * flat.dot, 18.0 * small);
-    let all = 7.0 * large + 6.0 * small + lines.len() as f32 * step + 6.0 * small + pill;
+    let (step, pill) = (HIGH * flat.dot, 15.0 * small);
+    let all = 7.0 * large + 4.0 * small + lines.len() as f32 * step + 3.0 * small + pill;
     flat.rect(0.0, 0.0, wide, high, [0.01, 0.01, 0.03, 0.2]);
     flat.dot = large;
     let title_wide = flat.width(&title);
     flat.dot = small;
     let long = flat.width(&hint) + 16.0 * small;
     // The camera looks at who has won, so the panel stays above the middle, below what the game shows at the top.
-    let (side, edge) = (16.0 * small, 9.0 * small);
+    let (side, edge) = (14.0 * small, 8.0 * small);
     let panel = title_wide.max(longest).max(long) + 2.0 * side;
     let (left, right) = ((wide - panel) / 2.0, (wide + panel) / 2.0);
     let above = game.hud.iter().zip(places(game, w, size, false)).filter(|(h, _)| h.at.starts_with("top"));
     let hits = above.filter_map(|(_, p)| p).filter(|p| p[0] < right && left < p[0] + p[2]);
-    let top = hits.map(|p| p[1] + p[3]).fold(0.0, f32::max) + 6.0 * small;
+    let top = hits.map(|p| p[1] + p[3]).fold(0.0, f32::max) + 4.0 * small;
     let mut y = (top + edge).min((high - all) / 2.0).round();
     let at = [left.round(), y - edge, panel.round(), (all + 2.0 * edge).round()];
     flat.round(at, 8.0 * small, [0.03, 0.035, 0.08, 0.9]);
@@ -468,12 +474,12 @@ fn end(game: &Game, w: &World, size: (u32, u32), extra: &Extra, flat: &mut Flat)
         flat.text((wide - flat.width(text)) / 2.0, y, text, color);
     };
     line(flat, large, y, &title, color);
-    y += 7.0 * large + 6.0 * small;
+    y += 7.0 * large + 4.0 * small;
     for text in &lines {
         line(flat, small * 1.25, y, text, WHITE);
         y += step;
     }
-    y += 6.0 * small;
+    y += 3.0 * small;
     flat.dot = small;
     let at = [((wide - long) / 2.0).round(), y, long, pill];
     flat.round(at, 6.0 * small, DARK);
