@@ -55,7 +55,7 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --t
 
 ## Give a game to people
 
-**As a link.** The first two lines build the player once. The third makes a folder of 1.1 MB for any web host, and that page plays every game:
+**As a link.** The first two lines build the player once. The third makes a folder of 1.3 MB for any web host, and that page plays every game:
 
 ```
 rustup target add wasm32-unknown-unknown
@@ -64,7 +64,7 @@ smolengine export games/last-light page --web
 smolengine share games/last-light --at https://example.com/page/
 ```
 
-The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 3,000 characters. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
+The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 3,000 characters. A game with photographed surfaces is too large for that, but not for the folder: `export --web` makes its pictures smaller by itself. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
 
 A link can come from a stranger: a game cannot reach the page, your files or the network, and has limits for memory. One that computes without end can still make its tab hang until you close it.
 
@@ -92,6 +92,68 @@ Each is two text files. They are different on purpose, to find out what the engi
 | [pier](games/pier) | Close to real: sky, water, worn wood and stone, without a single picture file |
 | [two-friends](games/two-friends) | Two players who need each other, on one keyboard or on two computers |
 | [starter](games/starter) | The smallest one, to copy |
+
+## Next to Unreal Engine
+
+They are not made for the same thing. Unreal can make nearly any game, up to the largest ones, and looks far better. Smolengine makes small games that an agent writes in minutes and a link carries.
+
+Unreal was not installed or run for this table: its numbers come from the linked pages, read on 2026-12-31. The numbers of Smolengine are measured, see below.
+
+| | Smolengine | Unreal Engine 5.9 |
+|---|---|---|
+| Looks | One sun with shadows, a few lamps, patterns and PNG pictures. No light that bounces, and reflections show only the sky | **Far ahead**: bounced light, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
+| What it can do | Small 3D games of simple shapes and still models | **Far more**: a full editor, animated characters, large worlds, consoles, a store with ready-made things |
+| Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
+| Download before you play | **1.1 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
+| Making the web page | **Less than 0.1 s**, once the player is built | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template |
+| Where the page can live | Any web host, and a small game fits into the link | A host with HTTPS that sends [three special headers](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) |
+| Program without a browser | **5 MB** | [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for an empty project, as one user of 5.6 reports |
+| Computer to make games with | `check` and `play` need no graphics card, and 13 MB of memory for 500 busy things | [32 GB of memory and 8 GB of graphics memory](https://dev.epicgames.com/documentation/en-us/unreal-engine/hardware-and-software-specifications-for-unreal-engine) are recommended |
+| Agents | Made for them: three tools, games are text, and a play is a test that ends the same everywhere | [Tools for agents](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) in the editor, experimental |
+| Price | Free, MIT or Apache-2.0 | Free to start, usually 5% of what a game earns above $1 million, with exceptions: [Epic's license](https://www.unrealengine.com/eula/unrealengine) counts |
+
+**Take Unreal** for a game that has to look real, be large, or run on a console. **Take Smolengine** when an agent should make something playable now, and other people should open it with one click.
+
+## Measured
+
+On an Apple M4 Pro with 24 GB, on 2026-12-31, with [tests/bench.mjs](tests/bench.mjs). Each number is the middle one of several runs. Phones and weak graphics cards were not measured.
+
+| Without pictures | |
+|---|---|
+| `check` of a game | 6 to 11 ms |
+| Playing a game through | 170 to 500 times as fast as a person: the 21 s of last-light take 46 ms |
+| Building the engine from source, with its packages already downloaded | 58 s |
+
+| Things that all think, move and bump | One tick on the Mac | One tick as WebAssembly |
+|---|---|---|
+| 100 | 0.15 ms | 0.29 ms |
+| 500 | 1.0 ms | 1.6 ms |
+| 1,000 | 2.5 ms | 3.4 ms |
+| 2,000 | 6.7 ms | 8.0 ms |
+
+A game has 16.7 ms for each tick and its picture.
+
+| In a browser (Chromium without a window) | last-light | [pier](games/pier), style close to real | pier with photographed wood and stone |
+|---|---|---|---|
+| Travels over the network | 1.1 MB | 1.1 MB | 3.2 MB |
+| Ready to play at 10 Mbit/s | 1.2 s | 1.2 s | 3.1 s |
+| A tick and its picture at 1920 x 1080 | 2.9 ms | 6.1 ms | 5.7 ms |
+| Memory of the engine, without the browser and the graphics card | 3 MB | 3 MB | 42 MB |
+
+The six pictures of the last column (Poly Haven, not in this repository) have 28 MB as they come, and `export --web` makes 2 MB of them.
+
+**Against three.js**, which many agents know by heart. In [tests/cost](tests/cost) a first game costs an agent about as much with both (1.05 times the tokens), and so does a change (0.90 times). In a later test two agents on each side built the same new game, the three.js side inside a website with a lot of ready-made game code:
+
+| Means of two games each | Smolengine | three.js |
+|---|---|---|
+| Looks, by three judges (AI) who did not know which was which, of 10 | 6.0 | **7.3** |
+| Text or code that the agent wrote | **23 KB** | 43 KB |
+| Time to build | 14.0 min | 12.6 min |
+| Download | 1.1 MB | **0.2 MB** |
+| Processor while playing, of one core | **about 16%** | 36% |
+| Memory of the whole browser | 500 MB | **423 MB** |
+
+The style close to real is newer than this test, and nobody has judged it yet. With so few games, only the large differences mean something.
 
 ## What exists
 
@@ -124,7 +186,7 @@ Each is two text files. They are different on purpose, to find out what the engi
 |---|---|---|
 | Mac program, stripped | 4.9 MB | 5 MB |
 | Linux program, one file | 4.6 MB | 6 MB |
-| Web build, gzipped | 1.15 MB | 1.5 MB |
+| Web build, gzipped | 1.28 MB | 1.5 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |

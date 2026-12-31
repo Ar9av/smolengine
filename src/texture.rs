@@ -26,6 +26,64 @@ pub fn check(png: &[u8]) -> Result<(), String> {
     read(png).map(|_| ())
 }
 
+/// What a byte probably is, from those before it. A row holds only how far each is from that, in one of five ways.
+fn guess(how: u8, left: u8, up: u8, corner: u8) -> Option<u8> {
+    Some(match how {
+        0 => 0,
+        1 => left,
+        2 => up,
+        3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+        4 => {
+            // The neighbor closest to left + up - corner.
+            let [l, u, c] = [left, up, corner].map(i16::from);
+            let (by_left, by_up, by_corner) = ((u - c).abs(), (l - c).abs(), (l + u - 2 * c).abs());
+            if by_left <= by_up && by_left <= by_corner {
+                left
+            } else if by_up <= by_corner {
+                up
+            } else {
+                corner
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// The picture for people who wait for it: up to 512 pixels on each side, with 8 bits for each color.
+/// None if that would not make it smaller, or if it is not a picture.
+#[cfg(not(target_family = "wasm"))]
+pub fn smaller(png: &[u8]) -> Option<Vec<u8>> {
+    let image = read(png).ok()?;
+    // Drawing makes a square of it anyway.
+    let side = image.wide.max(image.high).min(512);
+    let pixels = image.square(side).pixels;
+    let grey = pixels.iter().all(|p| p[0] == p[1] && p[1] == p[2]);
+    let step = if grey { 1 } else { 3 };
+    let (mut above, mut rows) = (vec![0; side * step], Vec::new());
+    for line in pixels.chunks(side) {
+        let line: Vec<u8> = line.iter().flat_map(|p| &p[..step]).copied().collect();
+        let written = |how: u8| {
+            let off = |i: usize| {
+                let (left, corner) = if i < step { (0, 0) } else { (line[i - step], above[i - step]) };
+                line[i].wrapping_sub(guess(how, left, above[i], corner).unwrap_or(0))
+            };
+            [how].into_iter().chain((0..line.len()).map(off)).collect::<Vec<u8>>()
+        };
+        // The one with the smallest numbers packs best.
+        rows.extend(
+            (0..5).map(written).min_by_key(|row| row.iter().map(|b| u32::from((*b).min(b.wrapping_neg()))).sum::<u32>())?,
+        );
+        above = line;
+    }
+    // ponytail: no checksums, because only `read` gets to see it, and that does not look at them.
+    let part = |name: &[u8], data: &[u8]| [&(data.len() as u32).to_be_bytes(), name, data, &[0; 4]].concat();
+    let long = (side as u32).to_be_bytes();
+    let head = [&long[..], &long, &[8, if grey { 0 } else { 2 }, 0, 0, 0]].concat();
+    let data = miniz_oxide::deflate::compress_to_vec_zlib(&rows, 9);
+    let new = [b"\x89PNG\r\n\x1a\n".to_vec(), part(b"IHDR", &head), part(b"IDAT", &data)].concat();
+    (new.len() < png.len()).then_some(new)
+}
+
 fn read(png: &[u8]) -> Result<Image, String> {
     if png.starts_with(&[0xff, 0xd8]) {
         return Err("this is a JPEG picture: save it as PNG".into());
@@ -72,27 +130,7 @@ fn read(png: &[u8]) -> Result<Image, String> {
         let (how, line) = line.split_first_mut().ok_or(broken)?;
         for i in 0..row {
             let (left, corner) = if i < step { (0, 0) } else { (line[i - step], above[i - step]) };
-            let up = above[i];
-            let guess = match how {
-                0 => 0,
-                1 => left,
-                2 => up,
-                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
-                4 => {
-                    // The neighbor closest to left + up - corner.
-                    let [l, u, c] = [left, up, corner].map(i16::from);
-                    let (by_left, by_up, by_corner) = ((u - c).abs(), (l - c).abs(), (l + u - 2 * c).abs());
-                    if by_left <= by_up && by_left <= by_corner {
-                        left
-                    } else if by_up <= by_corner {
-                        up
-                    } else {
-                        corner
-                    }
-                }
-                _ => return Err(broken.into()),
-            };
-            line[i] = line[i].wrapping_add(guess);
+            line[i] = line[i].wrapping_add(guess(*how, left, above[i], corner).ok_or(broken)?);
         }
         above.copy_from_slice(line);
         for p in line.chunks(step) {
@@ -202,6 +240,23 @@ mod tests {
         let i = read(&png(2, 5, 8, 0, &rows)).unwrap();
         assert!(i.pixels.chunks(2).all(|p| p[0][0] == 10 && p[1][0] == 30), "{:?}", i.pixels);
         assert_eq!(read(&png(1, 1, 16, 2, &[0, 1, 9, 2, 9, 3, 9])).unwrap().pixels, [[1, 2, 3, 255]]);
+    }
+
+    #[test]
+    fn makes_large_pictures_smaller() {
+        // 1024 x 1024 with 16 bits, and different everywhere, so mixed up pixels would show.
+        let noise = |x: u32, y: u32, i: u32| (((x * 31 + i) ^ (y * 57)).wrapping_mul(2654435761) >> 24) as u8;
+        let row = |y: u32| (0..1024).flat_map(move |x| (0..6).map(move |i| noise(x, y, i)));
+        let rows: Vec<u8> = (0..1024).flat_map(|y| [0].into_iter().chain(row(y))).collect();
+        let large = png(1024, 1024, 16, 2, &rows);
+        let small = smaller(&large).unwrap();
+        assert!(small.len() * 4 < large.len());
+        assert_eq!(read(&large).unwrap().square(512).pixels, read(&small).unwrap().pixels);
+        // It is as small as it gets now, and a grey picture stays grey.
+        assert_eq!(smaller(&small), None);
+        let rows: Vec<u8> = (0..1024).flat_map(|y| [0].into_iter().chain((0..1024).map(move |x| noise(x, y, 0)))).collect();
+        assert_eq!(smaller(&png(1024, 1024, 8, 0, &rows)).unwrap()[25], 0);
+        assert_eq!(smaller(b"RIFF"), None);
     }
 
     #[test]

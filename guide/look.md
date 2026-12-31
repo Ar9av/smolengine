@@ -116,6 +116,7 @@ Rules cannot change a pattern. When ice breaks, put another kind in its place: `
 
 - `normal` gives it relief (the kind for OpenGL, where green is up), `rough` says where it is dull (bright) and where it shines (dark). `size` is how many meters wide the picture is.
 - Letters in a picture can be mirrored on some sides of a box.
+- `export --web` makes `.png` files smaller by itself, up to 512 x 512. Pictures inside a `.glb` stay as they are.
 - Only `.png`, up to 2048 pixels, up to 16 textures in a game. They are drawn with 1024 pixels, or 512 when there are more than 8. JPEG has to be saved as PNG first: on a Mac, `sips -s format png wood.jpg --out wood.png`.
 - `color` multiplies the picture, and `rough` and `metal` its numbers.
 - Poly Haven and ambientCG have photographed surfaces that anybody may use. Ask before you download.

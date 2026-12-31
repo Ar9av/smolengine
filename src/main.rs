@@ -314,8 +314,19 @@ fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
 
 /// Writes a folder with a web page that plays the game.
 fn export_web(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
-    let (_, files) = finished(folder, out)?;
+    let (_, mut files) = finished(folder, out)?;
     let mut all = player()?;
+    let size = |files: &pack::Files| files.values().map(Vec::len).sum::<usize>() >> 10;
+    let before = size(&files);
+    for file in files.values_mut() {
+        if let Some(small) = smolengine::texture::smaller(file) {
+            *file = small;
+        }
+    }
+    let after = size(&files);
+    if after < before {
+        say!(out, "pictures made smaller for the web, up to 512 x 512: the game has {after} KB instead of {before}");
+    }
     all.push(("game.bin", pack::pack(&files)));
     let to = Path::new(to);
     // It is not for us to replace what is there.
