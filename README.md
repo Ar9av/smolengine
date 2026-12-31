@@ -105,24 +105,24 @@ Unreal was not installed or run for this table: its numbers come from the linked
 | What it can do | Small 3D games of simple shapes and still models | **Far more**: a full editor, animated characters, large worlds, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.1 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
-| Making the web page | **Less than 0.1 s**, once the player is built | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template |
+| Making the web page | 34 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
 | Where the page can live | Any web host, and a small game fits into the link | A host with HTTPS that sends [three special headers](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) |
-| Program without a browser | **5 MB** | [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for an empty project, as one user of 5.6 reports |
+| Program without a browser | **5 MB** | For an empty project, reports go from [under 80 MB to over 321 MB](https://www.strayspark.studio/blog/ue5-packaging-shipping-build-size-optimization), by version and settings; [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for one user of 5.6 |
 | Computer to make games with | `check` and `play` need no graphics card, and 13 MB of memory for 500 busy things | [32 GB of memory and 8 GB of graphics memory](https://dev.epicgames.com/documentation/en-us/unreal-engine/hardware-and-software-specifications-for-unreal-engine) are recommended |
 | Agents | Made for them: three tools, games are text, and a play is a test that ends the same everywhere | [Tools for agents](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) in the editor, experimental |
-| Price | Free, MIT or Apache-2.0 | Free to start, usually 5% of what a game earns above $1 million, with exceptions: [Epic's license](https://www.unrealengine.com/eula/unrealengine) counts |
+| Price | Free, MIT or Apache-2.0 | Usually 5% of what a game earns above $1 million, [as GamingOnLinux reports](https://www.gamingonlinux.com/2026/12/epic-games-get-more-generous-with-the-new-unreal-engine-5-9-eula/page=1/). There are exceptions, and only [Epic's license](https://www.unrealengine.com/eula/unrealengine) counts, which was not read for this table |
 
 **Take Unreal** for a game that has to look real, be large, or run on a console. **Take Smolengine** when an agent should make something playable now, and other people should open it with one click.
 
 ## Measured
 
-On an Apple M4 Pro with 24 GB, on 2026-12-31, with [tests/bench.mjs](tests/bench.mjs). Each number is the middle one of several runs. Phones and weak graphics cards were not measured.
+On an Apple M4 Pro with 24 GB, on 2026-12-31, with [tests/bench.mjs](tests/bench.mjs), where each number is the middle one of several runs. Compiling was timed by hand, once. Phones and weak graphics cards were not measured.
 
 | Without pictures | |
 |---|---|
 | `check` of a game | 6 to 11 ms |
 | Playing a game through | 170 to 500 times as fast as a person: the 21 s of last-light take 46 ms |
-| Building the engine from source, with its packages already downloaded | 58 s |
+| Compiling the engine from source, with its packages already downloaded | 58 s |
 
 | Things that all think, move and bump | One tick on the Mac | One tick as WebAssembly |
 |---|---|---|
@@ -153,7 +153,7 @@ The six pictures of the last column (Poly Haven, not in this repository) have 28
 | Processor while playing, of one core | **about 16%** | 36% |
 | Memory of the whole browser | 500 MB | **423 MB** |
 
-The style close to real is newer than this test, and nobody has judged it yet. With so few games, only the large differences mean something.
+Two games before that, with two builds on each side as well: looks 7.2 against 7.0 and 6.3 against 7.8, processor 32% against 48% and 39% against 38%, Smolengine first. So three.js looks better in two of three games, and the processor is no safe win. The style close to real is newer than these tests, and nobody has judged it yet. With so few games, only the large differences mean something.
 
 ## What exists
 
@@ -184,7 +184,7 @@ The style close to real is newer than this test, and nobody has judged it yet. W
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 4.9 MB | 5 MB |
+| Mac program, stripped | 4.98 MB | 5 MB |
 | Linux program, one file | 4.6 MB | 6 MB |
 | Web build, gzipped | 1.28 MB | 1.5 MB |
 | Packages in the Mac build | 137 | 170 |
