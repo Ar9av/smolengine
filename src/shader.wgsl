@@ -26,7 +26,8 @@ struct Thing {
   @location(2) place: vec4f,   // w: pattern
   @location(3) turn: vec4f,
   @location(4) color: vec4f,   // w: glow
-  @location(5) surface: vec4f, // metal, rough
+  @location(5) surface: vec4f, // metal, rough, size across, size upward
+  @location(6) tint: vec3f,
 }
 
 struct Lit {
@@ -35,7 +36,7 @@ struct Lit {
   @location(1) normal: vec3f,
   @location(2) local: vec3f,
   @location(3) local_normal: vec3f,
-  @location(4) @interpolate(flat) color: vec4f,
+  @location(4) color: vec4f,
   @location(5) @interpolate(flat) surface: vec4f,
 }
 
@@ -44,13 +45,14 @@ fn rotate(q: vec4f, v: vec3f) -> vec3f {
 }
 
 @vertex fn thing_vs(t: Thing) -> Lit {
-  let world = rotate(t.turn, t.at) + t.place.xyz;
-  return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, t.normal), t.at, t.normal, t.color,
+  let world = rotate(t.turn, t.at * t.surface.zwz) + t.place.xyz;
+  return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, normalize(t.normal / t.surface.zwz)), t.at, t.normal,
+    vec4f(t.color.rgb * t.tint, t.color.w),
     vec4f(t.surface.xy, t.place.w, 0.0));
 }
 
 @vertex fn shadow_vs(t: Thing) -> @builtin(position) vec4f {
-  return g.sun_view * vec4f(rotate(t.turn, t.at) + t.place.xyz, 1.0);
+  return g.sun_view * vec4f(rotate(t.turn, t.at * t.surface.zwz) + t.place.xyz, 1.0);
 }
 
 fn sky(dir: vec3f) -> vec3f {

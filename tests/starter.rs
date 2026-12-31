@@ -117,16 +117,19 @@ fn the_report_tells_where_the_keys_took_the_player() {
 fn the_rules_in_the_other_guides_are_right() {
     let json = include_str!("../GUIDE.md").split("```json").nth(1).unwrap().split("```").next().unwrap();
     let extra = r#""kinds": { "eye": {}, "spring": { "shape": "box 1 1 1", "body": "trigger" },
-        "guard": { "shape": "box 1 1 1", "body": "moving", "fields": { "speed": 2 } },"#;
-    let json = json.replacen(r#""kinds": {"#, extra, 1).replacen(r#""speed": 5,"#, r#""speed": 5, "hopping": false,"#, 1);
+        "guard": { "shape": "box 1 1 1", "body": "moving", "fields": { "speed": 2 } },
+        "lift": { "shape": "box 1 1 1", "body": "moving", "fields": { "up": false } },"#;
+    let json =
+        json.replacen(r#""kinds": {"#, extra, 1).replacen(r#""speed": 5,"#, r#""speed": 5, "hopping": false, "stood": true,"#, 1);
+    let json = json.replacen(r#""sounds": {"#, r#""sounds": { "hop": "sine 300 .1", "land": "noise .1","#, 1);
     let mut found = 0;
-    for guide in [include_str!("../guide/move.md"), include_str!("../guide/look.md")] {
+    for guide in [include_str!("../guide/move.md"), include_str!("../guide/look.md"), include_str!("../guide/feel.md")] {
         for rules in guide.split("```").skip(1).step_by(2).filter(|b| b.trim_start().starts_with("fn ")) {
             check(&json, rules, &[]).unwrap_or_else(|e| panic!("{rules}: {e:#?}"));
             found += 1;
         }
     }
-    assert_eq!(found, 4);
+    assert_eq!(found, 6);
 }
 
 #[test]

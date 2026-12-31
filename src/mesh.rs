@@ -12,6 +12,8 @@ const SEGMENTS: usize = 24;
 pub struct Vertex {
     pub at: [f32; 3],
     pub normal: [f32; 3],
+    /// Multiplies the color of the kind. Only models have others than white.
+    pub color: [f32; 3],
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -112,7 +114,7 @@ fn hull(corners: &[[f32; 3]], faces: &[&[usize]]) -> Mesh {
     for face in faces {
         let base = m.vertices.len() as u32;
         let normal = unit(cross(sub(corners[face[1]], corners[face[0]]), sub(corners[face[2]], corners[face[0]])));
-        m.vertices.extend(face.iter().map(|&i| Vertex { at: corners[i], normal }));
+        m.vertices.extend(face.iter().map(|&i| Vertex { at: corners[i], normal, color: [1.0; 3] }));
         for i in 1..face.len() as u32 - 1 {
             m.indices.extend([base, base + i, base + i + 1]);
         }
@@ -140,7 +142,7 @@ fn lathe(profile: &[[f32; 4]]) -> Mesh {
         for s in 0..=SEGMENTS {
             // The last column lands exactly on the first, so the seam cannot open.
             let (sin, cos) = ((s % SEGMENTS) as f32 / SEGMENTS as f32 * TAU).sin_cos();
-            m.vertices.push(Vertex { at: [r * sin, *y, r * cos], normal: [out * sin, *up, out * cos] });
+            m.vertices.push(Vertex { at: [r * sin, *y, r * cos], normal: [out * sin, *up, out * cos], color: [1.0; 3] });
         }
     }
     let row = SEGMENTS as u32 + 1;

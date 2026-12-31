@@ -52,6 +52,20 @@ fn guard_tick(g, me) {
 
 To ask whether a guard sees the player: `let seen = ray(me, p.x - me.x, p.y - me.y, p.z - me.z); if seen != () && seen.kind == "player" { ... }`.
 
+## Going somewhere
+
+- `glide(me, x, y, z, 1.5)` takes a `moving`, `trigger` or `none` thing there in 1.5 seconds, starting and stopping softly. It is `true` when the move begins, and `false`, changing nothing, while one is under way. A lift that goes up and down:
+
+```
+fn lift_tick(g, me) {
+  if me.up { if glide(me, me.x, 0, me.z, 2) { me.up = false; } }
+  else if glide(me, me.x, 4, me.z, 2) { me.up = true; }
+}
+```
+
+- `seek(me, other, 3)` walks toward a thing at that speed on every tick, turns to it, and leaves `vy` alone. It does not go around walls.
+- `toward(me.x, 5, 0.1)` gives a number that is 0.1 nearer to 5, and never past it: `g.heat = toward(g.heat, 0, 0.01);`
+
 ## Lifts
 
 A `moving` body goes where its speed says and carries characters: `me.vy = cos(tick() / 40.0);`. A jump from a lift rises as high as from the floor, measured from where it began, unless the lift is faster than the jump.

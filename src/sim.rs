@@ -182,6 +182,32 @@ fn shape(text: &str) -> Option<SharedShape> {
     }
 }
 
+/// A move that starts and ends slowly.
+#[derive(Clone, Debug)]
+struct Glide {
+    from: [f32; 3],
+    to: [f32; 3],
+    start: u32,
+    ticks: u32,
+}
+
+/// How long the parts of a burst fly, a flash shines, a squash swings and the camera shakes.
+pub const SPARKS: u32 = 45;
+pub const FLASH: u32 = 8;
+pub const SQUASH: u32 = 30;
+pub const SHAKE: u32 = 24;
+/// Bursts in the air at once. When there are more, the oldest goes out.
+const MOST_BURSTS: usize = 40;
+
+/// What is only there to be seen. Rules cannot read it, so it is not part of the world's hash.
+#[derive(Clone, Debug, Default)]
+pub struct Show {
+    /// When, where, and of which kind.
+    pub bursts: Vec<(u32, [f32; 3], usize)>,
+    /// When, and how far the camera moves.
+    pub shake: Option<(u32, f32)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Thing {
     /// Never used twice in one run.
@@ -205,6 +231,10 @@ pub struct Thing {
     /// The tick of its last `jump`.
     pub jumped: Option<u32>,
     pub fields: Vec<Value>,
+    glide: Option<Glide>,
+    /// When it last flashed, and when and to which height it was squashed. Only to be seen.
+    pub flash: Option<u32>,
+    pub squash: Option<(u32, f32)>,
     body: Option<RigidBodyHandle>,
 }
 
@@ -265,6 +295,7 @@ pub struct World {
     /// The values of the game's own fields, in the order they are declared.
     pub game: Vec<Value>,
     pub things: Vec<Thing>,
+    pub show: Show,
     next_id: u32,
     physics: Physics,
 }
@@ -285,6 +316,7 @@ impl World {
             over: None,
             game: game.fields.iter().map(|f| f.1.clone()).collect(),
             things: Vec::new(),
+            show: Show::default(),
             next_id: 1,
             physics: Physics(PhysicsWorld::default()),
         };
@@ -295,6 +327,7 @@ impl World {
     /// Replaces every thing with those of a level. Game fields stay.
     fn enter(&mut self, game: &Game, shapes: &Shapes, level: usize) -> Result<(), String> {
         self.things.clear();
+        self.show.bursts.clear();
         self.physics = Physics(PhysicsWorld { gravity: Vector::new(0.0, -game.gravity, 0.0), ..PhysicsWorld::default() });
         self.physics.0.integration_parameters.dt = DT;
         self.level = level;
@@ -333,6 +366,9 @@ impl World {
             asked: None,
             jumped: None,
             fields,
+            glide: None,
+            flash: None,
+            squash: None,
             body: None,
         };
         let k = &game.kinds[kind];
@@ -376,6 +412,16 @@ impl World {
         let physics = &mut self.physics.0;
         for t in self.things.iter_mut().filter(|t| t.alive) {
             let body = game.kinds[t.kind].body;
+            if let Some(g) = &t.glide {
+                let part = (self.tick + 1 - g.start) as f32 / g.ticks as f32;
+                if part > 1.0 {
+                    (t.glide, t.vel) = (None, [0.0; 3]);
+                } else {
+                    let eased = part * part * (3.0 - 2.0 * part);
+                    // As a speed, so that a lift carries what stands on it.
+                    t.vel = [0, 1, 2].map(|n| (g.from[n] + (g.to[n] - g.from[n]) * eased - t.at[n]) / DT);
+                }
+            }
             // A rule may have put the thing somewhere else since the last tick.
             let pose = t.pose();
             if let Some(b) = t.body.and_then(|b| physics.bodies.get_mut(b)) {
@@ -411,6 +457,25 @@ impl World {
             }
         }
         was
+    }
+
+    /// Begins a move, unless one is under way. Whether it did.
+    pub fn glide(&mut self, i: usize, to: [f32; 3], ticks: u32) -> bool {
+        let (start, t) = (self.tick, &mut self.things[i]);
+        if t.glide.as_ref().is_some_and(|g| start < g.start + g.ticks) {
+            return false;
+        }
+        t.glide = Some(Glide { from: t.at, to, start, ticks });
+        true
+    }
+
+    /// A puff of sparks in the color of the thing.
+    pub fn burst(&mut self, i: usize) {
+        let t = &self.things[i];
+        self.show.bursts.push((self.tick, t.at, t.kind));
+        if self.show.bursts.len() > MOST_BURSTS {
+            self.show.bursts.remove(0);
+        }
     }
 
     /// Makes a character jump if `control` went down now or a moment ago, and it stands or did a moment ago. Whether it did.
@@ -618,6 +683,9 @@ impl World {
             }
             let jump = (t.stood, t.asked, t.jumped);
             b.extend(format!("{} {} {:?} {jump:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
+            if let Some(g) = &t.glide {
+                b.extend(format!("{g:?}").bytes());
+            }
             h = hash_more(h, &b);
         }
         h
@@ -634,7 +702,10 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Sound(String),
-    Burst([f32; 3]),
+    Burst(usize),
+    Flash(usize),
+    Squash(usize),
+    Shake,
     Created(usize),
     Removed(usize),
     Print(String),
@@ -707,6 +778,8 @@ impl Sim {
         let mut w = s.world.borrow_mut();
         w.tick += 1;
         w.things.retain(|t| t.alive);
+        let now = w.tick;
+        w.show.bursts.retain(|b| now <= b.0 + SPARKS);
         if let Some(level) = w.next_level.take() {
             w.enter(&s.game, &s.shapes, level)?;
         }

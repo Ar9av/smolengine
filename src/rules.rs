@@ -1,6 +1,6 @@
 //! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
 
-use crate::play::Keys;
+use crate::play::{Keys, TICKS_PER_SECOND};
 use crate::sim::{Event, Over, Shapes, What, World, leap};
 use crate::world::{BUILT_IN, Body, Game, Kind, Value, unknown};
 use rhai::{
@@ -122,6 +122,11 @@ fn number(v: &Dynamic) -> Result<f64, String> {
 fn coordinate(v: &Dynamic) -> Result<f32, String> {
     let n = number(v)?;
     if n.abs() <= 1e6 { Ok(n as f32) } else { Err(format!("{n} is too large, the limit is 1000000")) }
+}
+
+fn within(what: &str, v: &Dynamic, from: f32, to: f32) -> Result<f32, String> {
+    let n = number(v)? as f32;
+    if (from..=to).contains(&n) { Ok(n) } else { Err(format!("{what} takes a number from {from} to {to}, not {n}")) }
 }
 
 fn set(slot: &mut Value, name: &str, v: &Dynamic, longest: usize) -> Res<()> {
@@ -318,8 +323,78 @@ fn engine(s: &Rc<Shared>) -> Engine {
     });
     let c = s.clone();
     e.register_fn("burst", move |m: Me| {
-        let at = c.world.borrow().things[m.0].at;
-        c.log(What::Burst(at));
+        c.world.borrow_mut().burst(m.0);
+        let kind = c.world.borrow().things[m.0].kind;
+        c.log(What::Burst(kind));
+    });
+    let c = s.clone();
+    e.register_fn("flash", move |m: Me| {
+        let kind = {
+            let mut w = c.world.borrow_mut();
+            let now = w.tick;
+            w.things[m.0].flash = Some(now);
+            w.things[m.0].kind
+        };
+        c.log(What::Flash(kind));
+    });
+    let c = s.clone();
+    e.register_fn("squash", move |m: Me, height: Dynamic| -> Res<()> {
+        let height = within("squash", &height, 0.2, 3.0)?;
+        let kind = {
+            let mut w = c.world.borrow_mut();
+            let now = w.tick;
+            w.things[m.0].squash = Some((now, height));
+            w.things[m.0].kind
+        };
+        c.log(What::Squash(kind));
+        Ok(())
+    });
+    let c = s.clone();
+    e.register_fn("shake", move |far: Dynamic| -> Res<()> {
+        let far = within("shake", &far, 0.0, 5.0)?;
+        {
+            let mut w = c.world.borrow_mut();
+            w.show.shake = Some((w.tick, far));
+        }
+        c.log(What::Shake);
+        Ok(())
+    });
+    let c = s.clone();
+    e.register_fn("glide", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic, seconds: Dynamic| -> Res<bool> {
+        let to = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
+        let ticks = within("glide", &seconds, 0.02, 600.0)? * TICKS_PER_SECOND as f32;
+        let mut w = c.world.borrow_mut();
+        let kind = &c.game.kinds[w.things[m.0].kind];
+        if !matches!(kind.body, Body::None | Body::Trigger | Body::Moving) {
+            return Err(
+                format!("only things with the body \"moving\", \"trigger\" or \"none\" can glide, not {}", kind.name).into()
+            );
+        }
+        Ok(w.glide(m.0, to, ticks.round() as u32))
+    });
+    let c = s.clone();
+    e.register_fn("seek", move |m: Me, to: Me, speed: Dynamic| -> Res<()> {
+        let speed = within("seek", &speed, 0.0, 1000.0)?;
+        let mut w = c.world.borrow_mut();
+        let kind = &c.game.kinds[w.things[m.0].kind];
+        if kind.body == Body::Fixed {
+            return Err(format!("{} cannot move: its body is \"fixed\"", kind.name).into());
+        }
+        let (a, b) = (w.things[m.0].at, w.things[to.0].at);
+        let (x, z) = (b[0] - a[0], b[2] - a[2]);
+        let far = libm::hypotf(x, z);
+        // Not past it, or it would shake to and fro there.
+        let speed = if far > 0.001 { speed.min(far * TICKS_PER_SECOND as f32) / far } else { 0.0 };
+        let t = &mut w.things[m.0];
+        (t.vel[0], t.vel[2]) = (x * speed, z * speed);
+        if far > 0.001 && kind.body != Body::Dynamic {
+            t.turn = libm::atan2f(x, z).to_degrees();
+        }
+        Ok(())
+    });
+    e.register_fn("toward", |from: Dynamic, to: Dynamic, step: Dynamic| -> Res<f64> {
+        let (from, to, step) = (number(&from)?, number(&to)?, number(&step)?.abs());
+        Ok(from + (to - from).clamp(-step, step))
     });
     let c = s.clone();
     e.register_fn("remove", move |m: Me| {
@@ -447,11 +522,9 @@ impl Rules {
         let roles =
             self.shared.game.kind_names().map(|k| (k.to_string(), Role::Kind(self.shared.game.kind(k).unwrap_or(0)))).collect();
         ast.statements().iter().for_each(|s| reading.walk(s, &roles));
-        for name in reading
-            .used
-            .iter()
-            .filter(|u| CALLS.iter().any(|c| c.0 == *u) && !["count", "all", "nearest", "distance", "ray"].contains(&u.as_str()))
-        {
+        for name in reading.used.iter().filter(|u| {
+            CALLS.iter().any(|c| c.0 == *u) && !["count", "all", "nearest", "distance", "ray", "toward"].contains(&u.as_str())
+        }) {
             reading.out.push(format!("{name}() is for rules, a question can only look"));
         }
         match reading.out.into_iter().next() {
@@ -573,7 +646,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 18] = [
+const CALLS: [(&str, &str, &[Names]); 24] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -581,6 +654,12 @@ const CALLS: [(&str, &str, &[Names]); 18] = [
     ("ray", "ray(me, 0, -2, 0)", &[Any, Any, Any, Any]),
     ("sound", "sound(\"ping\")", &[Sound]),
     ("burst", "burst(me)", &[Any]),
+    ("flash", "flash(me)", &[Any]),
+    ("squash", "squash(me, 0.6)", &[Any, Any]),
+    ("shake", "shake(0.3)", &[Any]),
+    ("glide", "glide(me, x, y, z, 1.5)", &[Any, Any, Any, Any, Any]),
+    ("seek", "seek(me, other, 3)", &[Any, Any, Any]),
+    ("toward", "toward(me.x, 5, 0.1)", &[Any, Any, Any]),
     ("remove", "remove(me)", &[Any]),
     ("create", "create(\"bat\", x, y, z)", &[Names::Kind, Any, Any, Any]),
     ("count", "count(\"bat\")", &[Names::Kind]),

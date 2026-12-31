@@ -1,6 +1,8 @@
 //! Smolengine: a tiny, agent-native 3D game engine.
 pub mod audio;
 pub mod describe;
+/// Runs a play twice, which a small server can do too.
+pub mod feel;
 /// Waits for the graphics card, which a browser does not allow.
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod film;
@@ -9,6 +11,7 @@ pub mod film;
 pub mod find;
 pub mod live;
 pub mod mesh;
+pub mod model;
 pub mod play;
 /// Drawing needs a graphics card, which small servers and their static Linux build do not have.
 #[cfg(not(target_env = "musl"))]
@@ -16,6 +19,8 @@ pub mod render;
 pub mod rules;
 pub mod run;
 pub mod sim;
+#[cfg(not(any(target_env = "musl", target_family = "wasm")))]
+pub mod speaker;
 pub mod text;
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod window;

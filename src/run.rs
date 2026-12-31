@@ -1,7 +1,6 @@
 //! Checking a game and playing it without pictures. Everything here works on text, so it runs anywhere.
 
 use crate::describe::{describe, point};
-use crate::mesh;
 use crate::play::{Inputs, TICKS_PER_SECOND};
 use crate::rules::{GONE, MOST_EVENTS};
 use crate::sim::{Over, Sim, Thing, What, World};
@@ -278,11 +277,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     }
 
     let mut r = Report::default();
-    let triangles: Vec<usize> = game
-        .kinds
-        .iter()
-        .map(|k| k.shape.as_ref().and_then(|s| mesh::shape(s).ok()).map_or(0, |m| m.indices.len() / 3))
-        .collect();
+    let triangles: Vec<usize> = game.kinds.iter().map(|k| k.mesh().indices.len() / 3).collect();
     let drawn = |w: &World| {
         let shown: Vec<usize> = w.things.iter().filter(|t| t.alive && triangles[t.kind] > 0).map(|t| t.kind).collect();
         (shown.iter().collect::<BTreeSet<_>>().len(), shown.iter().map(|k| triangles[*k]).sum::<usize>())
@@ -441,7 +436,10 @@ fn events(game: &Game, sim: &Sim) -> Vec<String> {
             What::Sound(name) => format!("sound \"{name}\""),
             What::Created(kind) => format!("created {}", game.kinds[*kind].name),
             What::Removed(kind) => format!("removed {}", game.kinds[*kind].name),
-            What::Burst(_) => "burst".to_string(),
+            What::Burst(kind) => format!("burst of {}", game.kinds[*kind].name),
+            What::Flash(kind) => format!("flash of {}", game.kinds[*kind].name),
+            What::Squash(kind) => format!("squash of {}", game.kinds[*kind].name),
+            What::Shake => "shake".to_string(),
             What::Level(i) => format!("level \"{}\"", game.levels[*i].0),
             What::Print(text) => {
                 printed.push(format!("printed at tick {}: {text}", e.tick));
@@ -468,20 +466,32 @@ fn events(game: &Game, sim: &Sim) -> Vec<String> {
 /// Finds every mistake it can: in the files, in how each level starts, and in one second of each level without any keys.
 /// `plays` are the files of the `plays` folder: name and content.
 pub fn check(json: &str, rules: &str, plays: &[(String, String)]) -> Result<String, Vec<String>> {
-    let game = Rc::new(Game::parse(json, rules)?);
+    check_game(&Rc::new(Game::parse(json, rules)?), plays)
+}
+
+/// The same for a game that was read already.
+pub fn check_game(game: &Rc<Game>, plays: &[(String, String)]) -> Result<String, Vec<String>> {
     let mut wrong = Vec::new();
     let mut notes = Vec::new();
+    for kind in &game.kinds {
+        notes.extend(kind.better.iter().map(|better| {
+            format!(
+                "note: the model of {} is much smaller than its shape, which is what others touch; \"{better}\" fits it",
+                kind.name
+            )
+        }));
+    }
     let mut most = (0, 0, 0);
     for (i, (name, _)) in game.levels.iter().enumerate() {
         // A mistake in the rules is the same in every level.
-        let sim = Sim::new(&game, 1, i)?;
+        let sim = Sim::new(game, 1, i)?;
         let start = sim.world();
-        for (a, b) in start.stuck_together(&game, &sim.shared.shapes) {
+        for (a, b) in start.stuck_together(game, &sim.shared.shapes) {
             let show = |i: usize| format!("{} at {}", game.kinds[start.things[i].kind].name, point(start.things[i].at));
             wrong.push(format!("game.json: levels.{name}: {} starts inside {}", show(a), show(b)));
         }
         let idle = Play { seed: 1, level: Some(name.clone()), ticks: Some(TICKS_PER_SECOND), ..Play::default() };
-        let r = play(&game, &idle)?;
+        let r = play(game, &idle)?;
         wrong.extend(r.failures.into_iter().map(|e| format!("level \"{name}\": {e}")));
         if r.result.starts_with("won") {
             notes.push(format!("note: level \"{name}\": won without any keys"));
@@ -495,7 +505,7 @@ pub fn check(json: &str, rules: &str, plays: &[(String, String)]) -> Result<Stri
         // Zero ticks: reads the keys and the questions, but plays nothing.
         let read = Play::parse(&file, text).and_then(|p| {
             let dry = Play { ticks: Some(0), ..p };
-            play(&game, &dry).map(drop).map_err(|e| e.into_iter().map(|e| format!("{file}: {e}")).collect())
+            play(game, &dry).map(drop).map_err(|e| e.into_iter().map(|e| format!("{file}: {e}")).collect())
         });
         wrong.extend(read.err().into_iter().flatten());
     }

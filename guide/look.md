@@ -36,9 +36,18 @@ fn eye_tick(g, me) {
 | `glow` | 0 to 100, default 0 | shines by itself with a halo; 2 is a lamp. It does not light other things |
 | `light` | 0 to 100, default 0 | lights things up to this far away, in its color. The 16 nearest to what the camera follows count; they throw no shadows |
 
+## Models
+
+`"model": "assets/ship.glb"` in a kind draws that file instead of the shape. The shape is still needed: the model is made as large as fits into it, standing on its bottom, and others touch the shape, not the model. `check` says when the two differ much, and which box would fit.
+
+`color` multiplies the colors of the model. Only what is in the one file counts: triangles with plain colors. Pictures on the model and its animations are left out, and a compressed file is a mistake. Models count for the triangle budget. No game needs them.
+
 ## Text on the screen: `hud`
 
 `{ "text": "{score} / {need}", "at": "top left" }` with the names of `game` fields in `{ }`. Places: `top left`, `top`, `top right`, `left`, `center`, `right`, `bottom left`, `bottom`, `bottom right`. Texts in the same place go below each other. Long texts are not wrapped: one of the six moments is about 38 letters wide. Plain English letters, digits and signs only.
+
+- A bar: `{ "text": "health", "bar": "health", "of": 5, "at": "top right" }` is full when the `game` field `health` is 5, and red when little is left.
+- A button: `{ "text": "Jump", "button": "jump", "at": "bottom right" }`. A click on it holds the control `jump`, so rules, plays and `find` treat it like the key.
 
 ## Limits
 

@@ -246,3 +246,45 @@ fn a_caption_does_not_cover_the_text_of_the_game() {
     let (Some(with), Some(without)) = (look(&g, &caption), look(&g, &Extra::default())) else { return };
     assert!(white(&without) > 100 && white(&with) == white(&without), "{} {}", white(&with), white(&without));
 }
+
+#[test]
+fn effects_bars_and_buttons_are_drawn() {
+    use smolengine::play::Keys;
+    use smolengine::render::button_at;
+    // What is seen some ticks after this rule ran once.
+    let see = |rule: &str, ticks: u32, after: u32| {
+        let mut g = Rc::unwrap_or_clone(game(r##", "sky": "#000000""##, BOX, r#"{ "kind": "red", "at": [0, 0, 0] }"#, ""));
+        g.rules = format!("fn red_tick(g, me) {{ if tick() == 0 {{ {rule} }} }}");
+        let g = Rc::new(g);
+        let sim = Sim::new(&g, 1, 0).unwrap();
+        (0..ticks).for_each(|_| sim.step(Keys::default()).unwrap());
+        let mut r = pollster::block_on(Renderer::offscreen(&g)).ok()?;
+        r.draw(&g, &sim.world(), SIZE, &Extra { after, ..Extra::default() });
+        Some(r.pixels().unwrap())
+    };
+    let Some(plain) = see("g.score = 7;", 3, 0) else { return };
+    let changed = |p: Option<Vec<u8>>| p.unwrap().chunks(4).zip(plain.chunks(4)).filter(|(a, b)| a != b).count();
+    assert_eq!(changed(see("g.score = 7;", 9, 0)), 0);
+    // Sparks begin inside the box and need a moment to come out.
+    for (rule, soon) in [("burst(me);", 25), ("flash(me);", 3), ("squash(me, 0.5);", 3), ("shake(1);", 3)] {
+        assert!(changed(see(rule, soon, 0)) > 100, "{rule} is seen");
+        assert_eq!(changed(see(rule, 100, 0)), 0, "{rule} ends");
+        // The world stands still once the game is won, but its effects go on and end.
+        assert!(changed(see(&format!("{rule} win();"), 1, soon)) > 100, "{rule} is seen after the end");
+        assert_eq!(changed(see(&format!("{rule} win();"), 1, 100)), 0, "{rule} ends after the end");
+    }
+
+    let bar = r#"{ "text": "hp", "bar": "score", "of": 14, "at": "top left" }"#;
+    let g = game(r##", "sky": "#000000""##, BOX, r#"{ "kind": "red", "at": [90, 0, 0] }"#, bar);
+    let Some(p) = look(&g, &Extra::default()) else { return };
+    // Letters are 2 pixels a dot: the bar begins after 5 and two letters, and is 62 long, half of it full.
+    let spot = |dots: f32| p.light((dots * 2.0) / SIZE.0 as f32, 17.0 / SIZE.1 as f32);
+    assert!(spot(5.0 + 12.0 + 20.0) > 700 && spot(5.0 + 12.0 + 45.0) < 100, "{} {}", spot(37.0), spot(62.0));
+
+    let mut g = Rc::unwrap_or_clone(g);
+    g.controls = vec![("jump".into(), vec!["Space".into()])];
+    (g.hud[0].bar, g.hud[0].button, g.hud[0].at) = (None, Some(0), "bottom right".into());
+    let sim = Sim::new(&Rc::new(g.clone()), 1, 0).unwrap();
+    let hit = |x, y| button_at(&g, &sim.world(), SIZE, (x, y));
+    assert_eq!((hit(300.0, 155.0), hit(10.0, 10.0), hit(160.0, 90.0)), (Some(0), None, None));
+}

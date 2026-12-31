@@ -9,6 +9,9 @@ use std::rc::Rc;
 /// After a pause longer than this, such as a moved window, the game goes on instead of catching up.
 const LONGEST_PAUSE: f64 = 0.1;
 
+/// Gives the content of a file in the game's folder.
+pub type Files = Rc<dyn Fn(&str) -> Result<Vec<u8>, String>>;
+
 pub struct Live {
     pub game: Rc<Game>,
     pub sim: Sim,
@@ -24,11 +27,20 @@ pub struct Live {
     pressed: Vec<String>,
     /// Ticks that are due, with the fraction of the next one.
     due: f64,
+    /// Ticks since the game was over.
+    pub after: u32,
+    /// The control whose button on the screen is down.
+    clicked: Option<usize>,
+    files: Files,
 }
 
 impl Live {
     pub fn new(json: &str, rules: &str, level: Option<&str>) -> Result<Self, Vec<String>> {
-        let game = Rc::new(Game::parse(json, rules)?);
+        Self::open(json, rules, level, Rc::new(|_| Err("this game was opened without its folder".into())))
+    }
+
+    pub fn open(json: &str, rules: &str, level: Option<&str>, files: Files) -> Result<Self, Vec<String>> {
+        let game = Rc::new(Game::open(json, rules, &*files)?);
         let names = || game.levels.iter().map(|l| l.0.as_str());
         let level = match level {
             None => game.first,
@@ -44,12 +56,31 @@ impl Live {
             down: BTreeSet::new(),
             pressed: Vec::new(),
             due: 0.0,
+            after: 0,
+            clicked: None,
+            files,
         })
     }
 
     fn held(&self) -> Vec<String> {
         let down = |keys: &[String]| keys.iter().any(|k| self.down.contains(k));
-        self.game.controls.iter().filter(|c| down(&c.1)).map(|c| c.0.clone()).collect()
+        let all = self.game.controls.iter().enumerate();
+        all.filter(|(i, c)| down(&c.1) || self.clicked == Some(*i)).map(|(_, c)| c.0.clone()).collect()
+    }
+
+    /// The mouse went down on a button for this control, or up.
+    pub fn click(&mut self, control: Option<usize>) {
+        let before = self.held();
+        self.clicked = control;
+        self.note_presses(&before);
+    }
+
+    fn note_presses(&mut self, before: &[String]) {
+        for action in self.held() {
+            if !before.contains(&action) && !self.pressed.contains(&action) {
+                self.pressed.push(action);
+            }
+        }
     }
 
     /// A key went down or up. Names are those of `controls` in game.json.
@@ -60,16 +91,13 @@ impl Live {
         } else {
             self.down.remove(name);
         }
-        for action in self.held() {
-            if !before.contains(&action) && !self.pressed.contains(&action) {
-                self.pressed.push(action);
-            }
-        }
+        self.note_presses(&before);
     }
 
     /// The window lost the keyboard, so it will not hear when keys go up.
     pub fn let_go(&mut self) {
         self.down.clear();
+        self.clicked = None;
     }
 
     /// Lets time pass, and gives what happened in it.
@@ -80,6 +108,7 @@ impl Live {
         self.due += if (ticks - whole).abs() < 0.06 { whole } else { ticks };
         while self.due >= 1.0 {
             self.due -= 1.0;
+            self.after = if self.sim.world().over.is_some() { self.after + 1 } else { 0 };
             if self.mistake.is_empty() {
                 let mut held = self.held();
                 let pressed = std::mem::take(&mut self.pressed);
@@ -111,7 +140,7 @@ impl Live {
 
     /// Takes over changed files. With new rules the game goes on where it is; with a new game.json the level starts again.
     pub fn edit(&mut self, json: &str, rules: &str) {
-        let game = match Game::parse(json, rules) {
+        let game = match Game::open(json, rules, &*self.files) {
             Ok(game) => Rc::new(game),
             Err(e) => {
                 (self.mistake, self.wrong_files) = (e.join("\n"), true);

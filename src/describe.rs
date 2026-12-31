@@ -19,8 +19,10 @@ pub fn describe(game: &Game, w: &World) -> String {
     if !names.is_empty() {
         out += &format!("game: {}\n", pairs(&names, &w.game));
     }
-    for (text, at) in &game.hud {
-        out += &format!("on screen, {at}: {}\n", fill(text, &game.fields, &w.game));
+    for h in &game.hud {
+        let bar = h.bar.map_or(String::new(), |(field, of)| format!(" (a bar: {} of {of})", w.game[field]));
+        let button = h.button.map_or(String::new(), |b| format!(" (a button for {})", game.controls[b].0));
+        out += &format!("on screen, {}: {}{bar}{button}\n", h.at, fill(&h.text, &game.fields, &w.game));
     }
     // Positions are easier to use from where the player is.
     let hero = w.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character);

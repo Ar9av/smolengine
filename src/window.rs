@@ -1,13 +1,15 @@
 //! The window: shows the renderer's picture, passes on keys, and looks for changed files.
 
-use crate::live::Live;
-use crate::render::{Extra, Renderer, instance, open};
+use crate::audio::Mixer;
+use crate::live::{Files, Live};
+use crate::render::{Extra, Renderer, button_at, instance, open};
 use crate::sim::What;
-use std::sync::Arc;
+use crate::speaker;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wgpu::CurrentSurfaceTexture::{Lost, Occluded, Outdated, Suboptimal, Success, Timeout, Validation};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -19,11 +21,33 @@ const LOOK: Duration = Duration::from_millis(250);
 type Load = Box<dyn Fn() -> Result<(String, String), Vec<String>>>;
 
 /// Opens the game in a window and returns when it is closed.
-pub fn run(load: impl Fn() -> Result<(String, String), Vec<String>> + 'static, level: Option<&str>) -> Result<(), Vec<String>> {
+pub fn run(
+    load: impl Fn() -> Result<(String, String), Vec<String>> + 'static,
+    files_of: Files,
+    level: Option<&str>,
+) -> Result<(), Vec<String>> {
     let files = load()?;
-    let live = Live::new(&files.0, &files.1, level)?;
+    let live = Live::open(&files.0, &files.1, level, files_of)?;
+    let mixer = Arc::new(Mutex::new(Mixer::default()));
+    if !live.game.sounds.is_empty()
+        && let Err(e) = speaker::open(mixer.clone())
+    {
+        eprintln!("{e}");
+    }
     let now = Instant::now();
-    let mut app = App { live, load: Box::new(load), files, looked: now, before: now, labels: false, screen: None, failed: None };
+    let mut app = App {
+        live,
+        load: Box::new(load),
+        files,
+        looked: now,
+        before: now,
+        labels: false,
+        screen: None,
+        failed: None,
+        mixer,
+        mouse: (0.0, 0.0),
+    };
+    app.load_sounds();
     let events = EventLoop::new().map_err(|e| vec![format!("cannot open a window: {e}")])?;
     events.run_app(&mut app).map_err(|e| vec![format!("the window stopped: {e}")])?;
     app.failed.map_or(Ok(()), |e| Err(vec![e]))
@@ -45,6 +69,8 @@ struct App {
     labels: bool,
     screen: Option<Screen>,
     failed: Option<String>,
+    mixer: Arc<Mutex<Mixer>>,
+    mouse: (f32, f32),
 }
 
 /// The names of `controls` in game.json: `KeyA` is `A`, `ArrowLeft` is `Left`, and both shift keys are `Shift`.
@@ -100,7 +126,7 @@ impl Screen {
             }
             Timeout | Occluded | Validation => return false,
         };
-        let extra = Extra { labels, alarm: live.mistake.clone(), banner: true, ..Extra::default() };
+        let extra = Extra { labels, alarm: live.mistake.clone(), banner: true, after: live.after, ..Extra::default() };
         self.renderer.draw(&live.game, &live.sim.world(), (self.config.width, self.config.height), &extra);
         self.renderer.show(&frame.texture.create_view(&Default::default()));
         self.window.pre_present_notify();
@@ -110,6 +136,12 @@ impl Screen {
 }
 
 impl App {
+    fn load_sounds(&self) {
+        if let Ok(mut m) = self.mixer.lock() {
+            m.load(&self.live.game, speaker::RATE);
+        }
+    }
+
     /// Takes over the files if they changed.
     fn look(&mut self) {
         if self.looked.elapsed() < LOOK {
@@ -125,6 +157,7 @@ impl App {
         self.live.edit(&self.files.0, &self.files.1);
         if self.live.mistake.is_empty() {
             println!("reloaded");
+            self.load_sounds();
             if let Some(s) = &mut self.screen {
                 s.renderer.load(&self.live.game);
                 s.window.set_title(&self.live.game.name);
@@ -140,8 +173,15 @@ impl App {
         self.before = Instant::now();
         let well = self.live.mistake.is_empty();
         for e in self.live.advance(seconds) {
-            if let What::Print(text) = e.what {
-                println!("tick {}: {text}", e.tick);
+            match e.what {
+                What::Print(text) => println!("tick {}: {text}", e.tick),
+                What::Sound(name) => {
+                    let which = self.live.game.sounds.iter().position(|s| s.0 == name);
+                    if let (Some(which), Ok(mut m)) = (which, self.mixer.lock()) {
+                        m.play(which);
+                    }
+                }
+                _ => {}
             }
         }
         if well && !self.live.mistake.is_empty() {
@@ -176,6 +216,15 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(_) => self.screen.iter_mut().for_each(Screen::resize),
             WindowEvent::Focused(false) => self.live.let_go(),
+            WindowEvent::CursorMoved { position, .. } => self.mouse = (position.x as f32, position.y as f32),
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let down = self.screen.as_ref().filter(|_| state == ElementState::Pressed);
+                let hit = down.and_then(|s| {
+                    let size = (s.config.width, s.config.height);
+                    button_at(&self.live.game, &self.live.sim.world(), size, self.mouse)
+                });
+                self.live.click(hit);
+            }
             WindowEvent::RedrawRequested => self.frame(events),
             WindowEvent::KeyboardInput {
                 event: KeyEvent { physical_key: PhysicalKey::Code(code), state, repeat: false, .. },

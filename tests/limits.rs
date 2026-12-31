@@ -44,6 +44,7 @@ fn the_command_line_fails_when_something_is_wrong() {
         &["play", "games/starter", "lose"],
         &["guide"],
         &["guide", "look"],
+        &["guide", "feel"],
         &["play", "games/starter", "hold right 0-9"],
         &["find", copy, "won", "--save", "found"],
         &["play", copy, "found"],

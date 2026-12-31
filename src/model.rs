@@ -1,0 +1,210 @@
+//! Reads `.glb` files into plain triangles. What it cannot show, it refuses by name instead of drawing something else.
+
+use crate::mesh::{Mesh, Vertex};
+use rapier3d::glamx::{Mat3, Mat4, Quat, Vec3};
+use serde_json::Value as Json;
+
+const MOST_CORNERS: usize = 200_000;
+const MOST_PARTS: usize = 10_000;
+
+struct File<'a> {
+    json: Json,
+    data: &'a [u8],
+}
+
+fn whole(v: &Json) -> usize {
+    v.as_u64().unwrap_or(0) as usize
+}
+
+fn floats<const N: usize>(v: &Json, default: [f32; N]) -> [f32; N] {
+    let mut out = default;
+    out.iter_mut().zip(v.as_array().into_iter().flatten()).for_each(|(o, v)| *o = v.as_f64().unwrap_or(0.0) as f32);
+    out
+}
+
+impl File<'_> {
+    /// The numbers of an accessor, `N` for each corner. Fractions stored as whole numbers become 0 to 1 again.
+    fn numbers<const N: usize>(&self, which: &Json) -> Result<Vec<[f32; N]>, String> {
+        let a = &self.json["accessors"][whole(which)];
+        let view = &self.json["bufferViews"][whole(&a["bufferView"])];
+        if !a["sparse"].is_null() || a["bufferView"].is_null() || whole(&view["buffer"]) != 0 {
+            return Err("its numbers are stored in a way that is not supported (sparse, or in another file)".into());
+        }
+        let parts = match a["type"].as_str() {
+            Some("SCALAR") => 1,
+            Some("VEC3") => 3,
+            Some("VEC4") => 4,
+            _ => 0,
+        };
+        let (size, scale) = match a["componentType"].as_u64() {
+            Some(5121) => (1, 255.0),
+            Some(5123) => (2, 65535.0),
+            Some(5125) => (4, 1.0),
+            Some(5126) => (4, 1.0),
+            _ => return Err("it has a type of number that is not supported".into()),
+        };
+        let (float, scale) = (a["componentType"] == 5126, if a["normalized"] == true { scale } else { 1.0 });
+        if parts < N {
+            return Err("a list of numbers in it has the wrong form".into());
+        }
+        let count = whole(&a["count"]);
+        if count > MOST_CORNERS * 6 {
+            return Err(format!("it is too detailed: the limit is {MOST_CORNERS} corners"));
+        }
+        let step = Some(whole(&view["byteStride"])).filter(|s| *s > 0).unwrap_or(parts * size);
+        let from = whole(&view["byteOffset"]).saturating_add(whole(&a["byteOffset"]));
+        let one = |at: usize| -> Option<f32> {
+            let b = self.data.get(at..at.checked_add(size)?)?;
+            Some(match (size, float) {
+                (1, _) => f32::from(b[0]),
+                (2, _) => f32::from(u16::from_le_bytes([b[0], b[1]])),
+                (_, true) => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                _ => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32,
+            })
+        };
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let mut item = [0.0; N];
+            for (n, v) in item.iter_mut().enumerate() {
+                let read = one(from.saturating_add(i * step + n * size)).filter(|v| v.is_finite());
+                *v = read.ok_or("it is cut off or broken")? / scale;
+            }
+            out.push(item);
+        }
+        Ok(out)
+    }
+
+    fn primitive(&self, p: &Json, place: Mat4, out: &mut Mesh) -> Result<(), String> {
+        if p["mode"].as_u64().unwrap_or(4) != 4 {
+            return Err("it has lines, points or strips, and only triangles can be drawn".into());
+        }
+        if p["attributes"]["POSITION"].is_null() {
+            return Err("a part of it has no corners".into());
+        }
+        let at = self.numbers::<3>(&p["attributes"]["POSITION"])?;
+        let order: Vec<u32> = if p["indices"].is_null() {
+            (0..at.len() as u32).collect()
+        } else {
+            self.numbers::<1>(&p["indices"])?.iter().map(|i| i[0] as u32).collect()
+        };
+        if order.iter().any(|i| *i as usize >= at.len()) || !order.len().is_multiple_of(3) {
+            return Err("its triangles are broken".into());
+        }
+        let list = |name: &str| Some(&p["attributes"][name]).filter(|v| !v.is_null());
+        let normals = list("NORMAL").map(|v| self.numbers::<3>(v)).transpose()?.filter(|n| n.len() == at.len());
+        let tints = list("COLOR_0").map(|v| self.numbers::<3>(v)).transpose()?.filter(|n| n.len() == at.len());
+        let paint = &self.json["materials"][p["material"].as_u64().map_or(usize::MAX, |m| m as usize)];
+        let paint = floats(&paint["pbrMetallicRoughness"]["baseColorFactor"], [1.0; 4]);
+        let turn = Mat3::from_mat4(place);
+        // A mirrored part would show its inside.
+        let mirrored = turn.determinant() < 0.0;
+        let lean = if turn.determinant().abs() > 1e-12 { turn.inverse().transpose() } else { turn };
+        let corner = |i: u32| {
+            let i = i as usize;
+            let tint = tints.as_ref().map_or([1.0; 3], |t| t[i]);
+            let normal = normals.as_ref().map_or(Vec3::Y, |n| (lean * Vec3::from(n[i])).normalize_or_zero());
+            let at = place.transform_point3(Vec3::from(at[i])).to_array();
+            Vertex { at, normal: normal.to_array(), color: [0, 1, 2].map(|c| tint[c] * paint[c]) }
+        };
+        let base = out.vertices.len() as u32;
+        let added = if normals.is_some() { at.len() } else { order.len() };
+        if out.vertices.len() + added > MOST_CORNERS {
+            return Err(format!("it is too detailed: the limit is {MOST_CORNERS} corners"));
+        }
+        if normals.is_some() {
+            out.vertices.extend((0..at.len() as u32).map(corner));
+        }
+        for t in order.chunks(3) {
+            let t = if mirrored { [t[0], t[2], t[1]] } else { [t[0], t[1], t[2]] };
+            if normals.is_some() {
+                out.indices.extend(t.map(|i| base + i));
+                continue;
+            }
+            // Without normals a model has flat sides.
+            let mut three = t.map(corner);
+            let [a, b, c] = three.map(|v| Vec3::from(v.at));
+            let face = (b - a).cross(c - a).normalize_or_zero().to_array();
+            three.iter_mut().for_each(|v| v.normal = face);
+            let next = out.vertices.len() as u32;
+            out.vertices.extend(three);
+            out.indices.extend([next, next + 1, next + 2]);
+        }
+        Ok(())
+    }
+}
+
+/// All triangles of a `.glb` file, as large as they are in it.
+pub fn read(bytes: &[u8]) -> Result<Mesh, String> {
+    let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    if !bytes.starts_with(b"glTF") || word(4) != Some(2) {
+        return Err("this is not a .glb file (glTF 2, all in one file)".into());
+    }
+    let broken = || "it is cut off or broken".to_string();
+    let text_end = word(12).and_then(|n| n.checked_add(20)).ok_or_else(broken)?;
+    let json: Json = serde_json::from_slice(bytes.get(20..text_end).ok_or_else(broken)?).map_err(|_| broken())?;
+    let file = File { json, data: bytes.get(text_end + 8..).unwrap_or(&[]) };
+    let j = &file.json;
+    let needs = j["extensionsRequired"].as_array().into_iter().flatten().filter_map(Json::as_str);
+    if let Some(name) = needs.into_iter().find(|n| !n.starts_with("KHR_materials_") && *n != "KHR_texture_transform") {
+        return Err(format!("it needs {name}, which is not supported: export it without compression"));
+    }
+    if !j["buffers"][0]["uri"].is_null() {
+        return Err("its data is in another file: export it as one .glb".into());
+    }
+    let mut out = Mesh::default();
+    let nodes = |v: &Json| v.as_array().into_iter().flatten().map(whole).collect::<Vec<_>>();
+    let mut left: Vec<(usize, Mat4)> =
+        nodes(&j["scenes"][whole(&j["scene"])]["nodes"]).into_iter().map(|n| (n, Mat4::IDENTITY)).collect();
+    let mut seen = 0;
+    while let Some((n, above)) = left.pop() {
+        seen += 1;
+        if seen > MOST_PARTS {
+            return Err(format!("it has more than {MOST_PARTS} parts"));
+        }
+        let node = &j["nodes"][n];
+        let own = if node["matrix"].is_null() {
+            Mat4::from_scale_rotation_translation(
+                floats(&node["scale"], [1.0; 3]).into(),
+                Quat::from_array(floats(&node["rotation"], [0.0, 0.0, 0.0, 1.0])),
+                floats(&node["translation"], [0.0; 3]).into(),
+            )
+        } else {
+            Mat4::from_cols_array(&floats(&node["matrix"], [0.0; 16]))
+        };
+        let place = above * own;
+        left.extend(nodes(&node["children"]).into_iter().map(|c| (c, place)));
+        if !node["mesh"].is_null() {
+            for p in j["meshes"][whole(&node["mesh"])]["primitives"].as_array().into_iter().flatten() {
+                file.primitive(p, place, &mut out)?;
+            }
+        }
+    }
+    if out.indices.is_empty() {
+        return Err("there is nothing to draw in it".into());
+    }
+    Ok(out)
+}
+
+/// The lowest and highest corner.
+fn bounds(m: &Mesh) -> (Vec3, Vec3) {
+    let all = || m.vertices.iter().map(|v| Vec3::from(v.at));
+    (all().fold(Vec3::MAX, Vec3::min), all().fold(Vec3::MIN, Vec3::max))
+}
+
+/// Makes a model as large as fits into the shape, standing on its bottom. The shape stays what others touch.
+/// Also gives a shape that would fit better, when a side of this one is far from what is seen.
+pub fn fit(mut m: Mesh, shape: &Mesh) -> Result<(Mesh, Option<String>), String> {
+    let ((low, high), (from, to)) = (bounds(&m), bounds(shape));
+    let (size, room) = (high - low, (to - from).max(Vec3::splat(0.001)));
+    let scale = (room / size.max(Vec3::splat(1e-9))).min_element();
+    if !(size.is_finite() && scale > 0.0 && scale.is_finite() && size.max_element() > 1e-6) {
+        return Err("it has no size".into());
+    }
+    let (middle, floor) = ((low + high) / 2.0, (from + to) / 2.0);
+    let (was, now) = (Vec3::new(middle.x, low.y, middle.z), Vec3::new(floor.x, from.y, floor.z));
+    m.vertices.iter_mut().for_each(|v| v.at = ((Vec3::from(v.at) - was) * scale + now).to_array());
+    let filled = size * scale;
+    let loose = (filled / room).min_element() < 0.7;
+    let better = (filled.max(Vec3::splat(0.01)) * 100.0).round() / 100.0;
+    Ok((m, loose.then(|| format!("box {} {} {}", better.x, better.y, better.z))))
+}

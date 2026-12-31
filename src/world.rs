@@ -1,7 +1,9 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
-use crate::{audio, mesh};
+use crate::mesh::{self, Mesh};
+use crate::{audio, model};
 use serde_json::{Map, Value as Json};
+use std::collections::BTreeMap;
 use std::fmt::Display;
 
 /// What a field can hold. Nothing else is allowed in, so a world can always be copied, compared and sent between threads.
@@ -69,11 +71,23 @@ pub type Fields = Vec<(String, Value)>;
 pub struct Kind {
     pub name: String,
     pub shape: Option<String>,
+    /// What is drawn instead of the shape, already as large as it.
+    pub model: Option<Mesh>,
+    /// A shape that would fit the model better, if this one does not.
+    pub better: Option<String>,
     pub body: Body,
     pub bounce: f32,
     pub friction: f32,
     pub paint: Paint,
     pub fields: Fields,
+}
+
+impl Kind {
+    /// What is drawn.
+    pub fn mesh(&self) -> Mesh {
+        let shape = || self.shape.as_ref().and_then(|s| mesh::shape(s).ok());
+        self.model.clone().or_else(shape).unwrap_or_default()
+    }
 }
 
 /// How a kind looks. Colors are linear light, not the numbers of the `#rrggbb` text.
@@ -118,19 +132,35 @@ pub struct Budget {
     pub script: u64,
 }
 
+/// A line on the screen.
+#[derive(Clone, Debug)]
+pub struct Hud {
+    pub text: String,
+    pub at: String,
+    /// A game field drawn as a bar, and the value at which it is full.
+    pub bar: Option<(usize, f32)>,
+    /// A control that a click on this presses.
+    pub button: Option<usize>,
+}
+
+/// Gives the content of a file in the game's folder.
+pub type Load<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
+
 #[derive(Clone, Debug)]
 pub struct Game {
     pub name: String,
     pub gravity: f32,
     pub controls: Vec<(String, Vec<String>)>,
     pub fields: Fields,
+    /// The name and the text of each, which can also be a file in `waves`.
     pub sounds: Vec<(String, String)>,
+    pub waves: BTreeMap<String, Vec<u8>>,
     pub look: Look,
     pub budget: Budget,
     pub kinds: Vec<Kind>,
     pub levels: Vec<(String, Vec<Place>)>,
     pub first: usize,
-    pub hud: Vec<(String, String)>,
+    pub hud: Vec<Hud>,
     /// The text of `game.rhai`.
     pub rules: String,
 }
@@ -143,8 +173,13 @@ const NAMED_KEYS: [&str; 11] = ["Space", "Enter", "Tab", "Escape", "Shift", "Con
 
 impl Game {
     pub fn parse(json: &str, rules: &str) -> Result<Self, Vec<String>> {
+        Self::open(json, rules, &|_| Err("this game was opened without its folder".into()))
+    }
+
+    /// The same for a game that has files in its folder.
+    pub fn open(json: &str, rules: &str, load: Load) -> Result<Self, Vec<String>> {
         let (mut r, root) = Reader::open("game.json", json)?;
-        let game = Self { rules: rules.to_string(), ..r.game(&root) };
+        let game = Self { rules: rules.to_string(), ..r.game(&root, load) };
         r.finish(game)
     }
 
@@ -311,7 +346,7 @@ impl Reader {
         out
     }
 
-    fn game(&mut self, root: &Map<String, Json>) -> Game {
+    fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
         const KNOWN: [&str; 12] =
             ["smolengine", "name", "gravity", "controls", "game", "sounds", "look", "budget", "kinds", "first", "levels", "hud"];
         self.only(root, &KNOWN);
@@ -343,11 +378,17 @@ impl Reader {
         }
 
         let fields = self.fields("game", get("game"), &["won", "lost"]);
-        let mut sounds = Vec::new();
+        let (mut sounds, mut waves) = (Vec::new(), BTreeMap::new());
         for (name, v) in self.object("sounds", get("sounds"), &[]) {
             let at = format!("sounds.{name}");
             let text = self.text(&at, Some(v));
-            if let Some(Err(e)) = (!text.is_empty()).then(|| audio::sound(text, 1000)) {
+            if text.ends_with(".wav") {
+                let bytes = self.file(&at, text, load);
+                if let Some(Err(e)) = bytes.as_ref().map(|b| audio::wav(b, 1000)) {
+                    self.say(&at, e);
+                }
+                waves.insert(text.to_string(), bytes.unwrap_or_default());
+            } else if let Some(Err(e)) = (!text.is_empty()).then(|| audio::sound(text, 1000)) {
                 self.say(&at, e);
             }
             sounds.push((name.to_string(), text.to_string()));
@@ -365,7 +406,7 @@ impl Reader {
         };
 
         let members = self.object("kinds", get("kinds"), &[]);
-        let kinds: Vec<Kind> = members.into_iter().map(|(name, v)| self.kind(name, v)).collect();
+        let kinds: Vec<Kind> = members.into_iter().map(|(name, v)| self.kind(name, v, load)).collect();
         for (name, _) in fields.iter().filter(|f| kinds.iter().any(|k| k.name == f.0)) {
             self.say(&format!("game.{name}"), "a kind has this name too, pick another");
         }
@@ -400,8 +441,28 @@ impl Reader {
         let mut hud = Vec::new();
         for (i, v) in self.list("hud", get("hud")).iter().enumerate() {
             let at = format!("hud[{i}]");
-            self.object(&at, Some(v), &["text", "at"]);
-            let text = self.text(&format!("{at}.text"), v.get("text"));
+            self.object(&at, Some(v), &["text", "at", "bar", "of", "button"]);
+            let bar = v.get("bar").and_then(|b| {
+                let name = self.text(&format!("{at}.bar"), Some(b));
+                let found = fields.iter().position(|f| f.0 == name && matches!(f.1, Value::Int(_) | Value::Float(_)));
+                if found.is_none() {
+                    self.say(
+                        &format!("{at}.bar"),
+                        unknown("game field with a number", name, fields.iter().map(|f| f.0.as_str())),
+                    );
+                }
+                Some((found?, self.number(&format!("{at}.of"), v.get("of"), 1.0, 0.001, 1e9)))
+            });
+            let button = v.get("button").and_then(|b| {
+                let name = self.text(&format!("{at}.button"), Some(b));
+                let found = controls.iter().position(|c| c.0 == name);
+                if found.is_none() {
+                    self.say(&format!("{at}.button"), unknown("control", name, controls.iter().map(|c| c.0.as_str())));
+                }
+                found
+            });
+            let text =
+                if bar.is_some() && v.get("text").is_none() { "" } else { self.text(&format!("{at}.text"), v.get("text")) };
             if text.matches('{').count() != text.matches('}').count() {
                 self.say(&format!("{at}.text"), "a { needs a } after the name, like {score}");
             }
@@ -414,9 +475,20 @@ impl Reader {
                 self.say(&format!("{at}.text"), format!("'{c}' cannot be drawn: use plain English letters, digits and signs"));
             }
             self.one_of(&format!("{at}.at"), "place", v.get("at"), &ANCHORS);
-            hud.push((text.to_string(), v.get("at").and_then(Json::as_str).unwrap_or("top left").to_string()));
+            let at = v.get("at").and_then(Json::as_str).unwrap_or("top left").to_string();
+            hud.push(Hud { text: text.to_string(), at, bar, button });
         }
-        Game { name, gravity, controls, fields, sounds, look, budget, kinds, levels, first, hud, rules: String::new() }
+        Game { name, gravity, controls, fields, sounds, waves, look, budget, kinds, levels, first, hud, rules: String::new() }
+    }
+
+    /// A file of the game. Only from inside its folder, because a game can come from anybody.
+    fn file(&mut self, at: &str, path: &str, load: Load) -> Option<Vec<u8>> {
+        let inside = !path.starts_with('/') && !path.contains(['\\', ':']) && path.split('/').all(|p| p != ".." && !p.is_empty());
+        if !inside {
+            self.say(at, "must be a file inside the game's folder, like \"assets/ship.glb\"");
+            return None;
+        }
+        load(path).map_err(|e| self.say(at, format!("cannot read {path}: {e}"))).ok()
     }
 
     fn look(&mut self, v: Option<&Json>, kinds: &[Kind]) -> Look {
@@ -449,9 +521,9 @@ impl Reader {
         }
     }
 
-    fn kind(&mut self, name: &str, v: &Json) -> Kind {
-        const KNOWN: [&str; 11] =
-            ["shape", "color", "glow", "metal", "rough", "light", "pattern", "body", "bounce", "friction", "fields"];
+    fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
+        const KNOWN: [&str; 12] =
+            ["shape", "model", "color", "glow", "metal", "rough", "light", "pattern", "body", "bounce", "friction", "fields"];
         let at = format!("kinds.{name}");
         self.name(&at, name);
         if ["won", "lost"].contains(&name) {
@@ -465,9 +537,26 @@ impl Reader {
         if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty()).map(|s| mesh::parse(s)) {
             self.say(&format!("{at}.shape"), e);
         }
+        let (mut model, mut better) = (None, None);
+        if let Some(path) = v.get("model") {
+            let at = format!("{at}.model");
+            let path = self.text(&at, Some(path)).to_string();
+            match shape.as_ref().and_then(|s| mesh::shape(s).ok()) {
+                None => self.say(&at, "also needs a \"shape\": the model is made as large as it, and others touch it"),
+                Some(shape) if !path.is_empty() => {
+                    let read = self.file(&at, &path, load).map(|b| model::read(&b).and_then(|m| model::fit(m, &shape)));
+                    match read {
+                        Some(Ok(found)) => (model, better) = (Some(found.0), found.1),
+                        Some(Err(e)) => self.say(&at, format!("{path}: {e}")),
+                        None => {}
+                    }
+                }
+                _ => {}
+            }
+        }
         self.one_of(&format!("{at}.pattern"), "pattern", v.get("pattern"), &PATTERNS);
         let paint = Paint {
-            color: self.color(&format!("{at}.color"), v.get("color"), [0.6; 3]),
+            color: self.color(&format!("{at}.color"), v.get("color"), if model.is_some() { [1.0; 3] } else { [0.6; 3] }),
             glow: self.number(&format!("{at}.glow"), v.get("glow"), 0.0, 0.0, 100.0),
             metal: self.number(&format!("{at}.metal"), v.get("metal"), 0.0, 0.0, 1.0),
             rough: self.number(&format!("{at}.rough"), v.get("rough"), 0.7, 0.0, 1.0),
@@ -485,6 +574,8 @@ impl Reader {
         Kind {
             name: name.to_string(),
             shape,
+            model,
+            better,
             body: body.unwrap_or(Body::None),
             bounce: self.number(&format!("{at}.bounce"), v.get("bounce"), 0.0, 0.0, 1.0),
             friction: self.number(&format!("{at}.friction"), v.get("friction"), 0.5, 0.0, 10.0),
