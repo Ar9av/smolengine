@@ -156,7 +156,8 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
             )));
         }
         s.tried = 0;
-        s.then = goals.get(n + 1).cloned();
+        // A goal that names the end can only be reached with it.
+        s.then = goals.get(n + 1).filter(|_| words(text).all(|w| w != "won" && w != "lost")).cloned();
         // Everything before the goal that failed is done again with care.
         s.careful = said.as_ref().is_some_and(|(last, _)| n < *last);
         let named: Vec<usize> = words(text).filter_map(|w| game.kind(w)).collect();
@@ -433,9 +434,9 @@ impl Searcher {
         }
         // A thing that is gone makes a question false: it may come back.
         let is = |q: &AST| self.sim.rules.is_true(q).unwrap_or(false);
-        let lost = matches!(self.sim.world().over, Some(Over::Lost(_)));
+        let over = self.sim.world().over.is_some();
         // The end of the game is no way to the next goal.
-        if lost && is(goal) && self.then.as_ref().is_some_and(|q| !is(q)) {
+        if over && is(goal) && self.then.as_ref().is_some_and(|q| !is(q)) {
             return After::Dead;
         }
         if self.careful && is(goal) && self.stay.as_ref().is_none_or(is) && self.sim.world().over.is_none() {
@@ -573,13 +574,14 @@ impl Searcher {
                 return Some(route);
             }
             if self.spent() {
-                let time = if self.tried < self.most {
-                    format!("The {} s for all goals together are over. ", self.time.as_secs())
+                let (time, more) = if self.tried < self.most {
+                    let time = format!("The {} s for all goals together are over. ", self.time.as_secs());
+                    (time, " On the command line, --seconds 300 gives it more time.")
                 } else {
-                    String::new()
+                    (String::new(), "")
                 };
                 seen.why = format!(
-                    "{time}This proves nothing. Nearer goals before it make it easier, like \"score == 1\" or \"distance(player, crate) < 1\". On the command line, --seconds 300 gives it more time."
+                    "{time}This proves nothing. Nearer goals before it make it easier, like \"score == 1\" or \"distance(player, crate) < 1\".{more}"
                 );
                 return None;
             }
@@ -645,6 +647,10 @@ impl Searcher {
         let mut ends = Vec::new();
         let mut turns = BTreeMap::<Slot, BTreeSet<String>>::new();
         for keys in self.combos.clone() {
+            // The first one is needed below.
+            if !ends.is_empty() && self.began.elapsed() > self.time {
+                break;
+            }
             self.sim.restore(start);
             let mut before = held.to_vec();
             for _ in 0..look {
@@ -745,6 +751,9 @@ impl Searcher {
                 let mut last = here(&world);
                 // Slow walkers need more than one look to reach another place.
                 for n in 1..=longest {
+                    if self.began.elapsed() > self.time {
+                        return None;
+                    }
                     let after = self.tick(&keys, &before, goal);
                     before.clone_from(&keys);
                     if after == After::Goal {

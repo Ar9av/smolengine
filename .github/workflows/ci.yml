@@ -25,6 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal -t x86_64-unknown-linux-musl
+      # One test counts the packages of the Mac program, and without this only those for Linux are here.
+      - run: cargo fetch
       - run: cargo test --lib --bins --tests --target x86_64-unknown-linux-musl
         env: { CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld }
 
@@ -36,4 +38,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.100.1 --profile minimal
       - run: cargo build
-      - run: cargo test --lib --test core --test starter --test feel --test find --test games
+      - run: cargo test --lib --test core --test starter --test feel --test find --test games --test net --test ask

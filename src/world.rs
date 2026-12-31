@@ -1,6 +1,7 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
 use crate::mesh::{self, Mesh};
+use crate::rules::LONGEST_FIELD;
 use crate::{audio, model};
 use serde_json::{Map, Value as Json};
 use std::borrow::Cow;
@@ -327,10 +328,20 @@ impl Reader {
         }
     }
 
+    fn short(&mut self, at: &str, text: &str) {
+        let letters = text.chars().count();
+        if letters > LONGEST_FIELD {
+            self.say(at, format!("has {letters} letters, and the limit is {LONGEST_FIELD}"));
+        }
+    }
+
     fn value(&mut self, at: &str, v: &Json) -> Value {
         match v {
             Json::Bool(b) => Value::Bool(*b),
-            Json::String(s) => Value::Text(s.clone()),
+            Json::String(s) => {
+                self.short(at, s);
+                Value::Text(s.clone())
+            }
             Json::Number(n) => n.as_i64().map_or_else(|| Value::Float(n.as_f64().unwrap_or(0.0)), Value::Int),
             _ => {
                 self.say(at, "a field holds a number, text, or true or false");
@@ -364,6 +375,10 @@ impl Reader {
             _ => self.say("smolengine", "must be 1, the version of this format"),
         }
         let name = self.text("name", get("name")).to_string();
+        self.short("name", &name);
+        if name.contains(char::is_control) {
+            self.say("name", "must be plain letters on one line");
+        }
         let gravity = self.number("gravity", get("gravity"), 20.0, 0.0, 1000.0);
 
         let mut controls = Vec::new();
@@ -476,6 +491,7 @@ impl Reader {
             if text.matches('{').count() != text.matches('}').count() {
                 self.say(&format!("{at}.text"), "a { needs a } after the name, like {score}");
             }
+            self.short(&format!("{at}.text"), text);
             for name in holes(text) {
                 if !fields.iter().any(|f| f.0 == name) {
                     self.say(&format!("{at}.text"), unknown("game field", name, fields.iter().map(|f| f.0.as_str())));
@@ -671,7 +687,28 @@ fn holes(text: &str) -> impl Iterator<Item = &str> {
 
 /// A HUD text with its `{names}` filled in.
 pub fn fill(text: &str, fields: &Fields, values: &[Value]) -> String {
-    fields.iter().zip(values).fold(text.to_string(), |t, ((name, _), v)| t.replace(&format!("{{{name}}}"), &v.to_string()))
+    // Once through the text, so that a value with {names} in it stays as it is.
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once('{') {
+        out += before;
+        let found = after.split_once('}').and_then(|(name, on)| Some((fields.iter().position(|f| f.0 == name)?, on)));
+        rest = match found.and_then(|(i, on)| Some((values.get(i)?, on))) {
+            Some((value, on)) => {
+                out += &value.to_string();
+                on
+            }
+            None => {
+                out.push('{');
+                after
+            }
+        };
+    }
+    out + rest
+}
+
+/// Without signs that a terminal would take as a command. Games can come from others.
+pub fn plain(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { ' ' } else { c }).collect()
 }
 
 /// Edit distance, counting a swap of two neighbours ("tuoch") as one edit.
@@ -698,7 +735,9 @@ fn distance(a: &str, b: &str) -> usize {
 pub fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a str>) -> String {
     let mut known: Vec<&str> = known.into_iter().collect();
     known.sort_unstable();
-    let close = known.iter().map(|k| (distance(name, k), *k)).min();
+    // Comparing takes room for both lengths multiplied.
+    let short = |k: &str| k.len().max(name.len()) <= 100;
+    let close = known.iter().filter(|k| short(k)).map(|k| (distance(name, k), *k)).min();
     match close {
         Some((d, k)) if d <= 1 + name.chars().count() / 4 => {
             format!("unknown {what} \"{name}\", did you mean \"{k}\"? known: {}", known.join(", "))
@@ -711,6 +750,23 @@ pub fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_from_somebody_else_cannot_take_all_memory() {
+        let texts: Fields = ["a", "b"].map(|n| (n.to_string(), Value::Int(0))).into();
+        let values = [Value::Text("{b}{b}".into()), Value::Text("{a}{a}".into())];
+        assert_eq!(fill("{a} {b} {c} {", &texts, &values), "{b}{b} {a}{a} {c} {");
+        let long = "x".repeat(50_000);
+        assert!(unknown("kind", &long, [long.as_str(), "ship"]).starts_with("unknown kind"));
+        assert_eq!(plain("a\u{1b}[2Jb\n"), "a [2Jb\n");
+        for (name, text) in [("a\\u0000", "t"), ("T", long.as_str())] {
+            let json = format!(
+                r#"{{ "smolengine": 1, "name": "{name}", "game": {{ "t": "{text}" }}, "kinds": {{}}, "levels": {{ "l": [] }} }}"#
+            );
+            let said = Game::parse(&json, "").err().unwrap().join("\n");
+            assert!(said.contains("one line") || said.contains("50000 letters"), "{said}");
+        }
+    }
 
     #[test]
     fn suggests_only_when_close() {

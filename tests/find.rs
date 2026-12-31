@@ -133,3 +133,11 @@ fn goes_back_when_a_goal_was_reached_in_a_fall() {
     let found = find(&Rc::new(Game::parse(game, rules).unwrap()), &search);
     assert!(found.is_ok(), "{found:?}");
 }
+
+#[test]
+fn a_goal_reached_by_winning_too_early_is_tried_another_way() {
+    // The door also gives a key, but then the game is over before the bat can come.
+    let rules = RULES.replace("&& g.keys > 0 { win(); }", "{ g.keys += 1; win(); }");
+    let found = look(&rules, &["keys == 1", "lives == 2"], |_| {}).unwrap();
+    assert_eq!(found.at.len(), 2);
+}

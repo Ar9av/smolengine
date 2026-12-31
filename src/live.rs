@@ -120,12 +120,12 @@ impl Live {
             self.due -= 1.0;
             #[cfg(not(target_family = "wasm"))]
             if self.link.is_some() {
-                let mut held = self.held();
-                held.extend(self.pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
+                let (mut held, pressed) = (self.held(), self.pressed.clone());
+                held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
                 let mut taken = false;
                 let went = self.tick(|| {
                     taken = true;
-                    held
+                    Keys { held, pressed }
                 });
                 if taken {
                     self.pressed.clear();
@@ -152,10 +152,10 @@ impl Live {
 
     /// One tick together with the other computer. False when its keys are not here yet.
     #[cfg(not(target_family = "wasm"))]
-    pub fn tick(&mut self, held: impl FnOnce() -> Vec<String>) -> bool {
+    pub fn tick(&mut self, keys: impl FnOnce() -> Keys) -> bool {
         let Some(link) = self.link.as_mut().filter(|_| self.mistake.is_empty()) else { return true };
         let controls: Vec<&str> = self.game.controls.iter().map(|c| c.0.as_str()).collect();
-        match link.next(held, &controls, || self.sim.world().hash()) {
+        match link.next(keys, &controls, || self.sim.world().hash()) {
             Ok(Next::Wait) => return false,
             Ok(Next::Again) => {
                 self.new_game(self.seed + 1);
@@ -181,8 +181,12 @@ impl Live {
     pub fn restart(&mut self) {
         #[cfg(not(target_family = "wasm"))]
         if let Some(link) = &mut self.link {
-            link.again = true;
-            return;
+            // Both start again together, unless the rules failed or the other computer is not there.
+            if self.mistake.is_empty() && !link.silent() {
+                link.again = true;
+                return;
+            }
+            self.link = None;
         }
         if self.wrong_files {
             return;

@@ -5,6 +5,7 @@ use crate::live::Live;
 use crate::render::{Extra, Renderer, button_at, instance, open};
 use crate::sim::What;
 use crate::speaker;
+use crate::world::plain;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wgpu::CurrentSurfaceTexture::{Lost, Occluded, Outdated, Suboptimal, Success, Timeout, Validation};
@@ -122,7 +123,9 @@ impl Screen {
             }
             Timeout | Occluded | Validation => return false,
         };
-        let extra = Extra { labels, alarm: live.mistake.clone(), banner: true, after: live.after, ..Extra::default() };
+        let silent = live.link.as_ref().is_some_and(|l| l.silent()) && live.mistake.is_empty();
+        let alarm = if silent { "waiting for the other computer; F5 starts again alone".into() } else { live.mistake.clone() };
+        let extra = Extra { labels, alarm, banner: true, after: live.after, ..Extra::default() };
         self.renderer.draw(&live.game, &live.sim.world(), (self.config.width, self.config.height), &extra);
         self.renderer.show(&frame.texture.create_view(&Default::default()));
         self.window.pre_present_notify();
@@ -169,14 +172,14 @@ impl App {
         }
     }
 
-    fn frame(&mut self, events: &ActiveEventLoop) {
-        self.look();
+    /// Lets the time pass since the last call.
+    fn pass(&mut self) {
         let seconds = self.before.elapsed().as_secs_f64();
         self.before = Instant::now();
         let well = self.live.mistake.is_empty();
         for e in self.live.advance(seconds) {
             match e.what {
-                What::Print(text) => println!("tick {}: {text}", e.tick),
+                What::Print(text) => println!("tick {}: {}", e.tick, plain(&text)),
                 What::Sound(name) => {
                     let which = self.live.game.sounds.iter().position(|s| s.0 == name);
                     if let (Some(which), Ok(mut m)) = (which, self.mixer.lock()) {
@@ -187,8 +190,13 @@ impl App {
             }
         }
         if well && !self.live.mistake.is_empty() {
-            eprintln!("{}", self.live.mistake);
+            eprintln!("{}", plain(&self.live.mistake));
         }
+    }
+
+    fn frame(&mut self, events: &ActiveEventLoop) {
+        self.look();
+        self.pass();
         let shown = self.screen.as_mut().is_some_and(|s| s.draw(&self.live, self.labels));
         // Showing a picture waits for the screen. When nothing is shown, this waits instead, or it would run flat out.
         events.set_control_flow(if shown {
@@ -243,7 +251,12 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        // Some systems do not ask a hidden window for pictures, and the other player would wait.
+        if self.live.link.is_some() && self.before.elapsed() > Duration::from_millis(50) {
+            self.pass();
+            events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(15)));
+        }
         if let Some(s) = &self.screen {
             s.window.request_redraw();
         }

@@ -15,7 +15,7 @@ type Res<T> = Result<T, Box<EvalAltResult>>;
 pub const ENDLESS: u64 = 500_000;
 const LONGEST_TEXT: usize = 10_000;
 /// Letters in a field of a thing. There can be thousands of things.
-const LONGEST_FIELD: usize = 1_000;
+pub const LONGEST_FIELD: usize = 1_000;
 const LONGEST_LIST: usize = 10_000;
 /// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
 pub const MOST_EVENTS: usize = 50_000;

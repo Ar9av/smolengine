@@ -49,7 +49,7 @@ smolengine run games/two-friends --host
 smolengine join 192.168.1.20
 ```
 
-Only keys travel, because worlds with the same keys end the same everywhere. Any game works: without controls for a second player, both move the same thing. An agent or a server joins without a window: `smolengine join 192.168.1.20 "hold right 5s"`. Port 7777 has no password and no encryption, so use it in a network that you trust, or through an SSH tunnel.
+Only keys travel, because worlds with the same keys end the same everywhere. Any game works: without controls for a second player, both move the same thing. An agent or a server joins without a window: `smolengine join 192.168.1.20 "hold right 5s"`. Port 7777 has no password and no encryption, so use it in a network that you trust. For an SSH tunnel, also close the port in the firewall: the host listens to every network.
 
 For a small server, build one file on your own computer and copy it over. Nothing needs to be installed or compiled there:
 

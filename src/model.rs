@@ -94,9 +94,11 @@ impl File<'_> {
         if order.iter().any(|i| *i as usize >= at.len()) || !order.len().is_multiple_of(3) {
             return Err("its triangles are broken".into());
         }
-        let list = |name: &str| Some(&p["attributes"][name]).filter(|v| !v.is_null());
-        let normals = list("NORMAL").map(|v| self.numbers::<3>(v)).transpose()?.filter(|n| n.len() == at.len());
-        let tints = list("COLOR_0").map(|v| self.numbers::<3>(v)).transpose()?.filter(|n| n.len() == at.len());
+        // One that does not fit is not read at all: it could be long, and used by many parts.
+        let fits = |v: &Json| !v.is_null() && whole(&self.json["accessors"][whole(v)]["count"]) == at.len();
+        let list = |name: &str| Some(&p["attributes"][name]).filter(|v| fits(v));
+        let normals = list("NORMAL").map(|v| self.numbers::<3>(v)).transpose()?;
+        let tints = list("COLOR_0").map(|v| self.numbers::<3>(v)).transpose()?;
         let paint = &self.json["materials"][p["material"].as_u64().map_or(usize::MAX, |m| m as usize)];
         let paint = floats(&paint["pbrMetallicRoughness"]["baseColorFactor"], [1.0; 4]);
         let turn = Mat3::from_mat4(place);

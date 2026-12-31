@@ -142,27 +142,49 @@ fn call(run: Run, params: &Json) -> Json {
     json!({ "content": content, "isError": !good })
 }
 
-/// Does the work aside, so that a game that takes too long does not silence the server. It ends by itself some time later.
-fn in_time(run: Run, params: &Json, busy: &mut Option<mpsc::Receiver<Json>>) -> Json {
+/// A call that took too long, by its tool and arguments, and where its answer will come.
+type Busy = Option<((Json, Json), mpsc::Receiver<Json>)>;
+
+/// Does the work aside, so that a game that takes too long does not silence the server. It ends by itself some time later, and
+/// its answer is there for who asks the same again.
+fn in_time(run: Run, params: &Json, busy: &mut Busy, patience: Duration) -> Json {
     let wrong = |text: &str| json!({ "content": [{ "type": "text", "text": text }], "isError": true });
-    if busy.take_if(|b| !matches!(b.try_recv(), Err(mpsc::TryRecvError::Empty))).is_none() && busy.is_some() {
-        return wrong("the call before this one is still at work: wait a little, then ask again");
+    let asked = (params["name"].clone(), params["arguments"].clone());
+    if asked.0 == "guide" {
+        return call(run, params);
     }
-    let (done, answer) = mpsc::channel();
-    let params = params.clone();
-    // As much room as the main thread has.
-    let work = std::thread::Builder::new().stack_size(8 << 20).spawn(move || drop(done.send(call(run, &params))));
-    if work.is_err() {
-        return wrong("this computer cannot start another thread");
+    let (answer, late) = match busy.take() {
+        Some((before, answer)) if before == asked => (answer, true),
+        Some((before, answer)) if matches!(answer.try_recv(), Err(mpsc::TryRecvError::Empty)) => {
+            *busy = Some((before, answer));
+            return wrong("the call before this one is still at work: wait a little, then ask again");
+        }
+        _ => {
+            let (done, answer) = mpsc::channel();
+            let params = params.clone();
+            // As much room as the main thread has.
+            let work = std::thread::Builder::new().stack_size(8 << 20).spawn(move || drop(done.send(call(run, &params))));
+            if work.is_err() {
+                return wrong("this computer cannot start another thread");
+            }
+            (answer, false)
+        }
+    };
+    let Ok(mut said) = answer.recv_timeout(patience) else {
+        *busy = Some((asked, answer));
+        return wrong(
+            "this takes longer than 55 s and goes on: ask exactly the same again for its answer, or ask for less next time",
+        );
+    };
+    if let Some(content) = said["content"].as_array_mut().filter(|_| late) {
+        let note = "This is the answer to your earlier call. If you changed files since then, ask once more.";
+        content.push(json!({ "type": "text", "text": note }));
     }
-    answer.recv_timeout(PATIENCE).unwrap_or_else(|_| {
-        *busy = Some(answer);
-        wrong("this takes longer than 55 s: ask for fewer ticks, or for fewer values in vary")
-    })
+    said
 }
 
 /// The answer to one line, or nothing when none is wanted.
-fn reply(run: Run, line: &[u8], busy: &mut Option<mpsc::Receiver<Json>>) -> Option<Json> {
+fn reply(run: Run, line: &[u8], busy: &mut Busy) -> Option<Json> {
     let error = |id: &Json, code: i32, message: &str| json!({ "id": id, "error": { "code": code, "message": message } });
     let Ok(m) = serde_json::from_slice::<Json>(line) else {
         return Some(error(&Json::Null, -32700, "this line is not JSON, or longer than 1 MB"));
@@ -186,7 +208,7 @@ fn reply(run: Run, line: &[u8], busy: &mut Option<mpsc::Receiver<Json>>) -> Opti
         "tools/call" if !tools().as_array().is_some_and(|t| t.iter().any(|t| t["name"] == params["name"])) => {
             return Some(error(id, -32602, &format!("there is no tool {}", params["name"])));
         }
-        "tools/call" => in_time(run, params, busy),
+        "tools/call" => in_time(run, params, busy, PATIENCE),
         _ => return Some(error(id, -32601, &format!("there is no method {method}"))),
     };
     Some(json!({ "id": id, "result": result }))
@@ -215,6 +237,27 @@ pub fn serve(run: Run) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_answer_waits_for_who_asks_again() {
+        let slow: Run = |args, out| {
+            std::thread::sleep(Duration::from_millis(if args[0] == "check" { 400 } else { 0 }));
+            out.say(format!("did {}", args[0]));
+            Ok(true)
+        };
+        let ask =
+            |tool: &str| json!({ "name": tool, "arguments": if tool == "guide" { json!({}) } else { json!({ "folder": "x" }) } });
+        let (mut busy, short) = (None, Duration::from_millis(50));
+        let mut said = |tool: &str, time| in_time(slow, &ask(tool), &mut busy, time).to_string();
+        assert!(said("check", short).contains("ask exactly the same again"));
+        assert!(said("play", short).contains("still at work"));
+        assert!(said("guide", short).contains("did guide"));
+        let late = said("check", Duration::from_secs(20));
+        assert!(late.contains("did check") && late.contains("earlier call"), "{late}");
+        assert!(said("play", Duration::from_secs(20)).contains("did play"));
+    }
+
     #[test]
     fn base64_matches_known_texts() {
         for (from, to) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foobar", "Zm9vYmFy")] {

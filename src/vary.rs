@@ -90,7 +90,9 @@ pub fn vary(
     if all > MOST {
         return Err(vec![format!("vary: these are {all} games, and the limit is {MOST}")]);
     }
-    if let Some(twice) = changes.iter().enumerate().find(|(i, c)| changes[..*i].iter().any(|b| b.0 == c.0)) {
+    // `score` is short for `game.score`, but `seed` is not a field.
+    let full = |c: &Change| if c.0.contains('.') || c.0 == "seed" { c.0.clone() } else { format!("game.{}", c.0) };
+    if let Some(twice) = changes.iter().enumerate().find(|(i, c)| changes[..*i].iter().any(|b| full(b) == full(c))) {
         return Err(vec![format!("vary: {} is there twice: write all its values in one list", twice.1.0)]);
     }
     let root: Json = serde_json::from_str(json).map_err(|e| vec![format!("game.json: {e}")])?;

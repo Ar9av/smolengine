@@ -7,7 +7,7 @@ use smolengine::net;
 use smolengine::run::{Play, Report, check_game, play};
 use smolengine::vary;
 use smolengine::why::why;
-use smolengine::world::{Game, unknown};
+use smolengine::world::{Game, plain, unknown};
 #[cfg(not(target_env = "musl"))]
 use smolengine::{
     live::Live,
@@ -31,7 +31,7 @@ pub struct Out {
 
 impl Out {
     fn say(&mut self, line: impl std::fmt::Display) {
-        self.text += &format!("{line}\n");
+        self.text += &plain(&format!("{line}\n"));
     }
 }
 
@@ -519,7 +519,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(mistakes) => {
-            mistakes.iter().for_each(|m| eprintln!("{m}"));
+            mistakes.iter().for_each(|m| eprintln!("{}", plain(m)));
             ExitCode::FAILURE
         }
     }

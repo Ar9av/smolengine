@@ -22,7 +22,7 @@ struct Run {
 /// Other texts than fractions stay as they are.
 fn rounded(value: &str, by: f64) -> String {
     let number = value.parse::<f64>().ok().filter(|n| value.contains('.') && n.abs() < 1e7);
-    number.map_or_else(|| value.to_string(), |n| ((n * by).round() / by).to_string())
+    number.map_or_else(|| value.to_string(), |n| ((n * by).round() / by + 0.0).to_string())
 }
 
 /// Plays again for `ticks` ticks and looks at `text`, such as `score` or `player.x`, after every rule and every move.

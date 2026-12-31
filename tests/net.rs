@@ -20,6 +20,17 @@ fn wait(live: &mut Live, what: &str, done: impl Fn(&Live) -> bool) {
     }
 }
 
+fn connect_to_host() -> TcpStream {
+    let began = Instant::now();
+    loop {
+        match TcpStream::connect(("127.0.0.1", PORT)) {
+            Ok(s) => return s,
+            Err(_) => assert!(began.elapsed() < Duration::from_secs(10)),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// One test, because there is one port.
 #[test]
 fn two_computers_play_in_the_same_world() {
@@ -94,19 +105,46 @@ fn two_computers_play_in_the_same_world() {
     go.send(()).unwrap();
     guest.join().unwrap();
 
-    // Something else that connects cannot do harm.
+    // Letting go and pressing again between two ticks is a new press for both, also over the network. And when a rule fails,
+    // this one can start again alone.
+    let game = r#"{ "smolengine": 1, "name": "T", "controls": { "jump": "Space", "jump2": "Up" }, "game": { "a": 0, "b": 0 },
+        "kinds": { "one": { "body": "none" } }, "levels": { "l": [{ "kind": "one", "at": [0, 0, 0] }] } }"#;
+    let rules = r#"fn one_tick(g, me) { if pressed("jump") { g.a += 1; } if pressed("jump2") { g.b += 1; }
+        if g.a == 7 { let l = []; l[5]; } }"#;
+    let knock = std::thread::spawn(move || {
+        // Others knock first: one that leaves, and one that speaks something else.
+        drop(connect_to_host());
+        let mut s = connect_to_host();
+        let _ = s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        let _ = s.read_to_end(&mut Vec::new());
+        let mut live = connect(&|| join("127.0.0.1"));
+        let _ = play_along(&mut live, "tap jump 0; tap jump 40; tap jump 60");
+        live.sim.world().game.clone()
+    });
+    let mut live = host(game, rules, None, 7, Rc::new(files), |_| {}).unwrap();
+    let count = |l: &Live, i: usize| l.sim.world().game[i].to_string();
+    for n in 1..=6 {
+        live.key("Space", false);
+        live.key("Space", true);
+        // The arrow belongs to the other player here.
+        live.key("Up", n % 2 == 0);
+        wait(&mut live, "the press", |l| count(l, 0) == n.to_string());
+    }
+    wait(&mut live, "the other presses", |l| count(l, 1) == "3");
+    live.key("Space", false);
+    live.key("Space", true);
+    wait(&mut live, "the rule to fail", |l| !l.mistake.is_empty());
+    live.restart();
+    live.advance(0.02);
+    assert!(live.mistake.is_empty() && live.link.is_none() && count(&live, 0) == "0", "{}", live.mistake);
+    assert_eq!(knock.join().unwrap()[1].to_string(), "3");
+
+    // A computer that knows the greeting and then sends anything else is refused.
     let other = std::thread::spawn(|| {
-        let began = Instant::now();
-        let mut s = loop {
-            match TcpStream::connect(("127.0.0.1", PORT)) {
-                Ok(s) => break s,
-                Err(_) => assert!(began.elapsed() < Duration::from_secs(10)),
-            }
-        };
-        s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut s = connect_to_host();
+        s.write_all(b"smolengine\n!!!!GET / HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
         let _ = s.read_to_end(&mut Vec::new());
     });
-    // Its text stands for the answers of a second player, up to where the keys should come.
     let mut live = start();
     wait(&mut live, "a refusal", |l| !l.mistake.is_empty());
     assert!(live.mistake.contains("not from smolengine"), "{}", live.mistake);
@@ -114,10 +152,20 @@ fn two_computers_play_in_the_same_world() {
     other.join().unwrap();
 
     // And what is not a game is not opened.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap().to_string();
-    let server = std::thread::spawn(move || listener.accept().unwrap().0.write_all(b"220 mail ready\n").unwrap());
-    let said = join(&address).err().unwrap().join("\n");
+    let fake = |says: &'static [u8]| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let mut s = listener.accept().unwrap().0;
+            s.read_exact(&mut [0; 11]).unwrap();
+            s.write_all(says).unwrap();
+        });
+        let said = join(&address).err().unwrap().join("\n");
+        server.join().unwrap();
+        said
+    };
+    let said = fake(b"220 mail ready\n");
     assert!(said.contains("is not smolengine"), "{said}");
-    server.join().unwrap();
+    let said = fake(concat!("{\"version\":\"", env!("CARGO_PKG_VERSION"), "\",\"game\":9000000000}\n").as_bytes());
+    assert!(said.contains("sends too much"), "{said}");
 }
