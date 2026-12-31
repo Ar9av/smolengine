@@ -133,6 +133,12 @@ fn the_rules_in_the_other_guides_are_right() {
 }
 
 #[test]
+fn the_scene_in_the_guide_is_right() {
+    let json = include_str!("../guide/look.md").split("```json").nth(1).unwrap().split("```").next().unwrap();
+    check(json, "", &[]).unwrap();
+}
+
+#[test]
 fn mistakes_in_rules_say_where_and_what_to_write() {
     for (from, to, expected) in [
         (

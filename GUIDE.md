@@ -6,13 +6,13 @@ A game is a folder of text:
 - `game.rhai`: the rules
 - `plays/<name>.json`: recorded plays
 
-Edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <folder> "hold right 3s; tap jump 45"` (says what happened; add `--film out.png` to see it). `smolengine play <folder>` runs all recorded plays. To win, let it search for the keys:
+Edit, then `smolengine check <folder>`, then `smolengine play <folder> "hold right 3s; tap jump 45"` (says what happened; add `--film out.png` to see it). `smolengine play <folder>` runs all recorded plays. To win, let it search for the keys:
 
 `smolengine find <folder> "score == 1" "won" --while "lives == 3" --save win`
 
-It makes these true in turn, in up to 90 seconds, and keeps the keys and the goals as `plays/win.json`. Far goals need nearer ones before them. It also finds how to lose, or to meet an enemy and escape: `"bat.angry" "!bat.angry"`.
+It makes these true in turn and keeps the keys and goals as `plays/win.json`. Far goals need nearer ones before them. It also finds how to lose. `smolengine share <folder> --at <player page>` makes the game a link.
 
-Enough for most. More: `smolengine guide look` (light, models, bars, buttons), `guide move` (jumps, enemies, lifts), `guide feel` (effects, tuning).
+More: `smolengine guide look` (read it to make a game beautiful: light, parts, patterns, screen texts), `guide move` (jumps, enemies, lifts), `guide feel` (effects, tuning).
 
 ## game.json
 
@@ -22,10 +22,11 @@ Enough for most. More: `smolengine guide look` (light, models, bars, buttons), `
   "name": "Ember Steps",
   "controls": { "left": "A", "right": "D", "jump": "Space" },
   "game": { "score": 0, "need": 1 },
-  "look": { "camera": [0, 4, 14] },
+  "look": { "camera": [0, 4, 14], "sky": "#1b2233" },
   "sounds": { "ping": "sine 880>1760 .15" },
   "kinds": {
-    "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 1.6 } },
+    "player": { "shape": "capsule .4 1.6", "color": "#ff8a3d", "body": "character", "fields": { "speed": 5, "jump": 1.6 },
+      "parts": [{ "shape": "capsule .4 1.6" }, { "shape": "box .6 .2 .3", "at": [0, 0.4, 0.3], "color": "#203040" }] },
     "coin": { "shape": "cylinder .3 .08", "color": "#ffd34d", "glow": 2, "body": "trigger" },
     "floor": { "shape": "box 6 1 4", "color": "#4a5068", "pattern": "bricks", "body": "fixed" }
   },
@@ -41,13 +42,13 @@ Enough for most. More: `smolengine guide look` (light, models, bars, buttons), `
 ```
 
 - `at` is the centre of the shape: x right, y up, z toward the viewer. This floor's top is at 0, so the player stands at 0.8.
-- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `capsule <radius> <height>`, `cylinder <radius> <height>`, `cone <radius> <height>`, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `plane <width> <depth>`. Sizes go up to 500.
-- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. `none` (no shape needed) only runs rules.
+- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `dome <radius>`, `capsule <radius> <height>`, `cylinder` and `cone` the same, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `roof` the same, `plane <width> <depth>`, `ring <radius> <width>` (flat).
+- `parts` are drawn instead of the shape, seen from its centre and facing +z. Others still touch the shape.
+- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. `none` only runs rules.
 - `bounce` 0 to 1 and `friction` are for `dynamic` bodies.
-- `gravity` is 20 unless set.
 - `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
-- `camera` is where it is, seen from the player; it follows.
-- `"first": "cave"` is the level to start in.
+- `camera` is where it is, seen from the player.
+- `"first": "cave"` starts there.
 - Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has none.
 
 ## Rules
@@ -62,7 +63,7 @@ Each tick runs the tick rules, then moves everything, then runs the touch rules.
 
 `g` is the game, `me` is the thing the rule is for, `other` is what it touches. Set a field and it is saved: `other.hp -= 1;`.
 
-Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second), `turn` (degrees), `grounded` (true or false).
+Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second), `turn` (degrees), `grounded`, and its looks, like `color` and `size`.
 
 | Write | Get |
 |---|---|
@@ -72,16 +73,16 @@ Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second
 | `leap(3)` | the speed to rise 3 units: `other.vy = leap(3)` |
 | `ray(me, 0, -2, 0)` | the first solid thing that way, or `()` |
 | `create("bat", x, y, z)`, `remove(me)` | at once; `create` gives the new thing |
-| `count("bat")`, `all("bat")` | a number, a list for `for b in all("bat") { ... }` |
+| `count("bat")`, `all("bat")` | a number, a list: `for b in all("bat") { ... }` |
 | `nearest(me, "bat")` | the closest one, or `()` if there is none |
 | `distance(me, other)` | between their centres |
 | `sound("ping")`, `burst(me)` | a sound, a puff of sparks |
-| `win()`, `lose("why")` | the tick finishes and the game stops |
+| `win("why")`, `lose("why")` | the tick finishes, the game stops and shows this |
 | `level("cave")` | goes there after this tick; `g` keeps its values |
-| `tick()`, `random()` | ticks since the start (the first is 0); a number from 0 to 1 |
+| `tick()`, `random()` | ticks since the start; a number from 0 to 1 |
 | `print("x is " + me.x)` | shows up in the report |
 
-The language is Rhai, close to JavaScript and Rust:
+The language is Rhai:
 
 ```
 fn player_tick(g, me) {
@@ -92,7 +93,7 @@ fn player_tick(g, me) {
 
 fn coin_touch(g, me, other) {
   if other.kind == "player" { g.score += 1; sound("ping"); remove(me); }
-  if g.score >= g.need { win(); }
+  if g.score >= g.need { win("All coins!"); }
 }
 ```
 
@@ -104,7 +105,7 @@ fn coin_touch(g, me, other) {
 { "input": "hold right 2s; wait 30; hold left,jump 1s", "until": "over", "expect": ["won", "score == 1"] }
 ```
 
-- Times are ticks (60 a second), or seconds: `2s`. Each step starts when those before it are over, unless it says when: `hold right 0-90`, `tap jump 45`. The report tells where keys took the player.
-- `until` stops the play when true, and fails if it never is; a list must become true in turn. `"over"` means won or lost. `while` must stay true. A play needs `until` or `expect`.
-- `expect` must be true at the end. Questions can use game fields, `level`, `won`, `lost` (the reason, or `""`), the first thing of a kind (`player.y > 2`; if there may be none, `count("bat") > 0 && bat.y > 2`), and `count("coin")`.
+- Times are ticks (60 a second), or seconds: `2s`. Each step starts when those before it are over, unless it says when: `hold right 0-90`, `tap jump 45`. 
+- `until` stops the play when true, and fails if it never is; a list must become true in turn. `"over"` means won or lost. `while` must stay true.
+- `expect` must be true at the end. Questions can use game fields, `level`, `won`, `lost`, the first thing of a kind (`player.y > 2`), and `count("coin")`.
 - Also: `seed`, `level`, `ticks` (the most to run).

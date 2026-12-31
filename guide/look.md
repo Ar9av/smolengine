@@ -1,19 +1,60 @@
 # How a game looks
 
-All of this is optional. To see it, film a play and open the picture:
+To see it, film a play and open the picture:
 
 `smolengine play <folder> win --film out.png` saves six moments side by side, each with its tick.
 `--at 30,45,60` picks the ticks (not seconds; up to 12; a single one is drawn larger). `--labels` puts a box and a name around everything, also around things that have no shape (the nearest 300).
 
-## The scene: `look` in game.json
+## A scene that looks good
 
 ```json
-"look": { "camera": [0, 4, 14], "follow": "player", "sun": [-1, 2, 1], "sky": "#1b2233", "fog": 40 }
+{
+  "smolengine": 1, "name": "Night Camp",
+  "controls": { "left": ["A", "Left"], "right": ["D", "Right"], "up": ["W", "Up"], "down": ["S", "Down"] },
+  "game": { "wood": 3, "warm": 1.0 },
+  "look": { "camera": [0, 9, 9], "follow": "player", "sky": "#0c1228", "sunlight": "#3a4a78", "sun": [-1, 1.5, 0.6] },
+  "kinds": {
+    "ground": { "shape": "box 70 1 70", "color": "#3f5a3a", "pattern": "grass", "rough": 1, "body": "fixed" },
+    "path": { "shape": "box 3 1 30", "color": "#8a7a66", "pattern": "cobbles", "body": "fixed" },
+    "tree": { "shape": "cylinder .35 4", "body": "fixed", "color": "#2f5b3c", "parts": [
+      { "shape": "cylinder .22 1.4", "at": [0, -1.3, 0], "color": "#5a4030" },
+      { "shape": "cone 1.4 1.8", "at": [0, 0, 0] }, { "shape": "cone 1.1 1.6", "at": [0, 0.9, 0] }, { "shape": "cone .8 1.4", "at": [0, 1.8, 0] }] },
+    "tent": { "shape": "box 3 2 3.4", "body": "fixed", "color": "#c8683c", "parts": [
+      { "shape": "roof 3.4 2 3", "turn": 90 }, { "shape": "roof .2 1.5 1.4", "at": [0, -0.2, 1.65], "turn": 90, "color": "#ffd9a0", "glow": 0.8 }] },
+    "fire": { "shape": "cylinder .5 .5", "body": "fixed", "color": "#ff9a3c", "glow": 3, "light": 9, "bright": 1.6, "parts": [
+      { "shape": "cylinder .08 1", "at": [0, -0.15, 0], "turn": [90, 40, 0], "color": "#4a3428", "glow": 0 },
+      { "shape": "cylinder .08 1", "at": [0, -0.15, 0], "turn": [90, -40, 0], "color": "#4a3428", "glow": 0 },
+      { "shape": "cone .28 .8", "at": [0, 0.3, 0] }] },
+    "zone": { "shape": "ring 1.6 .12", "body": "trigger", "color": "#ffd77a", "glow": 1 },
+    "player": { "shape": "capsule .4 1.6", "body": "character", "color": "#4f9fe0", "parts": [
+      { "shape": "cylinder .36 .8", "at": [0, -0.2, 0] }, { "shape": "sphere .3", "at": [0, 0.4, 0], "color": "#f2c9a4" },
+      { "shape": "dome .33", "at": [0, 0.62, 0], "color": "#d8453a" }, { "shape": "sphere .05", "at": [-0.1, 0.42, 0.28], "color": "#101018", "copies": 2, "step": [0.2, 0, 0] }] }
+  },
+  "levels": { "camp": [
+    { "kind": "ground", "at": [0, -0.5, 0] }, { "kind": "path", "at": [0, -0.48, 0] },
+    { "kind": "tree", "at": [-5, 2, -4] }, { "kind": "tree", "at": [5.5, 2, -5], "size": 1.3 }, { "kind": "tree", "at": [7, 2, 1], "color": "#3d6b3a" },
+    { "kind": "tent", "at": [-4, 1, 0], "turn": 60 }, { "kind": "fire", "at": [2.5, 0.25, -1] },
+    { "kind": "zone", "at": [2.5, 0.05, -1] }, { "kind": "player", "at": [0, 0.8, 1.5] }
+  ] },
+  "hud": [
+    { "text": "wood {wood}", "at": "top left", "color": "#ffd890" },
+    { "text": "warm", "bar": "warm", "of": 1, "at": "top right" }
+  ],
+  "end": { "won": "Good morning", "lost": "Too cold" }
+}
 ```
 
+What makes the difference:
+
+- A floor with a pattern that goes past the edges of the picture, and things around the place where one plays.
+- Everything that matters is made of 3 to 8 `parts` in 2 or 3 colors. What one plays is bright and at least a tenth of the picture high: move the camera closer.
+- Danger and progress shown at the thing itself, with a ring or a color, not only as text.
+- At night: a dark blue `sky`, `sunlight` around `#3a4a78` so that nothing gets lost, and warm lights that overlap. By day leave `sunlight` alone.
+
+## The scene: `look` in game.json
+
 - `camera` is where the camera is, seen from what it follows. It always looks straight at that thing. `[0, 4, 14]` is in front and a little above; `[0, 20, 1]` looks down; `[14, 4, 0]` looks from the right.
-- `follow` names the kind to follow; the first thing of that kind counts. Without it, the camera follows the first `character`. If there is nothing to follow, it shows the whole level from the same side and stays still.
-- To steer the camera from the rules, follow a kind without a shape and move it:
+- `follow` names the kind to follow; the first thing of that kind counts. Without it, the camera follows the first `character`. If there is nothing to follow, it shows the whole level from the same side and stays still. To steer the camera, follow a kind with `"body": "none"` and move it:
 
 ```
 fn eye_tick(g, me) {
@@ -22,19 +63,29 @@ fn eye_tick(g, me) {
 }
 ```
 
-- `sun` is where the light comes from. `sky` is also the color of the light in shadows, so a dark sky makes a dark game.
+- `sun` is where the sunlight comes from, `sunlight` its color and strength: `#000000` is none. `sky` is also the color of the light in shadows.
 - `fog`: things that far away are mostly hidden. 0, the default, is none.
+
+Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` happens at once, `look("sunlight", "#ffd9b0", 3)` lets the sun rise. A level starts with the looks of game.json again.
 
 ## Each kind
 
 | Setting | Values | What it does |
 |---|---|---|
 | `color` | `"#ff8a3d"` | gray without it |
+| `glow` | 0 to 100, default 0 | shines by itself with a halo; 1 is a lit window, 3 a lamp. It does not light other things |
+| `light` | 0 to 100, default 0 | lights things up to this far away, in its color. The 16 nearest to what the camera follows count; they throw no shadows |
+| `bright` | 0 to 20, default 1 | how strong that light is |
+| `size` | 0 to 100, default 1 | drawn that much larger; what others touch stays |
+| `opacity` | 0 to 1, default 1 | 0.5 is like colored glass, 0 cannot be seen |
+| `arc` | 0 to 1, default 1 | how far its rings go around: 0.25 is a quarter |
+| `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `grass`, `water`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves |
 | `rough` | 0 to 1, default 0.7 | 0.1 is polished, 1 is chalk |
 | `metal` | 0 to 1, default 0 | mirrors the sky in its own color |
-| `pattern` | `"bricks"`, `"checks"`, `"stripes"` | drawn on the shape, in the same size on small and large things |
-| `glow` | 0 to 100, default 0 | shines by itself with a halo; 2 is a lamp. It does not light other things |
-| `light` | 0 to 100, default 0 | lights things up to this far away, in its color. The 16 nearest to what the camera follows count; they throw no shadows |
+
+A level can give one thing its own first seven. Rules read and set them too: `me.color = "#ff5a5a"; me.glow = 3; me.opacity -= 0.02; me.arc = me.fill;`
+
+`parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up.
 
 ## Models
 
@@ -44,10 +95,11 @@ fn eye_tick(g, me) {
 
 ## Text on the screen: `hud`
 
-`{ "text": "{score} / {need}", "at": "top left" }` with the names of `game` fields in `{ }`. Places: `top left`, `top`, `top right`, `left`, `center`, `right`, `bottom left`, `bottom`, `bottom right`. Texts in the same place go below each other. Long texts are not wrapped: one of the six moments is about 38 letters wide. Plain English letters, digits and signs only.
+`{ "text": "{score} / {need}", "at": "top left", "color": "#ffd890" }` with the names of `game` fields in `{ }`. Each stands in its own dark box; an empty text has none. Places: `top left`, `top`, `top right`, `left`, `center`, `right`, `bottom left`, `bottom`, `bottom right`. Texts in the same place go below each other. Long texts are not wrapped: one of the six moments is about 45 letters wide. Plain English letters, digits and signs only.
 
 - A bar: `{ "text": "health", "bar": "health", "of": 5, "at": "top right" }` is full when the `game` field `health` is 5, and red when little is left.
-- A button: `{ "text": "Jump", "button": "jump", "at": "bottom right" }`. A click on it holds the control `jump`, so rules, plays and `find` treat it like the key.
+- A button: `{ "text": "Jump", "button": "jump", "at": "bottom right" }`. A click on it holds the control `jump`, so rules, plays and `find` treat it like the key. Phones get a stick and buttons by themselves.
+- The end: `win("You kept {wood} logs")` and `lose("why")` darken the game and show a title, that text, and how to play again. `"end": { "won": "Good morning", "lost": "Too cold" }` in game.json changes the titles. Do not build your own end screen.
 
 ## Limits
 

@@ -168,7 +168,8 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   }
   if (kind < 7.5) {
     let blades = cloud(uv * vec2f(22.0, 13.0)) * (1.0 - far) + 0.5 * far;
-    return vec2f(0.55 + 0.35 * blades + 0.3 * cloud(uv * 0.7) + 0.15 * cloud(uv * 3.0), blades * 0.03);
+    let tufts = cloud(uv * 3.0);
+    return vec2f(0.55 + 0.35 * blades + 0.3 * cloud(uv * 0.7) + 0.15 * tufts, (blades * 0.004 + tufts * 0.03) * (1.0 - far));
   }
   // Water: waves that go different ways.
   let t = g.sunlight.w;
