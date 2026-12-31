@@ -39,6 +39,10 @@ const FORM: char = '1';
 #[cfg(not(target_family = "wasm"))]
 const END: char = 'e';
 
+/// Bytes that a link can unpack to. The same as in web/player.js.
+#[cfg(not(target_family = "wasm"))]
+pub const LARGEST: usize = 4 << 20;
+
 /// The files as a piece of text that can follow the # of a link.
 #[cfg(not(target_family = "wasm"))]
 pub fn link(files: &Files) -> String {
@@ -64,6 +68,10 @@ pub fn base64(bytes: &[u8], last: &[u8; 2], fill: &str) -> String {
 
 /// Leaves out what only people need: comments, and spaces at the start and end of lines. Lines stay lines, except in JSON.
 pub fn shorter(text: &str, json: bool) -> String {
+    // Raw texts end in another way, and in a text that goes on in the next line, the column of its quote counts.
+    if !json && ["#\"", "\\\n", "\\\r\n"].iter().any(|odd| text.contains(odd)) {
+        return text.to_string();
+    }
     let (mut out, mut rest) = (String::new(), text);
     while let Some(c) = rest.chars().next() {
         let long = match c {
@@ -89,6 +97,10 @@ pub fn shorter(text: &str, json: bool) -> String {
             }
             '/' if rest.starts_with("//") => rest.find('\n').unwrap_or(rest.len()),
             '/' if rest.starts_with("/*") => {
+                // It keeps two words apart.
+                if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                    out.push(' ');
+                }
                 // They can lie in each other.
                 let (mut deep, mut at) = (0, 0);
                 loop {
@@ -137,6 +149,10 @@ mod tests {
         assert_eq!(shorter("{ \"a b\" : [ 1, \"c \\\" // d\" ] }\n", true), r#"{"a b":[1,"c \" // d"]}"#);
         let rules = "// one\nfn a(g) {\n    let x = \"/* no */ \"; // two\n\n    /* a /* b */ c */ x += '\"' + 4 / 2;\n}\n";
         assert_eq!(shorter(rules, false), "fn a(g) {\nlet x = \"/* no */ \";\nx += '\"' + 4 / 2;\n}\n");
+        assert_eq!(shorter("return/*c*/5;", false), "return 5;");
+        for odd in ["let a = \"one \\\n        two\";  //", "let a = #\"say \"hi  there\" now\"#;  //"] {
+            assert_eq!(shorter(odd, false), odd);
+        }
         assert_eq!(shorter("a  `x  // ${ 1  + 2 } y`  b", false), "a `x  // ${ 1  + 2 } y` b");
         assert_eq!(shorter("a  `x ${ `y` }`", false), "a  `x ${ `y` }`");
         // Nothing here may run past the end.

@@ -198,6 +198,12 @@ fn engine(s: &Rc<Shared>) -> Engine {
     // Small servers have little memory, and the language's own limits differ between test and release builds.
     e.set_max_call_levels(32).set_max_expr_depths(64, 32);
     e.set_max_string_size(LONGEST_TEXT).set_max_array_size(LONGEST_LIST).set_max_map_size(LONGEST_LIST);
+    // One that holds itself twice, again and again, fills any memory in a few steps.
+    e.disable_symbol("curry");
+    // Reachable by name as text, past the check of the rules.
+    let no_clock = || -> Res<()> { Err("rules cannot use the clock of the computer: use tick()".into()) };
+    e.register_fn("timestamp", no_clock).register_fn("sleep", move |_: Dynamic| no_clock());
+    e.register_fn("sleep", move |_: i64| no_clock()).register_fn("sleep", move |_: f64| no_clock());
     // The language would ask the system for these, and each system rounds them differently.
     e.disable_symbol("**").disable_symbol("**=");
     for (name, f) in ONE_NUMBER {

@@ -1,8 +1,8 @@
 //! Checks what is on the screen by the color of single spots. Without a graphics card these tests have nothing to check.
 #![cfg(not(target_env = "musl"))]
 
-use smolengine::play::Keys;
 use smolengine::film::{Film, film};
+use smolengine::play::Keys;
 use smolengine::render::{Extra, Renderer};
 use smolengine::run::{Play, play};
 use smolengine::sim::Sim;
@@ -309,12 +309,18 @@ fn parts_and_what_rules_change_are_drawn() {
         Some(Picture(r.pixels().unwrap()))
     };
     // Left part, right part, and the ring above and below. The view is 14.7 wide and 8.3 high.
-    let spots = |rule: &str| see(rule).map(|p| [(-3.0, 0.0), (3.0, 0.0), (0.3, 4.0), (-0.3, -4.0)].map(|(x, y)| p.at(0.5 + x / 14.7, 0.5 - y / 8.3)));
+    let spots = |rule: &str| {
+        see(rule).map(|p| [(-3.0, 0.0), (3.0, 0.0), (0.3, 4.0), (-0.3, -4.0)].map(|(x, y)| p.at(0.5 + x / 14.7, 0.5 - y / 8.3)))
+    };
     let is = |[r, g, b]: [i32; 3]| [r > 100, g > 100, b > 100];
     let Some(plain) = spots("") else { return };
     assert_eq!(plain.map(is), [[true, false, false], [false, true, false], [true; 3], [true; 3]], "{plain:?}");
     let blue = spots("me.color = \"#0000ff\";").unwrap();
-    assert_eq!(blue.map(is)[..2], [[true, false, false], [false, false, true]], "only the part without a color follows: {blue:?}");
+    assert_eq!(
+        blue.map(is)[..2],
+        [[true, false, false], [false, false, true]],
+        "only the part without a color follows: {blue:?}"
+    );
     let lit = spots("me.glow = 3;").unwrap();
     assert!(lit[1][0] > plain[1][0] + 80 && lit[0][1] < plain[0][1] + 60, "only the part without a glow follows: {lit:?}");
     let half = spots("me.opacity = 0.5; me.glow = 0;").unwrap();

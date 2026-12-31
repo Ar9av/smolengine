@@ -287,7 +287,9 @@ mod tests {
 
     #[test]
     fn solids_have_no_open_edges() {
-        for text in ["box 1 2 3", "wedge 1 2 3", "sphere .5", "cylinder .5 2", "cone .5 2", "capsule .4 1.8", "roof 1 2 3", "dome .5"] {
+        for text in
+            ["box 1 2 3", "wedge 1 2 3", "sphere .5", "cylinder .5 2", "cone .5 2", "capsule .4 1.8", "roof 1 2 3", "dome .5"]
+        {
             let mut edges: HashMap<_, i32> = HashMap::new();
             let key = |v: Vertex| v.at.map(|c| (c * 1e4).round() as i32);
             for t in triangles(&shape(text).unwrap()) {
@@ -303,7 +305,11 @@ mod tests {
     #[test]
     fn normals_point_the_way_the_triangles_face() {
         for (name, sizes) in SHAPES {
-            let text = if name == "ring" { "ring 1 .4".into() } else { format!("{name} {}", ["0.4", "1.8", "1.2"][..sizes.len()].join(" ")) };
+            let text = if name == "ring" {
+                "ring 1 .4".into()
+            } else {
+                format!("{name} {}", ["0.4", "1.8", "1.2"][..sizes.len()].join(" "))
+            };
             for [a, b, c] in triangles(&shape(&text).unwrap()) {
                 let face = unit(cross(sub(b.at, a.at), sub(c.at, a.at)));
                 for v in [a, b, c] {

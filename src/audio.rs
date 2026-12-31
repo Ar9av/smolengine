@@ -6,6 +6,7 @@ use crate::world::unknown;
 
 /// Layer length, in seconds. A typo should not fill the memory or make a sound nobody hears.
 const SECONDS: std::ops::RangeInclusive<f32> = 0.01..=10.0;
+const MOST_LAYERS: usize = 16;
 
 struct Layer {
     wave: fn(f32) -> f32,
@@ -17,6 +18,9 @@ struct Layer {
 
 /// Renders a sound to samples in `-1.0..=1.0`.
 pub fn sound(text: &str, rate: u32) -> Result<Vec<f32>, String> {
+    if text.split(" + ").count() > MOST_LAYERS {
+        return Err(format!("a sound can have up to {MOST_LAYERS} layers"));
+    }
     let layers = text.split(" + ").map(layer).collect::<Result<Vec<_>, _>>()?;
     let seconds = layers.iter().map(|l| l.seconds).fold(0.0, f32::max);
     let mut out = vec![0.0; (seconds * rate as f32) as usize];

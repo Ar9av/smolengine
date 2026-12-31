@@ -170,7 +170,16 @@ pub extern "C" fn start(seed: u32) -> bool {
             let mut mixer = Mixer::default();
             mixer.load(g, RATE);
             let shapes = Shapes::new(g);
-            PLAYER.set(Some(Player { live, shapes, picture: None, mixer, labels: false, touch: false, mail: Rc::default(), said: Vec::new() }));
+            PLAYER.set(Some(Player {
+                live,
+                shapes,
+                picture: None,
+                mixer,
+                labels: false,
+                touch: false,
+                mail: Rc::default(),
+                said: Vec::new(),
+            }));
             (true, text)
         }
     };
@@ -213,7 +222,8 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
 pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
     list(with(|p| {
         let l = &p.live;
-        let extra = Extra { labels: p.labels, alarm: l.alarm(), paused: l.paused, touch: p.touch, after: l.after, ..Extra::default() };
+        let extra =
+            Extra { labels: p.labels, alarm: l.alarm(), paused: l.paused, touch: p.touch, after: l.after, ..Extra::default() };
         let new = Picture::new(&l.game, &p.shapes, &l.sim.world(), (wide, high), &extra);
         let picture = p.picture.insert(new);
         let globals = [&raw const picture.globals as usize, size_of::<Globals>() / 4];
@@ -240,13 +250,13 @@ pub extern "C" fn key(down: bool) -> bool {
     })
 }
 
-/// The mouse or a finger went down or up at a pixel. True when a button of the game is there.
+/// A finger, or the mouse, went down or up at a pixel. True when a button of the game is there.
 #[unsafe(no_mangle)]
-pub extern "C" fn click(touch: bool, down: bool, x: f32, y: f32, wide: u32, high: u32) -> bool {
+pub extern "C" fn click(finger: i32, touch: bool, down: bool, x: f32, y: f32, wide: u32, high: u32) -> bool {
     with(|p| {
         p.touch |= touch;
         let hit = down.then(|| button_at(&p.live.game, &p.live.sim.world(), (wide, high), (x, y))).flatten();
-        p.live.click(hit);
+        p.live.click(finger, hit);
         hit.is_some()
     })
 }

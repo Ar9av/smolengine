@@ -274,6 +274,11 @@ fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
     let load = |path: &str| files.get(path).cloned().ok_or_else(|| "it is missing".to_string());
     let game = Rc::new(Game::open(&text("game.json"), &text("game.rhai"), &load)?);
     check_game(&game, &read(folder)?.plays)?;
+    let whole = pack::pack(&files).len();
+    if whole > pack::LARGEST {
+        let why = format!("as a link this game would unpack to {whole} bytes, and {} are the limit", pack::LARGEST);
+        return Err(vec![format!("{why}: use `smolengine export {folder} <where> --web`")]);
+    }
     let link = format!("{}#{}", at.trim_end_matches('#'), pack::link(&files));
     if link.len() > LONGEST_LINK {
         let why = format!("as a link this game has {} characters, and {LONGEST_LINK} are the limit", link.len());

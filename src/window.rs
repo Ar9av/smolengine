@@ -246,7 +246,7 @@ impl ApplicationHandler for App {
                     let size = (s.config.width, s.config.height);
                     button_at(&self.live.game, &self.live.sim.world(), size, self.mouse)
                 });
-                self.live.click(hit);
+                self.live.click(0, hit);
             }
             WindowEvent::RedrawRequested => self.frame(events),
             WindowEvent::KeyboardInput {

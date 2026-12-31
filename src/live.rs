@@ -38,8 +38,8 @@ pub struct Live {
     due: f64,
     /// Ticks since the game was over.
     pub after: u32,
-    /// The control whose button on the screen is down.
-    clicked: Option<usize>,
+    /// Which finger is on the button of which control. The mouse is a finger too.
+    clicked: Vec<(i32, usize)>,
     pub paused: bool,
     pub muted: bool,
     /// Counts everything that could change the picture.
@@ -76,7 +76,7 @@ impl Live {
             pressed: Vec::new(),
             due: 0.0,
             after: 0,
-            clicked: None,
+            clicked: Vec::new(),
             paused: false,
             muted: false,
             moment: 0,
@@ -90,15 +90,16 @@ impl Live {
     fn held(&self) -> Vec<String> {
         let down = |keys: &[String]| keys.iter().any(|k| self.down.contains(k));
         let all = self.game.controls.iter().enumerate();
-        all.filter(|(i, c)| down(&c.1) || self.clicked == Some(*i)).map(|(_, c)| c.0.clone()).collect()
+        all.filter(|(i, c)| down(&c.1) || self.clicked.iter().any(|c| c.1 == *i)).map(|(_, c)| c.0.clone()).collect()
     }
 
-    /// The mouse went down on a button for this control, or up.
-    pub fn click(&mut self, control: Option<usize>) {
+    /// A finger went down on a button for this control, or up.
+    pub fn click(&mut self, finger: i32, control: Option<usize>) {
         let before = self.held();
         self.moment += 1;
         self.paused &= control.is_none();
-        self.clicked = control;
+        self.clicked.retain(|c| c.0 != finger);
+        self.clicked.extend(control.map(|c| (finger, c)));
         self.note_presses(&before);
     }
 
@@ -194,7 +195,7 @@ impl Live {
     /// The window lost the keyboard, so it will not hear when keys go up.
     pub fn let_go(&mut self) {
         self.down.clear();
-        self.clicked = None;
+        self.clicked.clear();
     }
 
     /// Lets time pass, and gives what happened in it.
@@ -302,7 +303,7 @@ impl Live {
         self.moment += 1;
         (self.paused, self.after) = (false, 0);
         // The controls may have other numbers now.
-        self.clicked = None;
+        self.clicked.clear();
     }
 
     /// Takes over changed files. With new rules the game goes on where it is; with a new game.json the level starts again.

@@ -40,7 +40,8 @@ async function game() {
     if (!link.endsWith('e')) throw new Error();
     const bytes = Uint8Array.from(atob(link.slice(1, -1).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
     return await unzip(bytes, 'deflate-raw', 4 << 20);
-  } catch {
+  } catch (e) {
+    if (e.message === 'too large') throw new Error('The game in this link is too large.');
     throw new Error('This link is not whole. A part of it may have been cut off.');
   }
 }
@@ -154,6 +155,7 @@ function full(pipe, to, ...from) {
 
 /** The same steps as in src/render.rs. */
 function draw() {
+  if (gl.isContextLost()) return;
   const box = canvas.getBoundingClientRect(), dots = Math.min(2, devicePixelRatio || 1);
   const [wide, high] = [box.width, box.height].map((n) => Math.max(1, Math.round(n * dots)));
   resize(wide, high);
@@ -240,7 +242,7 @@ function draw() {
 
 // ---- Sound
 
-let speaker, loud, sounds = [];
+let speaker, loud, sounds = [], voices = [];
 
 /** Browsers allow sound only after a key or a touch. */
 function wake() {
@@ -266,6 +268,10 @@ function play(which) {
   s.buffer = sounds[which];
   s.connect(loud);
   s.start();
+  // As in src/audio.rs.
+  voices.push(s);
+  s.onended = () => voices = voices.filter((v) => v !== s);
+  if (voices.length > 24) voices.shift().stop();
 }
 
 // ---- Keys and fingers
@@ -281,21 +287,31 @@ function key(name, down) {
 const WAYS = { left: ['A', 'Left'], right: ['D', 'Right'], up: ['W', 'Up'], down: ['S', 'Down'] };
 
 /** A stick for the four ways, and a button for every other control that has none on the screen. */
-function fingers({ controls, buttons }) {
+function fingers({ controls, buttons, together }) {
   const pad = $('pad'), ways = {};
-  // Where the second player has controls of their own, these are for one player only.
+  // With another player far away, that one has controls of their own.
   const second = (c) => c.endsWith('2') && controls.some(([o]) => o === c.slice(0, -1));
-  for (const [control, keys] of controls) {
-    if (second(control)) continue;
-    const way = Object.keys(WAYS).find((w) => WAYS[w].some((k) => keys.includes(k)));
-    if (way) { ways[way] ??= keys[0]; continue; }
-    if (buttons.includes(control) || !keys.length) continue;
+  const mine = controls.filter(([c, keys]) => keys.length && !(together && second(c)));
+  // The stick is for one player.
+  const first = mine.filter(([c]) => !second(c));
+  for (const [way, [letter, arrow]] of Object.entries(WAYS)) {
+    const has = (key) => ([c, keys]) => keys.includes(key) && !Object.values(ways).includes(c);
+    const found = first.find(([c]) => c === way) ?? first.find(has(arrow)) ?? first.find(has(letter));
+    if (found) ways[way] = found[0];
+  }
+  // A letter alone may stand for something else, such as attack, when nothing goes the other way.
+  for (const [a, b] of [['left', 'right'], ['up', 'down']]) {
+    for (const way of [a, b]) if (!ways[a] !== !ways[b] && ways[way] !== way && !mine.find(([c]) => c === ways[way])?.[1].includes(WAYS[way][1])) delete ways[way];
+  }
+  for (const [control, keys] of mine) {
+    if (Object.values(ways).includes(control) || buttons.includes(control)) continue;
     const b = pad.appendChild(document.createElement('button'));
     b.textContent = control;
     const press = (down) => (e) => { e.preventDefault(); b.classList.toggle('down', down); key(keys[0], down); };
     b.addEventListener('pointerdown', press(true));
     for (const end of ['pointerup', 'pointercancel']) b.addEventListener(end, press(false));
   }
+  for (const way in ways) ways[way] = mine.find(([c]) => c === ways[way])[1][0];
   const stick = $('stick');
   if (!Object.keys(ways).length) return;
   stick.hidden = false;
@@ -326,7 +342,7 @@ function listen({ controls }) {
   const tap = (down) => (e) => {
     wake();
     const box = canvas.getBoundingClientRect(), dots = canvas.width / box.width;
-    const hit = engine.click(e.pointerType === 'touch', down, (e.clientX - box.left) * dots, (e.clientY - box.top) * dots, canvas.width, canvas.height);
+    const hit = engine.click(e.pointerId, e.pointerType === 'touch', down, (e.clientX - box.left) * dots, (e.clientY - box.top) * dots, canvas.width, canvas.height);
     if (!down || hit) return;
     // A tap beside every button goes on after a pause, and plays again after the end.
     const state = engine.state();
@@ -386,14 +402,17 @@ async function come() {
 // ---- Going
 
 function fail(why) {
-  $('note').textContent = why;
+  $('note').textContent = why.slice(0, 2000);
   $('note').hidden = false;
 }
 
 let before, seen, shape;
 function pass(now) {
-  const starts = [...list(engine.advance(Math.max(0, now - (before ?? now)) / 1000))];
+  const began = performance.now();
+  const starts = new Set(list(engine.advance(Math.max(0, now - (before ?? now)) / 1000)));
   before = now;
+  // ponytail: cannot break off one endless tick; that needs a worker that the page can end.
+  if (performance.now() - began > 3000) throw new Error('it asks for more than this computer can do.');
   if (wire?.readyState === 1) send();
   return starts;
 }
@@ -409,12 +428,14 @@ function go(now) {
     if (moment !== seen || box !== shape) draw();
     [seen, shape] = [moment, box];
   } catch (e) {
-    fail(`The game stopped: ${e.message}`);
+    fail(`The game stopped: ${e instanceof WebAssembly.RuntimeError ? 'it needs more memory than there is, or the player has a mistake.' : e.message}`);
     throw e;
   }
   requestAnimationFrame(go);
 }
 
+// A new link in the same tab is another game, also after a link that did not work.
+addEventListener('hashchange', () => location.reload());
 try {
   if (!gl) throw new Error('This browser cannot draw 3D pictures (it has no WebGL 2).');
   const [zipped, packed] = await Promise.all([load('engine.bin'), game()]);
@@ -429,15 +450,13 @@ try {
   fingers(about);
   listen(about);
   // Says 'tap' instead of a key, already before the first touch.
-  if (matchMedia('(pointer: coarse)').matches) engine.click(true, false, 0, 0, 1, 1);
+  if (matchMedia('(pointer: coarse)').matches) engine.click(-1, true, false, 0, 0, 1, 1);
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); seen = undefined; });
   canvas.addEventListener('webglcontextrestored', () => { [many, light, bright, bloom, picture] = []; prepare(); seen = undefined; });
-  // A new link in the same tab is another game.
-  addEventListener('hashchange', () => location.reload());
   $('note').hidden = true;
   // For tests.
   globalThis.smol = { engine, give, draw };
   requestAnimationFrame(go);
 } catch (e) {
-  fail(e.message);
+  fail(e instanceof WebAssembly.RuntimeError ? 'This game needs more memory than there is.' : e.message);
 }

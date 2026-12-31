@@ -69,9 +69,14 @@ fn strokes(dots: &[[i32; 2]]) -> Vec<[[f32; 2]; 2]> {
         let toward = |w: [i32; 2], far: f32| [at[0] + w[0] as f32 * far, at[1] + w[1] as f32 * far];
         match ways[..] {
             // Every line is drawn from the middle between two dots, half by each of them.
-            [a, b] if a[0] * b[0] + a[1] * b[1] <= 0 && (a[0] * a[1] != 0 || b[0] * b[1] != 0) && [a[0] + b[0], a[1] + b[1]] != [0, 0] => {
+            [a, b]
+                if a[0] * b[0] + a[1] * b[1] <= 0
+                    && (a[0] * a[1] != 0 || b[0] * b[1] != 0)
+                    && [a[0] + b[0], a[1] + b[1]] != [0, 0] =>
+            {
                 let (from, to) = (toward(a, 0.5), toward(b, 0.5));
-                let curve = |t: f32| [0, 1].map(|n| (1.0 - t) * (1.0 - t) * from[n] + 2.0 * t * (1.0 - t) * at[n] + t * t * to[n]);
+                let curve =
+                    |t: f32| [0, 1].map(|n| (1.0 - t) * (1.0 - t) * from[n] + 2.0 * t * (1.0 - t) * at[n] + t * t * to[n]);
                 out.extend([0.0, 1.0, 2.0].map(|i| [curve(i / 3.0), curve((i + 1.0) / 3.0)]));
             }
             [a, b] if [a[0] + b[0], a[1] + b[1]] == [0, 0] => out.push([toward(a, 0.5), toward(b, 0.5)]),

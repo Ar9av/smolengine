@@ -1,9 +1,9 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
 use crate::mesh::{self, Mesh};
-use rapier3d::math::{Pose, Rotation};
 use crate::rules::LONGEST_FIELD;
 use crate::{audio, model};
+use rapier3d::math::{Pose, Rotation};
 use serde_json::{Map, Value as Json};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -113,8 +113,14 @@ pub struct Paint {
 }
 
 /// What rules can change about how a thing looks, besides its color: the name, the usual value and the most.
-pub const LOOKS: [(&str, f32, f32); 6] =
-    [("glow", 0.0, 100.0), ("light", 0.0, 100.0), ("bright", 1.0, 20.0), ("size", 1.0, 100.0), ("opacity", 1.0, 1.0), ("arc", 1.0, 1.0)];
+pub const LOOKS: [(&str, f32, f32); 6] = [
+    ("glow", 0.0, 100.0),
+    ("light", 0.0, 100.0),
+    ("bright", 1.0, 20.0),
+    ("size", 1.0, 100.0),
+    ("opacity", 1.0, 1.0),
+    ("arc", 1.0, 1.0),
+];
 
 /// The number in a color like "#ff8a3d".
 pub fn hex(text: &str) -> Option<u32> {
@@ -200,9 +206,8 @@ pub struct Game {
 }
 
 /// What every thing has, on top of its declared fields.
-pub const BUILT_IN: [&str; 16] = [
-    "x", "y", "z", "vx", "vy", "vz", "turn", "kind", "grounded", "color", "glow", "light", "bright", "size", "opacity", "arc",
-];
+pub const BUILT_IN: [&str; 16] =
+    ["x", "y", "z", "vx", "vy", "vz", "turn", "kind", "grounded", "color", "glow", "light", "bright", "size", "opacity", "arc"];
 const ANCHORS: [&str; 9] = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"];
 const PATTERNS: [&str; 8] = ["bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water"];
 const NAMED_KEYS: [&str; 11] = ["Space", "Enter", "Tab", "Escape", "Shift", "Control", "Alt", "Left", "Right", "Up", "Down"];
@@ -233,10 +238,18 @@ impl Game {
     }
 }
 
+/// These keep a game from somebody else from taking all memory.
+const MOST_MISTAKES: usize = 100;
+/// In seconds.
+const MOST_SOUND: f32 = 300.0;
+const MOST_CORNERS: usize = 1_000_000;
+
 /// Collects mistakes instead of stopping at the first one. Each is `file: where: what`.
 pub(crate) struct Reader {
     file: String,
     pub said: Vec<String>,
+    /// Corners of all kinds so far.
+    corners: usize,
 }
 
 impl Reader {
@@ -246,7 +259,7 @@ impl Reader {
             return Err(vec![format!("{file}:{twice}")]);
         }
         let Json::Object(root) = root else { return Err(vec![format!("{file}: must be one {{ ... }} object")]) };
-        Ok((Self { file: file.to_string(), said: Vec::new() }, root))
+        Ok((Self { file: file.to_string(), said: Vec::new(), corners: 0 }, root))
     }
 
     /// The value, if nothing was wrong.
@@ -255,7 +268,9 @@ impl Reader {
     }
 
     pub fn say(&mut self, at: &str, what: impl Display) {
-        self.said.push(format!("{}: {at}: {what}", self.file));
+        if self.said.len() < MOST_MISTAKES {
+            self.said.push(format!("{}: {at}: {what}", self.file));
+        }
     }
 
     pub fn only(&mut self, root: &Map<String, Json>, known: &[&str]) {
@@ -456,8 +471,21 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 13] =
-            ["smolengine", "name", "gravity", "controls", "game", "sounds", "look", "budget", "kinds", "first", "levels", "hud", "end"];
+        const KNOWN: [&str; 13] = [
+            "smolengine",
+            "name",
+            "gravity",
+            "controls",
+            "game",
+            "sounds",
+            "look",
+            "budget",
+            "kinds",
+            "first",
+            "levels",
+            "hud",
+            "end",
+        ];
         self.only(root, &KNOWN);
         let get = |key: &str| root.get(key);
         match get("smolengine").and_then(Json::as_u64) {
@@ -491,18 +519,27 @@ impl Reader {
         }
 
         let fields = self.fields("game", get("game"), &["won", "lost"]);
-        let (mut sounds, mut waves) = (Vec::new(), BTreeMap::new());
+        let (mut sounds, mut waves, mut seconds) = (Vec::new(), BTreeMap::new(), 0.0);
         for (name, v) in self.object("sounds", get("sounds"), &[]) {
             let at = format!("sounds.{name}");
             let text = self.text(&at, Some(v));
             if text.ends_with(".wav") {
                 let bytes = self.file(&at, text, load);
-                if let Some(Err(e)) = bytes.as_ref().map(|b| audio::wav(b, 1000)) {
-                    self.say(&at, e);
+                match bytes.as_ref().map(|b| audio::wav(b, 1000)) {
+                    Some(Ok(sound)) => seconds += sound.len() as f32 / 1000.0,
+                    Some(Err(e)) => self.say(&at, e),
+                    None => {}
                 }
                 waves.insert(text.to_string(), bytes.unwrap_or_default());
-            } else if let Some(Err(e)) = (!text.is_empty()).then(|| audio::sound(text, 1000)) {
-                self.say(&at, e);
+            } else if !text.is_empty() {
+                match audio::sound(text, 1000) {
+                    Ok(sound) => seconds += sound.len() as f32 / 1000.0,
+                    Err(e) => self.say(&at, e),
+                }
+            }
+            if seconds > MOST_SOUND {
+                self.say(&at, format!("all sounds together can last up to {MOST_SOUND} seconds"));
+                break;
             }
             sounds.push((name.to_string(), text.to_string()));
         }
@@ -592,7 +629,22 @@ impl Reader {
             self.shown(&at, text, &fields);
             text.to_string()
         });
-        Game { name, gravity, controls, fields, sounds, waves, look, budget, kinds, levels, first, hud, end, rules: String::new() }
+        Game {
+            name,
+            gravity,
+            controls,
+            fields,
+            sounds,
+            waves,
+            look,
+            budget,
+            kinds,
+            levels,
+            first,
+            hud,
+            end,
+            rules: String::new(),
+        }
     }
 
     /// A text for the screen, with the names of game fields in { }.
@@ -694,6 +746,11 @@ impl Reader {
                 }
                 _ => {}
             }
+        }
+        self.corners += model.as_ref().map_or(0, |m| m.vertices.len());
+        if self.corners > MOST_CORNERS {
+            model = None;
+            self.say(&at, format!("the models and parts of all kinds together can have up to {MOST_CORNERS} corners"));
         }
         let usual = Paint { color: if v.get("model").is_some() { 0xffffff } else { 0xcbcbcb }, looks: LOOKS.map(|l| l.1) };
         let paint = self.paint(&at, v, usual);
@@ -819,7 +876,9 @@ pub fn fill(text: &str, fields: &Fields, values: &[Value]) -> String {
             }
         };
     }
-    out + rest
+    out += rest;
+    // No screen shows more, and a line can name a long text many times.
+    out.chars().take(1000).collect()
 }
 
 /// Without signs that a terminal would take as a command. Games can come from others.
@@ -882,6 +941,22 @@ mod tests {
             let said = Game::parse(&json, "").err().unwrap().join("\n");
             assert!(said.contains("one line") || said.contains("50000 letters"), "{said}");
         }
+        let many = |n: usize, one: &str| (0..n).map(|i| one.replace('#', &i.to_string())).collect::<Vec<_>>().join(",");
+        let layers = vec!["sine 440"; 17].join(" + ");
+        for (sounds, kinds, why) in [
+            (many(40, r##""s#": "noise 10""##), String::new(), "300 seconds"),
+            (format!(r#""s": "{layers}""#), String::new(), "16 layers"),
+            (String::new(), many(900, r##""k#": { "nonsense": 1 }"##), "nonsense"),
+            (String::new(), many(60, r##""k#": { "parts": [{ "shape": "sphere 1", "copies": 100 }] }"##), "corners"),
+        ] {
+            let json = format!(
+                r#"{{ "smolengine": 1, "name": "T", "sounds": {{ {sounds} }}, "kinds": {{ {kinds} }}, "levels": {{ "l": [] }} }}"#
+            );
+            let said = Game::parse(&json, "").err().unwrap_or_default();
+            assert!(said.len() <= MOST_MISTAKES && said.join("\n").contains(why), "{why}: {said:?}");
+        }
+        let long = [Value::Text("x".repeat(900)), Value::Int(1)];
+        assert_eq!(fill("{a}{a}{a}", &texts, &long).len(), 1000);
     }
 
     #[test]

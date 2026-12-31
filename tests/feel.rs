@@ -144,8 +144,9 @@ fn the_report_finds_late_keys_and_silent_moments() {
 fn a_button_on_the_screen_is_the_control() {
     let mut l = Live::new(&json("", HERO), "fn hero_tick(g, me) { jump(me, \"jump\", 1.6); }", None).unwrap();
     l.advance(0.1);
-    l.click(l.game.controls.iter().position(|c| c.0 == "jump"));
-    l.click(None);
+    l.click(1, l.game.controls.iter().position(|c| c.0 == "jump"));
+    l.click(2, None);
+    l.click(1, None);
     l.advance(0.1);
     assert!(l.sim.world().things.iter().any(|t| t.vel[1] > 1.0), "a click shorter than a tick still counts");
     let wrong = json("", HERO).replace("\"button\": \"jump\"", "\"button\": \"jmup\"");

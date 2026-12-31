@@ -344,7 +344,8 @@ fn places(game: &Game, w: &World, size: (u32, u32), caption: bool) -> Vec<Option
         let here = |i: usize| game.hud[i].at.starts_with(at);
         let sides: Vec<[f32; 4]> = (0..all.len()).filter(|i| here(*i) && game.hud[*i].at != at).filter_map(|i| all[i]).collect();
         let middle = |i: &usize| game.hud[*i].at == at;
-        let hits = |[x, y, w, h]: [f32; 4]| sides.iter().any(|s| x < s[0] + s[2] && s[0] < x + w && y < s[1] + s[3] && s[1] < y + h);
+        let hits =
+            |[x, y, w, h]: [f32; 4]| sides.iter().any(|s| x < s[0] + s[2] && s[0] < x + w && y < s[1] + s[3] && s[1] < y + h);
         while let Some(size) = (0..all.len()).filter(middle).filter_map(|i| all[i]).find(|b| hits(*b)).map(|b| b[3]) {
             (0..all.len()).filter(middle).for_each(|i| all[i].iter_mut().for_each(|b| b[1] += way * size));
         }
