@@ -74,8 +74,24 @@ fn two_computers_play_in_the_same_world() {
     wait(&mut live, "some time", |l| l.sim.world().tick > 60);
     wait(&mut live, "a new start", |l| l.sim.world().tick < 30);
     wait(&mut live, "the other to leave", |l| !l.mistake.is_empty());
-    assert_eq!(live.mistake, "the other computer has left the game");
+    assert_eq!(live.mistake, "the other computer has left the game; F5 starts again alone");
     assert!(live.sim.world().tick > 60);
+    guest.join().unwrap();
+    live.restart();
+    live.advance(0.02);
+    assert!(live.mistake.is_empty() && live.sim.world().tick < 5, "{}", live.mistake);
+
+    // A network that fails without a word: the other one is there, but silent.
+    let (go, wait_here) = std::sync::mpsc::channel::<()>();
+    let guest = std::thread::spawn(move || {
+        let live = connect(&|| join("127.0.0.1"));
+        let _ = wait_here.recv();
+        drop(live);
+    });
+    let mut live = start();
+    wait(&mut live, "patience to end", |l| !l.mistake.is_empty());
+    assert!(live.mistake.contains("nothing was heard"), "{}", live.mistake);
+    go.send(()).unwrap();
     guest.join().unwrap();
 
     // Something else that connects cannot do harm.

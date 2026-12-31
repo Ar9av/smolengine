@@ -166,9 +166,13 @@ impl Live {
                     (self.mistake, self.broken) = (e, true);
                 }
             }
-            // Whoever stays can go on alone after the end.
-            Err(_) if self.sim.world().over.is_some() => self.link = None,
-            Err(e) => self.mistake = e,
+            Err(e) => {
+                // Whoever stays can start again alone. After the end, nothing is lost.
+                self.link = None;
+                if self.sim.world().over.is_none() {
+                    self.mistake = format!("{e}; F5 starts again alone");
+                }
+            }
         }
         true
     }

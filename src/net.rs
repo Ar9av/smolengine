@@ -39,6 +39,8 @@ pub struct Link {
     pub delay: usize,
     /// This computer came to the other one, so its player is the second.
     second: bool,
+    /// When the other computer was last heard. A network that fails says nothing.
+    heard: Instant,
     /// Somebody here wants to start again.
     pub again: bool,
 }
@@ -56,7 +58,18 @@ impl Link {
         stream.set_nodelay(true).and_then(|()| stream.set_nonblocking(true)).map_err(|e| e.to_string())?;
         let quiet = || VecDeque::from(vec![Turn::default(); delay]);
         let (mine, theirs) = (quiet(), quiet());
-        Ok(Self { stream, part: Vec::new(), mine, theirs, before: Vec::new(), turns: 0, delay, second, again: false })
+        Ok(Self {
+            stream,
+            part: Vec::new(),
+            mine,
+            theirs,
+            before: Vec::new(),
+            turns: 0,
+            delay,
+            second,
+            heard: Instant::now(),
+            again: false,
+        })
     }
 
     /// Takes the keys that are down here, and gives those of both players for the next tick once they are known. `controls` are
@@ -84,6 +97,9 @@ impl Link {
         }
         self.receive()?;
         if self.theirs.is_empty() {
+            if self.heard.elapsed() > PATIENCE {
+                return Err("nothing was heard from the other computer for 10 s".into());
+            }
             return sent.map(|()| Next::Wait).map_err(|_| self.left());
         }
         let (Some(a), Some(b)) = (self.mine.pop_front(), self.theirs.pop_front()) else { return Ok(Next::Wait) };
@@ -114,7 +130,10 @@ impl Link {
                 // Its last keys still count.
                 Ok(0) if !self.theirs.is_empty() => break,
                 Ok(0) => return Err(self.left()),
-                Ok(n) => self.part.extend(&some[..n]),
+                Ok(n) => {
+                    self.heard = Instant::now();
+                    self.part.extend(&some[..n]);
+                }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(_) if !self.theirs.is_empty() => break,
@@ -243,20 +262,14 @@ pub fn play_along(live: &mut Live, keys: &str) -> Result<(), Vec<String>> {
     let controls: Vec<String> = live.game.controls.iter().map(|c| c.0.clone()).collect();
     let input = Inputs::parse(keys, &controls.iter().map(String::as_str).collect::<Vec<_>>())?;
     let delay = live.link.as_ref().map_or(0, |l| l.delay as u32);
-    let mut heard = Instant::now();
     while live.sim.world().over.is_none() {
         let tick = live.sim.world().tick;
         // Keys take a while to count, so they are sent ahead to be there in the tick that was meant.
-        if live.tick(|| input.keys(tick + delay).held) {
-            heard = Instant::now();
-        } else {
+        if !live.tick(|| input.keys(tick + delay).held) {
             std::thread::sleep(Duration::from_millis(1));
         }
         if !live.mistake.is_empty() {
             return Err(vec![live.mistake.clone()]);
-        }
-        if heard.elapsed() > PATIENCE {
-            return Err(vec!["nothing was heard from the other computer for 10 s".into()]);
         }
     }
     // The other one is a little behind and still needs our last keys. Leaving with its messages unread could lose them.

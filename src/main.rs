@@ -69,6 +69,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
                                           find keys that make these true in turn, in up to 90 s
       --while \"lives == 3\"  must stay true all the time
       --save win             keep the keys as plays/win.json
+      --seconds 300          search for longer than 90 s
       --from \"hold up 2s\"   press this first; also --level and --seed
 
   smolengine run <folder>                 play it in a window; --level cave starts there
@@ -312,7 +313,7 @@ fn whole(name: &str, value: &str) -> Result<u64, Vec<String>> {
 }
 
 fn run_find(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
-    let (words, flags) = options(args, &["while", "from", "save", "level", "seed"])?;
+    let (words, flags) = options(args, &["while", "from", "save", "level", "seed", "seconds"])?;
     let [folder, goals @ ..] = &words[..] else { return Err(vec!["which folder? smolengine find <folder> \"won\"".into()]) };
     let files = read(folder)?;
     let game = open(folder, &files)?;
@@ -325,6 +326,7 @@ fn run_find(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             "from" => search.from = value,
             "level" => search.level = Some(value),
             "seed" => search.seed = whole(name, &value)?,
+            "seconds" => search.seconds = Some(whole(name, &value)?),
             _ if value.is_empty() || value.contains(['/', '\\', '.']) => {
                 return Err(vec!["--save needs a name, like win; it goes to <folder>/plays/win.json".into()]);
             }

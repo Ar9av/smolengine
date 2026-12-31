@@ -69,7 +69,7 @@ Each is two text files. They are different on purpose, to find out what the engi
 | [last-light](games/last-light) | Two levels to jump through before the candle burns down: a lift, moths, a bell to bounce on |
 | [biplane](games/biplane) | One button, always moving |
 | [lanes](games/lanes) | Single presses, traffic and speed |
-| [topple](games/topple) | Aiming at towers that really fall |
+| [topple](games/topple) | Aiming at towers that really fall. Slow to search: `find` needs `--seconds 300` here |
 | [marble](games/marble) | Rolling, where stopping takes time |
 | [blocks](games/blocks) | A grid without any physics |
 | [two-friends](games/two-friends) | Two players who need each other, on one keyboard or on two computers |

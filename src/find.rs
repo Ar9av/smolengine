@@ -579,7 +579,7 @@ impl Searcher {
                     String::new()
                 };
                 seen.why = format!(
-                    "{time}This proves nothing. Nearer goals before it make it easier, like \"score == 1\" or \"distance(player, crate) < 1\"."
+                    "{time}This proves nothing. Nearer goals before it make it easier, like \"score == 1\" or \"distance(player, crate) < 1\". On the command line, --seconds 300 gives it more time."
                 );
                 return None;
             }
