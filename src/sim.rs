@@ -761,6 +761,7 @@ impl Sim {
             i += 1;
         }
         let was = s.world.borrow_mut().advance(&s.game, &s.shapes);
+        self.rules.look(|| "movement".into());
         let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, |kind| self.rules.has(kind, 2));
         for (a, b) in pairs {
             if alive(a) && alive(b) {
@@ -782,6 +783,10 @@ impl Sim {
         w.show.bursts.retain(|b| now <= b.0 + SPARKS);
         if let Some(level) = w.next_level.take() {
             w.enter(&s.game, &s.shapes, level)?;
+        }
+        drop(w);
+        if next.is_some() {
+            self.rules.look(|| "the new level".into());
         }
         Ok(())
     }

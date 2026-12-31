@@ -16,7 +16,7 @@ const MOST_TRIED: u32 = 1_000_000;
 /// Ticks to spend on making a route shorter.
 const TIDYING: u32 = 60_000;
 /// Heavy games stop here instead, before the tools of an agent give up. Only then does the answer depend on the machine.
-const MOST_TIME: Duration = Duration::from_secs(90);
+const MOST_TIME: u64 = 90;
 /// Pressing nothing is tried for this long, for goals that only need patience.
 const PATIENCE: u32 = 120 * crate::play::TICKS_PER_SECOND;
 /// A field with more values than this counts something, so a new value is not a new situation. The first is for fields of the
@@ -31,6 +31,8 @@ const LOOKS: [(u32, Option<u32>); 3] = [(24, None), (12, Some(120)), (6, Some(60
 /// What to look for.
 #[derive(Clone, Debug, Default)]
 pub struct Search {
+    /// Give up after this many seconds, 90 if not set.
+    pub seconds: Option<u64>,
     /// Must become true one after the other.
     pub goals: Vec<String>,
     /// Must stay true all the time.
@@ -73,6 +75,7 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
         most: search.most.unwrap_or(MOST_TRIED),
         tried: 0,
         began: Instant::now(),
+        time: Duration::from_secs(search.seconds.unwrap_or(MOST_TIME)),
         broken: None,
         before: search.from.clone(),
         from: Vec::new(),
@@ -371,6 +374,7 @@ struct Searcher {
     /// Ticks for this goal so far.
     tried: u32,
     began: Instant,
+    time: Duration,
     /// What a rule did wrong. A game with such a mistake must be mended first, so the search ends.
     broken: Option<String>,
     /// What was pressed before the search.
@@ -518,7 +522,11 @@ impl Searcher {
                 return Some(route);
             }
             if self.spent() {
-                let time = if self.tried < self.most { "The 90 s for all goals together are over. " } else { "" };
+                let time = if self.tried < self.most {
+                    format!("The {} s for all goals together are over. ", self.time.as_secs())
+                } else {
+                    String::new()
+                };
                 seen.why = format!(
                     "{time}This proves nothing. Nearer goals before it make it easier, like \"score == 1\" or \"distance(player, crate) < 1\"."
                 );
@@ -539,11 +547,11 @@ impl Searcher {
     }
 
     fn may_go_on(&self, until: u32) -> bool {
-        self.tried < until && self.began.elapsed() < MOST_TIME
+        self.tried < until && self.began.elapsed() < self.time
     }
 
     fn spent(&self) -> bool {
-        self.tried >= self.most || self.began.elapsed() > MOST_TIME
+        self.tried >= self.most || self.began.elapsed() > self.time
     }
 
     /// Presses nothing for a long time. This also shows which fields are clocks.
@@ -571,7 +579,7 @@ impl Searcher {
                 }
                 was = now;
             }
-            if began.elapsed() > MOST_TIME / 8 {
+            if began.elapsed() > self.time / 8 {
                 break;
             }
         }

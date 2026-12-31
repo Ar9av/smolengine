@@ -102,6 +102,8 @@ pub struct Report {
     pub notes: Vec<String>,
     /// What happened, one line each.
     pub story: Vec<String>,
+    /// The game's fields at the end, and where the player is.
+    pub last: Vec<(String, String)>,
     /// The world at the end, in words.
     pub end: String,
     pub hash: u64,
@@ -423,6 +425,8 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         r.story.extend(flights.lines(&game.kinds[k.kind].name));
     }
     r.story.extend(events(game, &sim));
+    r.last = game.fields.iter().zip(&w.game).map(|(f, v)| (f.0.clone(), v.to_string())).collect();
+    r.last.extend(walk.iter().map(|k| (format!("{} at", game.kinds[k.kind].name), point(k.now))));
     (r.end, r.hash, r.ticks) = (describe(game, &w), w.hash(), w.tick);
     Ok(r)
 }

@@ -12,7 +12,7 @@ Edit, then `smolengine check <folder>` (finds mistakes), then `smolengine play <
 
 It makes these true in turn, in up to 90 seconds, and keeps the keys and the goals as `plays/win.json`. Far goals need nearer ones before them. It also finds how to lose, or to meet an enemy and escape: `"bat.angry" "!bat.angry"`.
 
-Enough for most games. More: `smolengine guide look` (light, models, bars, buttons), `guide move` (jumps, enemies, lifts), `guide feel` (effects).
+Enough for most. More: `smolengine guide look` (light, models, bars, buttons), `guide move` (jumps, enemies, lifts), `guide feel` (effects, tuning).
 
 ## game.json
 

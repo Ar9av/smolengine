@@ -22,6 +22,9 @@ pub mod sim;
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod speaker;
 pub mod text;
+#[cfg(not(target_family = "wasm"))]
+pub mod vary;
+pub mod why;
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod window;
 pub mod world;

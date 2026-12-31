@@ -1,0 +1,131 @@
+//! `why`, `vary`, and the agent server, through the program itself.
+
+use serde_json::{Value as Json, json};
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+const STARTER: &str = "games/starter";
+
+fn program(args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_smolengine"));
+    c.args(args).current_dir(env!("CARGO_MANIFEST_DIR"));
+    c
+}
+
+/// What it says, and whether it was content.
+fn run(args: &[&str]) -> (String, bool) {
+    let out = program(args).output().unwrap();
+    (String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap(), out.status.success())
+}
+
+#[test]
+fn why_names_the_rule_and_the_tick() {
+    let (said, good) = run(&["play", STARTER, "win", "--why", "score", "--why", "player.vy", "--why", "won", "--why", "need"]);
+    assert!(good, "{said}");
+    assert!(said.contains("why score: 0 at the start\nwhy score: tick "), "{said}");
+    assert!(said.contains(": coin_touch with player at (") && said.contains("from 2 to 3"), "{said}");
+    assert!(said.contains(": player_tick: from 0 to ") && said.contains(": movement: from "), "{said}");
+    assert!(said.contains(": door_touch with player at (") && said.contains("from false to true"), "{said}");
+    assert!(said.contains("why need: nothing changed it in "), "{said}");
+    // Looking must not change the play, nor what it costs.
+    let last = |s: &str| s.lines().find(|l| l.contains("world hash")).unwrap().to_string();
+    assert_eq!(last(&said), last(&run(&["play", STARTER, "win"]).0));
+    let (said, good) = run(&["play", STARTER, "win", "--why", "scoer"]);
+    assert!(!good && said.contains("did you mean \"score\""), "{said}");
+}
+
+#[test]
+fn vary_compares_every_combination() {
+    let (said, good) = run(&["play", STARTER, "win", "--vary", "player.jump=0.2,1.6", "--vary", "need=3,9"]);
+    let lines: Vec<&str> = said.lines().collect();
+    assert!(good && lines.len() == 5, "{said}");
+    assert!(lines[0].starts_with("player.jump  need  result") && lines[0].contains("score"), "{said}");
+    assert!(lines[1].starts_with("0.2          3     ") && lines[1].contains("FAILED"), "{said}");
+    assert!(lines[3].starts_with("1.6          3     won at tick") && !lines[3].contains("FAILED"), "{said}");
+    assert!(lines[4].starts_with("1.6          9     ") && !lines[4].contains("won at"), "{said}");
+    for (bad, says) in [
+        ("plyer.jump=1,2", "did you mean \"player\""),
+        ("player.jump", "should be like"),
+        ("game.scoer=1", "did you mean \"score\""),
+        ("player.bdy=1,2", "did you mean \"body\""),
+        ("graviti=1,2", "did you mean \"gravity\""),
+        (
+            "seed=[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65]",
+            "65 games",
+        ),
+    ] {
+        let (said, good) = run(&["play", STARTER, "win", "--vary", bad]);
+        assert!(!good && said.contains(says), "{bad}: {said}");
+    }
+}
+
+/// Sends these lines and gives back all answers.
+fn talk(lines: &[String]) -> Vec<Json> {
+    let mut child = program(&["mcp"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all((lines.join("\n") + "\n").as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).expect("only messages on stdout")).collect()
+}
+
+fn ask(tool: &str, arguments: Json) -> (String, bool, usize) {
+    let call = json!({ "jsonrpc": "2.0", "id": "x", "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
+    let answers = talk(&[call.to_string()]);
+    let r = &answers[0]["result"];
+    (r["content"][0]["text"].as_str().unwrap().into(), r["isError"] == false, r["content"].as_array().unwrap().len())
+}
+
+#[test]
+fn the_server_speaks_the_protocol() {
+    let hello = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } });
+    let answers = talk(&[
+        hello.to_string(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.into(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into(),
+        "nonsense".into(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#.into(),
+        r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#.into(),
+    ]);
+    assert_eq!(answers.len(), 5, "news gets no answer");
+    assert!(answers.iter().all(|a| a["jsonrpc"] == "2.0"));
+    assert_eq!((&answers[0]["result"]["protocolVersion"], &answers[0]["id"]), (&json!("2025-06-18"), &json!(0)));
+    let tools = answers[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["guide", "check", "play"]);
+    // An agent carries this in every request.
+    assert!(answers[1].to_string().len() < 4000, "{} letters", answers[1].to_string().len());
+    assert_eq!((&answers[2]["error"]["code"], &answers[3]["error"]["code"]), (&json!(-32700), &json!(-32601)));
+    assert_eq!(answers[4]["result"], json!({}));
+}
+
+#[test]
+fn the_server_plays_like_the_command_line() {
+    let folder = json!({ "folder": STARTER });
+    assert_eq!(ask("guide", json!({})).0, include_str!("../GUIDE.md").trim_end());
+    assert!(ask("guide", json!({ "topic": "feel" })).0.contains("--feel"));
+    assert_eq!(ask("check", folder.clone()).0, run(&["check", STARTER]).0.trim_end());
+    assert_eq!(ask("play", folder).0, run(&["play", STARTER]).0.trim_end());
+    let (said, good, _) =
+        ask("play", json!({ "folder": STARTER, "input": "win", "why": ["score"], "feel": true, "labels": false }));
+    assert!(good && said.contains("why score: tick") && said.contains("feel: "), "{said}");
+    let (said, good, _) = ask("play", json!({ "folder": STARTER, "input": "win", "vary": { "player.jump": [0.2, 1.6] } }));
+    assert!(good && said.lines().count() == 3, "{said}");
+    let (said, good, _) = ask("play", json!({ "folder": STARTER, "find": "score == 1", "while": "score < 2" }));
+    assert!(good && said.contains("keys: "), "{said}");
+    // A mistake in a game is an answer, and the server goes on.
+    let (said, good, _) = ask("play", json!({ "folder": STARTER, "input": "tap jmup" }));
+    assert!(!good && said.contains("did you mean \"jump\""), "{said}");
+    for (arguments, says) in [
+        (json!({ "folder": STARTER, "untill": "won" }), "did you mean \"until\""),
+        (json!({ "input": "" }), "folder must be text"),
+        (json!({ "folder": STARTER, "input": "--film" }), "cannot begin with --"),
+        (json!({ "folder": STARTER, "input": "win", "find": ["won"] }), "not both"),
+        (json!({ "folder": "no/such" }), "cannot read"),
+    ] {
+        let (said, good, _) = ask("play", arguments);
+        assert!(!good && said.contains(says), "{said}");
+    }
+    if cfg!(target_os = "macos") {
+        let (said, good, parts) = ask("play", json!({ "folder": STARTER, "input": "win", "film": true, "at": [10, 60] }));
+        assert!(good && parts == 2 && said.contains("filmed ticks [10, 60]"), "{said}");
+    }
+}

@@ -29,6 +29,15 @@ pub struct Me(pub usize);
 struct G;
 
 /// Everything a rule can reach.
+/// A value that is looked at after every rule and move.
+#[derive(Default)]
+pub struct Watch {
+    question: AST,
+    now: String,
+    /// The tick, what changed it, and the value before and after.
+    pub log: Vec<(u32, String, String, String)>,
+}
+
 pub struct Shared {
     pub game: Rc<Game>,
     pub shapes: Shapes,
@@ -38,6 +47,7 @@ pub struct Shared {
     /// Script steps so far in this tick.
     pub steps: Cell<u64>,
     call: Cell<u64>,
+    pub watch: RefCell<Option<Watch>>,
 }
 
 impl Shared {
@@ -50,6 +60,7 @@ impl Shared {
             events: Vec::new().into(),
             steps: 0.into(),
             call: 0.into(),
+            watch: None.into(),
         })
     }
 
@@ -502,10 +513,48 @@ impl Rules {
             None => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me))),
         };
         self.shared.steps.set(self.shared.steps.get() + self.shared.call.replace(0));
+        self.look(|| {
+            let w = self.shared.world.borrow();
+            let show = |i: usize| {
+                let t = &w.things[i];
+                format!("{} at {}", self.shared.game.kinds[t.kind].name, crate::describe::point(t.at))
+            };
+            // Not where it is, or one that moves would seem to be another one on each tick.
+            other.map_or_else(|| name.clone(), |o| format!("{name} with {}", show(o)))
+        });
         result.map(drop).map_err(|e| {
             let (at, text) = explain(*e);
             line(at, format!("{text} (in {name}, tick {})", self.shared.world.borrow().tick))
         })
+    }
+
+    /// Begins to look at a value. Gives what it is now.
+    pub fn watch(&self, question: AST) -> Result<String, String> {
+        let now = self.value(&question)?;
+        *self.shared.watch.borrow_mut() = Some(Watch { question, now: now.clone(), log: Vec::new() });
+        Ok(now)
+    }
+
+    fn value(&self, question: &AST) -> Result<String, String> {
+        match self.answer(question) {
+            Ok(v) => Ok(shown(&v)),
+            Err(e) if e == GONE => Ok("nothing".into()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Looks at the watched value, if there is one, after something that `who` names.
+    pub fn look(&self, who: impl FnOnce() -> String) {
+        if let Some(watch) = &mut *self.shared.watch.borrow_mut() {
+            // Asking counts as script too, which must not change what the game may use.
+            let steps = self.shared.steps.get();
+            let now = self.value(&watch.question).unwrap_or_else(|e| e);
+            self.shared.steps.set(steps);
+            if now != watch.now && watch.log.len() < MOST_EVENTS {
+                let tick = self.shared.world.borrow().tick;
+                watch.log.push((tick, who(), std::mem::replace(&mut watch.now, now.clone()), now));
+            }
+        }
     }
 
     /// Reads an `until` or `expect` expression, which can look at the world but not change it.

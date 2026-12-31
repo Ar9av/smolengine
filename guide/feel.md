@@ -28,3 +28,9 @@ fn player_tick(g, me) {
 ```
 
 Sounds are text, or a file in the game's folder: `"sounds": { "hop": "sine 300>600 .1", "hit": "noise .1 + square 200>80 .15", "bell": "assets/bell.wav" }`. Short ones, 0.05 to 0.3 seconds, feel best. Pitch that rises sounds good, pitch that falls sounds bad.
+
+## Finding numbers and reasons
+
+`smolengine play <folder> win --vary "player.jump=1.2,1.6" --vary "gravity=15,20"` plays every combination at once and compares how each ends. It takes fields and settings of a kind (`player.speed`, `coin.glow`), `game` fields, `look.fog`, `gravity` and `seed`, and changes no file. Try several seeds when the rules use `random()`.
+
+`--why score` says which rule changed something, when, and with what: `tick 15: coin_touch with player at (-0.67, 0.81, 0): from 0 to 1`. It takes any question: `--why player.vy`, `--why "count(\"bat\")"`. `movement` means speed, gravity and walls.
