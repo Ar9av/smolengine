@@ -100,7 +100,7 @@ Each is two text files. They are different on purpose, to find out what the engi
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 4.8 MB | 5 MB |
+| Mac program, stripped | 4.9 MB | 5 MB |
 | Linux program, one file | 4.5 MB | 6 MB |
 | Web build, gzipped | 1.26 MB | 1.5 MB |
 | Packages in the Mac build | 137 | 170 |

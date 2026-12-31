@@ -35,6 +35,7 @@ pub fn run(live: Live, load: Option<Load>) -> Result<(), Vec<String>> {
         files,
         looked: now,
         before: now,
+        rest: now,
         labels: false,
         screen: None,
         failed: None,
@@ -61,6 +62,8 @@ struct App {
     files: Texts,
     looked: Instant,
     before: Instant,
+    /// No picture before this. Without it, a window that is covered would run flat out.
+    rest: Instant,
     labels: bool,
     screen: Option<Screen>,
     failed: Option<String>,
@@ -198,12 +201,12 @@ impl App {
         self.look();
         self.pass();
         let shown = self.screen.as_mut().is_some_and(|s| s.draw(&self.live, self.labels));
-        // Showing a picture waits for the screen. When nothing is shown, this waits instead, or it would run flat out.
-        events.set_control_flow(if shown {
-            ControlFlow::Poll
+        // Showing a picture waits for the screen. When nothing is shown, `rest` waits instead.
+        if shown {
+            events.set_control_flow(ControlFlow::Poll);
         } else {
-            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(15))
-        });
+            self.rest = Instant::now() + Duration::from_millis(15);
+        }
     }
 }
 
@@ -255,7 +258,11 @@ impl ApplicationHandler for App {
         // Some systems do not ask a hidden window for pictures, and the other player would wait.
         if self.live.link.is_some() && self.before.elapsed() > Duration::from_millis(50) {
             self.pass();
-            events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(15)));
+            self.rest = Instant::now() + Duration::from_millis(15);
+        }
+        if Instant::now() < self.rest {
+            events.set_control_flow(ControlFlow::WaitUntil(self.rest));
+            return;
         }
         if let Some(s) = &self.screen {
             s.window.request_redraw();
