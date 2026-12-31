@@ -23,6 +23,7 @@ struct Player {
     picture: Option<Picture>,
     mixer: Mixer,
     labels: bool,
+    touch: bool,
     mail: Rc<RefCell<Mail>>,
     said: Vec<u8>,
 }
@@ -169,7 +170,7 @@ pub extern "C" fn start(seed: u32) -> bool {
             let mut mixer = Mixer::default();
             mixer.load(g, RATE);
             let shapes = Shapes::new(g);
-            PLAYER.set(Some(Player { live, shapes, picture: None, mixer, labels: false, mail: Rc::default(), said: Vec::new() }));
+            PLAYER.set(Some(Player { live, shapes, picture: None, mixer, labels: false, touch: false, mail: Rc::default(), said: Vec::new() }));
             (true, text)
         }
     };
@@ -207,20 +208,23 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
 }
 
 /// Works out the picture: where the globals, things and rectangles are, then the first and the number of the
-/// indices and things for each draw.
+/// indices and things for each draw. The last draws are see-through: how many is said first, and how much they glow at the end.
 #[unsafe(no_mangle)]
 pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
     list(with(|p| {
         let l = &p.live;
-        let extra = Extra { labels: p.labels, alarm: l.alarm(), banner: l.banner(), after: l.after, ..Extra::default() };
+        let extra = Extra { labels: p.labels, alarm: l.alarm(), paused: l.paused, touch: p.touch, after: l.after, ..Extra::default() };
         let new = Picture::new(&l.game, &p.shapes, &l.sim.world(), (wide, high), &extra);
         let picture = p.picture.insert(new);
         let globals = [&raw const picture.globals as usize, size_of::<Globals>() / 4];
         let mut out = [globals, at(&picture.things), at(&picture.rects)].concat();
-        for (mesh, things) in &picture.draws {
+        let clear = picture.clear.iter().map(|(mesh, which, _)| (mesh, *which..which + 1));
+        out.push(picture.clear.len());
+        for (mesh, things) in picture.draws.iter().map(|(mesh, things)| (mesh, things.clone())).chain(clear) {
             let mesh = &p.shapes.meshes[*mesh];
             out.extend([mesh.start, mesh.end, things.start, things.end].map(|n| n as usize));
         }
+        out.extend(picture.clear.iter().map(|c| (c.2 * 255.0) as usize));
         out
     }))
 }
@@ -238,8 +242,9 @@ pub extern "C" fn key(down: bool) -> bool {
 
 /// The mouse or a finger went down or up at a pixel. True when a button of the game is there.
 #[unsafe(no_mangle)]
-pub extern "C" fn click(down: bool, x: f32, y: f32, wide: u32, high: u32) -> bool {
+pub extern "C" fn click(touch: bool, down: bool, x: f32, y: f32, wide: u32, high: u32) -> bool {
     with(|p| {
+        p.touch |= touch;
         let hit = down.then(|| button_at(&p.live.game, &p.live.sim.world(), (wide, high), (x, y))).flatten();
         p.live.click(hit);
         hit.is_some()

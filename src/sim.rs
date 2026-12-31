@@ -4,7 +4,7 @@
 use crate::mesh;
 use crate::play::Keys;
 use crate::rules::{Rules, Shared};
-use crate::world::{Body, Game, Value};
+use crate::world::{Body, Game, Paint, Value, linear};
 use rapier3d::parry::query::{
     ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, contact, distance,
 };
@@ -178,6 +178,7 @@ fn shape(text: &str) -> Option<SharedShape> {
             let (x, z) = (n[0] / 2.0, n[1] / 2.0);
             points(&[0.0, -0.1].map(|y| [[-x, y, -z], [x, y, -z], [x, y, z], [-x, y, z]]).concat())
         }
+        "ring" => Some(SharedShape::cylinder(0.1, n[0] + n[1] / 2.0)),
         _ => points(&mesh::shape(text).ok()?.vertices.iter().map(|v| v.at).collect::<Vec<_>>()),
     }
 }
@@ -206,6 +207,37 @@ pub struct Show {
     pub bursts: Vec<(u32, [f32; 3], usize)>,
     /// When, and how far the camera moves.
     pub shake: Option<(u32, f32)>,
+    /// What rules changed about the sky, the sunlight and the fog.
+    pub scene: [Option<Fade>; 3],
+    /// What was said with `win`.
+    pub said: String,
+}
+
+/// A change of the scene that takes some time.
+#[derive(Clone, Copy, Debug)]
+pub struct Fade {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub start: u32,
+    pub ticks: u32,
+}
+
+/// What `look` can change, in the order of `Show::scene`.
+pub const SCENE: [&str; 3] = ["sky", "sunlight", "fog"];
+
+impl Show {
+    /// The sky, the sunlight or the fog at a tick.
+    pub fn scene(&self, game: &Game, which: usize, now: u32) -> [f32; 3] {
+        if let Some(f) = &self.scene[which] {
+            let part = (now.saturating_sub(f.start) as f32 / f.ticks.max(1) as f32).min(1.0);
+            return [0, 1, 2].map(|n| f.from[n] + (f.to[n] - f.from[n]) * part);
+        }
+        match which {
+            0 => linear(game.look.sky),
+            1 => linear(game.look.sunlight),
+            _ => [game.look.fog; 3],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -235,6 +267,8 @@ pub struct Thing {
     /// When it last flashed, and when and to which height it was squashed. Only to be seen.
     pub flash: Option<u32>,
     pub squash: Option<(u32, f32)>,
+    /// If it looks different from its kind.
+    pub paint: Option<Paint>,
     body: Option<RigidBodyHandle>,
 }
 
@@ -328,11 +362,13 @@ impl World {
     fn enter(&mut self, game: &Game, shapes: &Shapes, level: usize) -> Result<(), String> {
         self.things.clear();
         self.show.bursts.clear();
+        self.show.scene = [None; 3];
         self.physics = Physics(PhysicsWorld { gravity: Vector::new(0.0, -game.gravity, 0.0), ..PhysicsWorld::default() });
         self.physics.0.integration_parameters.dt = DT;
         self.level = level;
         for p in &game.levels[level].1 {
-            self.add(game, shapes, p.kind, p.at, p.turn, p.fields.clone())?;
+            let i = self.add(game, shapes, p.kind, p.at, p.turn, p.fields.clone())?;
+            self.things[i].paint = p.paint;
         }
         Ok(())
     }
@@ -369,6 +405,7 @@ impl World {
             glide: None,
             flash: None,
             squash: None,
+            paint: None,
             body: None,
         };
         let k = &game.kinds[kind];
@@ -685,6 +722,10 @@ impl World {
             b.extend(format!("{} {} {:?} {jump:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
             if let Some(g) = &t.glide {
                 b.extend(format!("{g:?}").bytes());
+            }
+            // Rules can read it, so it can change what they do.
+            if let Some(p) = &t.paint {
+                b.extend(format!("{p:?}").bytes());
             }
             h = hash_more(h, &b);
         }

@@ -2,7 +2,7 @@
 
 use crate::link::Next;
 use crate::play::{Keys, TICKS_PER_SECOND};
-use crate::sim::{Event, Over, Sim};
+use crate::sim::{Event, Sim};
 use crate::world::{Game, unknown};
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -165,26 +165,11 @@ impl Live {
         self.moment
     }
 
-    /// What to say in the middle of the picture.
-    pub fn banner(&self) -> String {
-        let again = if self.uses("Enter") { "F5" } else { "Enter" };
-        match &self.sim.world().over {
-            _ if self.paused => "Paused".into(),
-            None => String::new(),
-            Some(Over::Won) => format!("You won - {again} plays again"),
-            Some(Over::Lost(why)) => format!("You lost: {why} - {again} plays again"),
-        }
-    }
-
-    fn uses(&self, key: &str) -> bool {
-        self.game.controls.iter().any(|c| c.1.iter().any(|k| k == key))
-    }
-
     /// A key went down or up. Names are those of `controls` in game.json. True when it means something here.
     /// Every game has three keys more, unless it uses them itself: P or Escape, M, and Enter after the end.
     pub fn key(&mut self, name: &str, down: bool) -> bool {
         self.moment += 1;
-        let used = self.uses(name);
+        let used = self.game.uses(name);
         if !used {
             match name {
                 "P" | "Escape" | "M" | "Enter" if !down => {}
@@ -455,7 +440,7 @@ mod tests {
             used
         };
         l.advance(TICK);
-        assert!(tap(&mut l, "P") && l.paused && l.banner() == "Paused");
+        assert!(tap(&mut l, "P") && l.paused);
         let moment = l.moment();
         l.advance(TICK);
         assert_eq!((numbers(&l).0, l.moment()), (1, moment), "nothing moves, so nothing is drawn");
@@ -472,12 +457,12 @@ mod tests {
         tap(&mut l, "Space");
         l.advance(TICK);
         tap(&mut l, "Enter");
-        assert_eq!(l.banner(), "You won - Enter plays again", "too early");
+        assert!(l.sim.world().over.is_some(), "too early");
         for _ in 0..40 {
             l.advance(TICK);
         }
         tap(&mut l, "Enter");
-        assert_eq!((l.banner(), numbers(&l).0), (String::new(), 0));
+        assert_eq!((l.sim.world().over.is_none(), numbers(&l).0), (true, 0));
 
         // A game that uses these keys keeps them.
         let mut l = Live::new(&JSON.replace("\"Space\"", "[\"P\", \"Enter\"]"), RULES, None).unwrap();

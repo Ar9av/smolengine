@@ -1,8 +1,8 @@
 //! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
 
 use crate::play::{Keys, TICKS_PER_SECOND};
-use crate::sim::{Event, Over, Shapes, What, World, leap};
-use crate::world::{BUILT_IN, Body, Game, Kind, Value, unknown};
+use crate::sim::{Event, Fade, Over, SCENE, Shapes, What, World, leap};
+use crate::world::{BUILT_IN, Body, Game, Kind, LOOKS, Value, hex, linear, unknown};
 use rhai::{
     AST, ASTNode, CallFnOptions, Dynamic, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Scope, Stmt,
 };
@@ -135,6 +135,11 @@ fn coordinate(v: &Dynamic) -> Result<f32, String> {
     if n.abs() <= 1e6 { Ok(n as f32) } else { Err(format!("{n} is too large, the limit is 1000000")) }
 }
 
+fn color(v: &Dynamic) -> Result<u32, String> {
+    let text = v.as_immutable_string_ref().ok().and_then(|t| hex(&t));
+    text.ok_or_else(|| "a color is a text like \"#ff8a3d\"".into())
+}
+
 fn within(what: &str, v: &Dynamic, from: f32, to: f32) -> Result<f32, String> {
     let n = number(v)? as f32;
     if (from..=to).contains(&n) { Ok(n) } else { Err(format!("{what} takes a number from {from} to {to}, not {n}")) }
@@ -254,6 +259,52 @@ fn engine(s: &Rc<Shared>) -> Engine {
             }
             Ok(())
         });
+    }
+    for (i, (name, _, most)) in LOOKS.into_iter().enumerate() {
+        let c = s.clone();
+        e.register_get(name, move |m: &mut Me| {
+            let t = &c.world.borrow().things[m.0];
+            f64::from(t.paint.unwrap_or(c.game.kinds[t.kind].paint).looks[i])
+        });
+        let c = s.clone();
+        e.register_set(name, move |m: &mut Me, v: Dynamic| -> Res<()> {
+            let n = number(&v).map_err(|e| format!("cannot set \"{name}\": {e}"))?;
+            let t = &mut c.world.borrow_mut().things[m.0];
+            // Fading out may go a little too far, which is no mistake.
+            t.paint.get_or_insert(c.game.kinds[t.kind].paint).looks[i] = (n as f32).clamp(0.0, most);
+            Ok(())
+        });
+    }
+    let c = s.clone();
+    e.register_get("color", move |m: &mut Me| {
+        let t = &c.world.borrow().things[m.0];
+        format!("#{:06x}", t.paint.unwrap_or(c.game.kinds[t.kind].paint).color)
+    });
+    let c = s.clone();
+    e.register_set("color", move |m: &mut Me, v: Dynamic| -> Res<()> {
+        let color = color(&v)?;
+        let t = &mut c.world.borrow_mut().things[m.0];
+        t.paint.get_or_insert(c.game.kinds[t.kind].paint).color = color;
+        Ok(())
+    });
+    for timed in [false, true] {
+        let c = s.clone();
+        let change = move |name: &str, v: Dynamic, seconds: Dynamic| -> Res<()> {
+            let which = SCENE.iter().position(|s| *s == name).ok_or_else(|| unknown("look", name, SCENE.into_iter()))?;
+            let to = if which == 2 { [within("fog", &v, 0.0, 10000.0)?; 3] } else { linear(color(&v)?) };
+            let ticks = (within("look", &seconds, 0.0, 600.0)? * TICKS_PER_SECOND as f32) as u32;
+            let mut w = c.world.borrow_mut();
+            let (start, from) = (w.tick, w.show.scene(&c.game, which, w.tick));
+            // 0 is no fog, which is the same as fog that is very far away.
+            let far = |f: [f32; 3]| if which == 2 && ticks > 0 && f[0] == 0.0 { [500.0; 3] } else { f };
+            w.show.scene[which] = Some(Fade { from: far(from), to: far(to), start, ticks });
+            Ok(())
+        };
+        if timed {
+            e.register_fn("look", change);
+        } else {
+            e.register_fn("look", move |name: &str, v: Dynamic| change(name, v, 0_i64.into()));
+        }
     }
     let c = s.clone();
     let names: Vec<ImmutableString> = s.game.kind_names().map(Into::into).collect();
@@ -447,6 +498,13 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.register_fn("win", move || {
         c.world.borrow_mut().over.get_or_insert(Over::Won);
+    });
+    let c = s.clone();
+    e.register_fn("win", move |why: &str| {
+        let mut w = c.world.borrow_mut();
+        if w.over.is_none() {
+            (w.over, w.show.said) = (Some(Over::Won), why.into());
+        }
     });
     let c = s.clone();
     e.register_fn("lose", move |why: &str| {
@@ -698,7 +756,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 24] = [
+const CALLS: [(&str, &str, &[Names]); 25] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -719,7 +777,8 @@ const CALLS: [(&str, &str, &[Names]); 24] = [
     ("nearest", "nearest(me, \"bat\")", &[Any, Names::Kind]),
     ("distance", "distance(me, other)", &[Any, Any]),
     ("level", "level(\"cave\")", &[Level]),
-    ("win", "win()", &[]),
+    ("look", "look(\"sky\", \"#ffb070\", 3)", &[Any, Any, Any]),
+    ("win", "win(\"a new record\")", &[Any]),
     ("lose", "lose(\"fell\")", &[Any]),
     ("tick", "tick()", &[]),
     ("random", "random()", &[]),
@@ -975,7 +1034,8 @@ impl Reading<'_> {
             }
             return;
         };
-        if args.len() != given {
+        // These two can also be called with one value less.
+        if args.len() != given && !(["look", "win"].contains(&name) && given + 1 == args.len()) {
             // Lists have their own `remove` and `all`, which take more.
             if !in_language(name) || given < args.len() {
                 self.out.push(line(at, format!("{name} takes {} values, not {given}: write {form}", args.len())));

@@ -40,6 +40,7 @@ pub struct Renderer {
     sampler: Sampler,
     shadow_pipe: RenderPipeline,
     thing_pipe: RenderPipeline,
+    clear_pipe: RenderPipeline,
     sky_pipe: RenderPipeline,
     bright_pipe: RenderPipeline,
     blur_pipe: RenderPipeline,
@@ -48,6 +49,7 @@ pub struct Renderer {
     copy_pipe: RenderPipeline,
     shadow_group: BindGroup,
     thing_group: BindGroup,
+    clear_group: BindGroup,
     sky_group: BindGroup,
     shapes: Shapes,
     corners: Buffer,
@@ -116,9 +118,9 @@ impl Renderer {
             source: ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
         let corner = VertexBufferLayout {
-            array_stride: 36,
+            array_stride: 56,
             step_mode: VertexStepMode::Vertex,
-            attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32x3, 6 => Float32x3],
+            attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32x3, 6 => Float32x4, 7 => Float32x4],
         };
         let thing = VertexBufferLayout {
             array_stride: 64,
@@ -126,9 +128,9 @@ impl Renderer {
             attributes: &vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4],
         };
         let rect = VertexBufferLayout {
-            array_stride: 32,
+            array_stride: 48,
             step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![0 => Float32x4, 1 => Float32x4],
+            attributes: &vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
         };
         let solid = [Some(corner), Some(thing)];
         let flat = [Some(rect)];
@@ -136,15 +138,16 @@ impl Renderer {
                     fs: Option<&str>,
                     format: TextureFormat,
                     buffers: &[Option<VertexBufferLayout>],
-                    deep: Option<CompareFunction>| {
-            let target =
-                [Some(ColorTargetState { blend: (vs == "rect_vs").then_some(BlendState::ALPHA_BLENDING), ..format.into() })];
+                    deep: Option<CompareFunction>,
+                    blend: Option<BlendState>| {
+            let target = [Some(ColorTargetState { blend, ..format.into() })];
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs.unwrap_or(vs)),
                 layout: None,
                 vertex: VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers },
                 primitive: PrimitiveState {
                     topology: if vs == "rect_vs" { PrimitiveTopology::TriangleStrip } else { PrimitiveTopology::TriangleList },
+                    cull_mode: (blend.is_some() && deep.is_some()).then_some(Face::Back),
                     ..Default::default()
                 },
                 depth_stencil: deep.map(|compare| DepthStencilState {
@@ -168,14 +171,20 @@ impl Renderer {
                 cache: None,
             })
         };
-        let shadow_pipe = make("shadow_vs", None, LIGHT, &solid, Some(CompareFunction::Less));
-        let thing_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::Less));
-        let sky_pipe = make("screen_vs", Some("sky_fs"), LIGHT, &[], Some(CompareFunction::LessEqual));
-        let bright_pipe = make("screen_vs", Some("bright_fs"), LIGHT, &[], None);
-        let blur_pipe = make("screen_vs", Some("blur_fs"), LIGHT, &[], None);
-        let final_pipe = make("screen_vs", Some("final_fs"), PICTURE, &[], None);
-        let rect_pipe = make("rect_vs", Some("rect_fs"), PICTURE, &flat, None);
-        let copy_pipe = make("screen_vs", Some("copy_fs"), screen, &[], None);
+        let shadow_pipe = make("shadow_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
+        let thing_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::Less), None);
+        // The opacity mixes the colors. How much belongs in the bloom comes from the blend constant, set for each thing.
+        let clear = BlendState {
+            alpha: BlendComponent { src_factor: BlendFactor::Constant, ..BlendState::ALPHA_BLENDING.alpha },
+            ..BlendState::ALPHA_BLENDING
+        };
+        let clear_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::Less), Some(clear));
+        let sky_pipe = make("screen_vs", Some("sky_fs"), LIGHT, &[], Some(CompareFunction::LessEqual), None);
+        let bright_pipe = make("screen_vs", Some("bright_fs"), LIGHT, &[], None, None);
+        let blur_pipe = make("screen_vs", Some("blur_fs"), LIGHT, &[], None, None);
+        let final_pipe = make("screen_vs", Some("final_fs"), PICTURE, &[], None, None);
+        let rect_pipe = make("rect_vs", Some("rect_fs"), PICTURE, &flat, None, Some(BlendState::ALPHA_BLENDING));
+        let copy_pipe = make("screen_vs", Some("copy_fs"), screen, &[], None, None);
 
         let globals = buffer(&device, size_of::<Globals>(), BufferUsages::UNIFORM);
         let shadow = texture(&device, (SHADOW_SIZE, SHADOW_SIZE), DEPTH, 1, TextureUsages::TEXTURE_BINDING)
@@ -185,15 +194,10 @@ impl Renderer {
         let compare = device.create_sampler(&SamplerDescriptor { compare: Some(CompareFunction::LessEqual), ..linear });
         let shadow_group = group(&device, &shadow_pipe, &[(0, globals.as_entire_binding())]);
         let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
-        let thing_group = group(
-            &device,
-            &thing_pipe,
-            &[
-                (0, globals.as_entire_binding()),
-                (1, BindingResource::TextureView(&shadow)),
-                (2, BindingResource::Sampler(&compare)),
-            ],
-        );
+        let [thing_group, clear_group] = [&thing_pipe, &clear_pipe].map(|pipe| {
+            let (map, compare) = (BindingResource::TextureView(&shadow), BindingResource::Sampler(&compare));
+            group(&device, pipe, &[(0, globals.as_entire_binding()), (1, map), (2, compare)])
+        });
         let empty = |usage| buffer(&device, 0, usage);
         let mut r = Self {
             corners: empty(BufferUsages::VERTEX),
@@ -211,6 +215,7 @@ impl Renderer {
             sampler,
             shadow_pipe,
             thing_pipe,
+            clear_pipe,
             sky_pipe,
             bright_pipe,
             blur_pipe,
@@ -219,6 +224,7 @@ impl Renderer {
             copy_pipe,
             shadow_group,
             thing_group,
+            clear_group,
             sky_group,
         };
         r.load(game);
@@ -286,15 +292,17 @@ impl Renderer {
         let p = Picture::new(game, &self.shapes, w, size, extra);
         // The last one is for the sparks. They are always the same few triangles, so they do not count for the budget.
         let kinds = &p.draws[..p.draws.len() - 1];
-        self.draws = kinds.len();
-        self.triangles = kinds.iter().map(|(kind, all)| self.shapes.meshes[*kind].len() / 3 * all.len()).sum();
+        let clear = p.clear.iter().map(|c| (c.0, 1));
+        let all: Vec<(usize, usize)> = kinds.iter().map(|(kind, all)| (*kind, all.len())).chain(clear).collect();
+        self.draws = all.iter().map(|a| a.0).collect::<std::collections::BTreeSet<_>>().len();
+        self.triangles = all.iter().map(|(kind, n)| self.shapes.meshes[*kind].len() / 3 * n).sum();
         if self.things.size() < p.things.len() as u64 * 4 {
             self.things = buffer(&self.device, p.things.len() * 8, BufferUsages::VERTEX);
         }
         self.queue.write_buffer(&self.things, 0, bytemuck::cast_slice(&p.things));
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&p.globals));
-        if self.rects.size() < p.rects.len() as u64 * 32 {
-            self.rects = buffer(&self.device, p.rects.len() * 64, BufferUsages::VERTEX);
+        if self.rects.size() < p.rects.len() as u64 * 48 {
+            self.rects = buffer(&self.device, p.rects.len() * 96, BufferUsages::VERTEX);
         }
         self.queue.write_buffer(&self.rects, 0, bytemuck::cast_slice(&p.rects));
 
@@ -329,6 +337,12 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipe);
             pass.set_bind_group(0, &self.sky_group, &[]);
             pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.clear_pipe);
+            pass.set_bind_group(0, &self.clear_group, &[]);
+            for (kind, which, glow) in &p.clear {
+                pass.set_blend_constant(Color { a: f64::from(*glow), ..Color::TRANSPARENT });
+                pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, *which..which + 1);
+            }
         }
         let picture = c.picture.create_view(&Default::default());
         for (pipe, from, to) in [

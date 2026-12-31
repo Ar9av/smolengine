@@ -2,6 +2,7 @@
 //! Y is up, shapes are centred on the origin, and triangles face outward.
 
 use crate::world::unknown;
+use rapier3d::math::{Pose, Vector};
 use std::f32::consts::{PI, TAU};
 
 /// Sides of a round shape.
@@ -12,8 +13,22 @@ const SEGMENTS: usize = 24;
 pub struct Vertex {
     pub at: [f32; 3],
     pub normal: [f32; 3],
-    /// Multiplies the color of the kind. Only models have others than white.
-    pub color: [f32; 3],
+    /// The last number is `FOLLOWS` when this multiplies the color of the thing, and `RING` more on a ring.
+    pub color: [f32; 4],
+    /// Glow (below 0 for that of the thing), pattern, rough and metal.
+    pub skin: [f32; 4],
+}
+
+pub const FOLLOWS: f32 = 1.0;
+/// Rings can end early, to show how far something has come.
+const RING: f32 = 2.0;
+const PLAIN: [f32; 4] = [1.0, 1.0, 1.0, FOLLOWS];
+const NO_SKIN: [f32; 4] = [-1.0, 0.0, 1.0, 0.0];
+
+impl Vertex {
+    pub fn new(at: [f32; 3], normal: [f32; 3], [r, g, b]: [f32; 3]) -> Self {
+        Self { at, normal, color: [r, g, b, FOLLOWS], skin: NO_SKIN }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -22,8 +37,29 @@ pub struct Mesh {
     pub indices: Vec<u32>,
 }
 
+impl Mesh {
+    pub fn skin(mut self, skin: [f32; 4]) -> Self {
+        self.vertices.iter_mut().for_each(|v| v.skin = skin);
+        self
+    }
+
+    /// Adds another mesh, moved by `pose`. With a color it keeps that color, whatever the thing's color is.
+    pub fn add(&mut self, other: &Self, pose: &Pose, color: Option<[f32; 3]>) {
+        let base = self.vertices.len() as u32;
+        self.vertices.extend(other.vertices.iter().map(|v| {
+            let at = pose.rotation * Vector::from(v.at) + pose.translation;
+            let mut new = Vertex { at: at.into(), normal: (pose.rotation * Vector::from(v.normal)).into(), ..*v };
+            if let Some([r, g, b]) = color {
+                new.color = [r, g, b, v.color[3] - FOLLOWS];
+            }
+            new
+        }));
+        self.indices.extend(other.indices.iter().map(|i| i + base));
+    }
+}
+
 /// Every shape with the sizes it takes, in order.
-pub const SHAPES: [(&str, &[&str]); 7] = [
+pub const SHAPES: [(&str, &[&str]); 10] = [
     ("box", &["width", "height", "depth"]),
     ("sphere", &["radius"]),
     ("capsule", &["radius", "height"]),
@@ -31,6 +67,9 @@ pub const SHAPES: [(&str, &[&str]); 7] = [
     ("cone", &["radius", "height"]),
     ("wedge", &["width", "height", "depth"]),
     ("plane", &["width", "depth"]),
+    ("roof", &["width", "height", "depth"]),
+    ("dome", &["radius"]),
+    ("ring", &["radius", "width"]),
 ];
 
 /// Small things fall through shapes that are 1,000 wide, because the physics engine counts in 32-bit numbers.
@@ -47,6 +86,9 @@ pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
     match given.iter().copied().collect::<Option<Vec<f32>>>() {
         Some(n) if *name == "capsule" && n.len() == 2 && n[1] < n[0] * 2.0 => {
             Err(format!("\"{text}\": a capsule's height must be at least twice its radius"))
+        }
+        Some(n) if *name == "ring" && n.len() == 2 && n[1] > n[0] * 2.0 => {
+            Err(format!("\"{text}\": a ring's width can be at most twice its radius"))
         }
         Some(n) if n.len() == sizes.len() => Ok((name, n)),
         _ => {
@@ -75,6 +117,19 @@ pub fn shape(text: &str) -> Result<Mesh, String> {
             let (x, z) = (n[0] / 2.0, n[1] / 2.0);
             hull(&[[-x, 0.0, z], [x, 0.0, z], [x, 0.0, -z], [-x, 0.0, -z]], &[&[0, 1, 2, 3]])
         }
+        // Its ridge goes from left to right.
+        "roof" => {
+            let (x, y, z) = (n[0] / 2.0, n[1] / 2.0, n[2] / 2.0);
+            let c = [[-x, -y, z], [x, -y, z], [x, -y, -z], [-x, -y, -z], [-x, y, 0.0], [x, y, 0.0]];
+            hull(&c, &[&[0, 1, 5, 4], &[2, 3, 4, 5], &[3, 0, 4], &[1, 2, 5], &[3, 2, 1, 0]])
+        }
+        "dome" => {
+            let low = -n[0] / 2.0;
+            let mut p = arc(n[0], low, 0.0, PI / 2.0);
+            p.extend([[n[0], low, 0.0, -1.0], [0.0, low, 0.0, -1.0]]);
+            lathe(&p)
+        }
+        "ring" => ring(n[0], n[1]),
         "sphere" => lathe(&arc(n[0], 0.0, 0.0, PI)),
         "cylinder" => {
             let (r, h) = (n[0], n[1] / 2.0);
@@ -114,9 +169,27 @@ fn hull(corners: &[[f32; 3]], faces: &[&[usize]]) -> Mesh {
     for face in faces {
         let base = m.vertices.len() as u32;
         let normal = unit(cross(sub(corners[face[1]], corners[face[0]]), sub(corners[face[2]], corners[face[0]])));
-        m.vertices.extend(face.iter().map(|&i| Vertex { at: corners[i], normal, color: [1.0; 3] }));
+        m.vertices.extend(face.iter().map(|&i| Vertex { at: corners[i], normal, color: PLAIN, skin: NO_SKIN }));
         for i in 1..face.len() as u32 - 1 {
             m.indices.extend([base, base + i, base + i + 1]);
+        }
+    }
+    m
+}
+
+/// A flat band around the middle. It begins away from the viewer and goes to the right, like a clock.
+fn ring(radius: f32, width: f32) -> Mesh {
+    let mut m = Mesh::default();
+    let color = [1.0, 1.0, 1.0, FOLLOWS + RING];
+    for s in 0..=SEGMENTS * 2 {
+        // A little less than all the way, or the shader could not tell the end from the beginning.
+        let (sin, cos) = (s as f32 / (SEGMENTS * 2) as f32 * TAU * 0.99999).sin_cos();
+        for r in [radius - width / 2.0, radius + width / 2.0] {
+            m.vertices.push(Vertex { at: [r * sin, 0.0, -r * cos], normal: [0.0, 1.0, 0.0], color, skin: NO_SKIN });
+        }
+        if s > 0 {
+            let to = m.vertices.len() as u32;
+            m.indices.extend([to - 4, to - 1, to - 3, to - 4, to - 2, to - 1]);
         }
     }
     m
@@ -129,7 +202,7 @@ fn arc(r: f32, lift: f32, from: f32, to: f32) -> Vec<[f32; 4]> {
         .map(|i| {
             let (s, c) = (from + (to - from) * i as f32 / steps as f32).sin_cos();
             // sin(PI) is not quite 0 in floats, which would leave a pinhole at the pole.
-            let s = if s.abs() < 1e-6 { 0.0 } else { s };
+            let [s, c] = [s, c].map(|n| if n.abs() < 1e-6 { 0.0 } else { n });
             [r * s, lift + r * c, s, c]
         })
         .collect()
@@ -142,7 +215,8 @@ fn lathe(profile: &[[f32; 4]]) -> Mesh {
         for s in 0..=SEGMENTS {
             // The last column lands exactly on the first, so the seam cannot open.
             let (sin, cos) = ((s % SEGMENTS) as f32 / SEGMENTS as f32 * TAU).sin_cos();
-            m.vertices.push(Vertex { at: [r * sin, *y, r * cos], normal: [out * sin, *up, out * cos], color: [1.0; 3] });
+            let (at, normal) = ([r * sin, *y, r * cos], [out * sin, *up, out * cos]);
+            m.vertices.push(Vertex { at, normal, color: PLAIN, skin: NO_SKIN });
         }
     }
     let row = SEGMENTS as u32 + 1;
@@ -201,6 +275,8 @@ mod tests {
             ("cylinder .5 2", PI * 0.25 * 2.0),
             ("cone .5 2", PI * 0.25 * 2.0 / 3.0),
             ("capsule .4 1.8", PI * 0.16 * 1.0 + 4.0 / 3.0 * PI * 0.064),
+            ("roof 1 2 3", 3.0),
+            ("dome .5", 2.0 / 3.0 * PI * 0.125),
         ] {
             let m = shape(text).unwrap();
             let volume: f32 = triangles(&m).iter().map(|[a, b, c]| dot(a.at, cross(b.at, c.at)) / 6.0).sum();
@@ -211,7 +287,7 @@ mod tests {
 
     #[test]
     fn solids_have_no_open_edges() {
-        for text in ["box 1 2 3", "wedge 1 2 3", "sphere .5", "cylinder .5 2", "cone .5 2", "capsule .4 1.8"] {
+        for text in ["box 1 2 3", "wedge 1 2 3", "sphere .5", "cylinder .5 2", "cone .5 2", "capsule .4 1.8", "roof 1 2 3", "dome .5"] {
             let mut edges: HashMap<_, i32> = HashMap::new();
             let key = |v: Vertex| v.at.map(|c| (c * 1e4).round() as i32);
             for t in triangles(&shape(text).unwrap()) {
@@ -227,7 +303,7 @@ mod tests {
     #[test]
     fn normals_point_the_way_the_triangles_face() {
         for (name, sizes) in SHAPES {
-            let text = format!("{name} {}", ["0.4", "1.8", "1.2"][..sizes.len()].join(" "));
+            let text = if name == "ring" { "ring 1 .4".into() } else { format!("{name} {}", ["0.4", "1.8", "1.2"][..sizes.len()].join(" ")) };
             for [a, b, c] in triangles(&shape(&text).unwrap()) {
                 let face = unit(cross(sub(b.at, a.at), sub(c.at, a.at)));
                 for v in [a, b, c] {

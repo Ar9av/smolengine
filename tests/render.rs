@@ -1,6 +1,7 @@
 //! Checks what is on the screen by the color of single spots. Without a graphics card these tests have nothing to check.
 #![cfg(not(target_env = "musl"))]
 
+use smolengine::play::Keys;
 use smolengine::film::{Film, film};
 use smolengine::render::{Extra, Renderer};
 use smolengine::run::{Play, play};
@@ -249,7 +250,6 @@ fn a_caption_does_not_cover_the_text_of_the_game() {
 
 #[test]
 fn effects_bars_and_buttons_are_drawn() {
-    use smolengine::play::Keys;
     use smolengine::render::button_at;
     // What is seen some ticks after this rule ran once.
     let see = |rule: &str, ticks: u32, after: u32| {
@@ -263,23 +263,26 @@ fn effects_bars_and_buttons_are_drawn() {
         Some(r.pixels().unwrap())
     };
     let Some(plain) = see("g.score = 7;", 3, 0) else { return };
-    let changed = |p: Option<Vec<u8>>| p.unwrap().chunks(4).zip(plain.chunks(4)).filter(|(a, b)| a != b).count();
+    let Some(won) = see("win();", 1, 0) else { return };
+    let differ = |p: Option<Vec<u8>>, from: &[u8]| p.unwrap().chunks(4).zip(from.chunks(4)).filter(|(a, b)| a != b).count();
+    let changed = |p| differ(p, &plain);
+    assert!(changed(Some(won.clone())) > 20_000, "the end is seen");
     assert_eq!(changed(see("g.score = 7;", 9, 0)), 0);
     // Sparks begin inside the box and need a moment to come out.
     for (rule, soon) in [("burst(me);", 25), ("flash(me);", 3), ("squash(me, 0.5);", 3), ("shake(1);", 3)] {
         assert!(changed(see(rule, soon, 0)) > 100, "{rule} is seen");
         assert_eq!(changed(see(rule, 100, 0)), 0, "{rule} ends");
         // The world stands still once the game is won, but its effects go on and end.
-        assert!(changed(see(&format!("{rule} win();"), 1, soon)) > 100, "{rule} is seen after the end");
-        assert_eq!(changed(see(&format!("{rule} win();"), 1, 100)), 0, "{rule} ends after the end");
+        assert!(differ(see(&format!("{rule} win();"), 1, soon), &won) > 100, "{rule} is seen after the end");
+        assert_eq!(differ(see(&format!("{rule} win();"), 1, 100), &won), 0, "{rule} ends after the end");
     }
 
     let bar = r#"{ "text": "hp", "bar": "score", "of": 14, "at": "top left" }"#;
     let g = game(r##", "sky": "#000000""##, BOX, r#"{ "kind": "red", "at": [90, 0, 0] }"#, bar);
     let Some(p) = look(&g, &Extra::default()) else { return };
-    // Letters are 2 pixels a dot: the bar begins after 5 and two letters, and is 62 long, half of it full.
-    let spot = |dots: f32| p.light((dots * 2.0) / SIZE.0 as f32, 17.0 / SIZE.1 as f32);
-    assert!(spot(5.0 + 12.0 + 20.0) > 700 && spot(5.0 + 12.0 + 45.0) < 100, "{} {}", spot(37.0), spot(62.0));
+    // The bar begins after the edge, two spaces and two letters, and is 62 long, half of it full.
+    let spot = |dots: f32| p.light((dots * 1.4) / SIZE.0 as f32, (11.0 * 1.4) / SIZE.1 as f32);
+    assert!(spot(26.0 + 20.0) > 700 && spot(26.0 + 45.0) < 200, "{} {}", spot(46.0), spot(71.0));
 
     let mut g = Rc::unwrap_or_clone(g);
     g.controls = vec![("jump".into(), vec!["Space".into()])];
@@ -287,4 +290,37 @@ fn effects_bars_and_buttons_are_drawn() {
     let sim = Sim::new(&Rc::new(g.clone()), 1, 0).unwrap();
     let hit = |x, y| button_at(&g, &sim.world(), SIZE, (x, y));
     assert_eq!((hit(300.0, 155.0), hit(10.0, 10.0), hit(160.0, 90.0)), (Some(0), None, None));
+}
+
+/// What rules do to a thing of two parts, the left one red in itself, the right one as the thing is.
+#[test]
+fn parts_and_what_rules_change_are_drawn() {
+    let kind = r##""red": { "body": "none", "color": "#00ff00", "parts": [
+        { "shape": "box 2 2 2", "at": [-3, 0, 0], "color": "#ff0000", "glow": 0 }, { "shape": "box 1 1 1", "at": [2.5, 0, 0], "copies": 2, "step": [1, 0, 0] },
+        { "shape": "ring 4 .8", "turn": [90, 0, 0], "color": "#ffffff" } ] }"##;
+    let see = |rule: &str| {
+        let mut g = Rc::unwrap_or_clone(game(r##", "sky": "#000000""##, kind, r#"{ "kind": "red", "at": [0, 0, 0] }"#, ""));
+        g.rules = format!("fn red_start(g, me) {{ {rule} }}");
+        let g = Rc::new(g);
+        let sim = Sim::new(&g, 1, 0).unwrap();
+        sim.step(Keys::default()).unwrap();
+        let mut r = pollster::block_on(Renderer::offscreen(&g)).ok()?;
+        r.draw(&g, &sim.world(), SIZE, &Extra { after: 60, ..Extra::default() });
+        Some(Picture(r.pixels().unwrap()))
+    };
+    // Left part, right part, and the ring above and below. The view is 14.7 wide and 8.3 high.
+    let spots = |rule: &str| see(rule).map(|p| [(-3.0, 0.0), (3.0, 0.0), (0.3, 4.0), (-0.3, -4.0)].map(|(x, y)| p.at(0.5 + x / 14.7, 0.5 - y / 8.3)));
+    let is = |[r, g, b]: [i32; 3]| [r > 100, g > 100, b > 100];
+    let Some(plain) = spots("") else { return };
+    assert_eq!(plain.map(is), [[true, false, false], [false, true, false], [true; 3], [true; 3]], "{plain:?}");
+    let blue = spots("me.color = \"#0000ff\";").unwrap();
+    assert_eq!(blue.map(is)[..2], [[true, false, false], [false, false, true]], "only the part without a color follows: {blue:?}");
+    let lit = spots("me.glow = 3;").unwrap();
+    assert!(lit[1][0] > plain[1][0] + 80 && lit[0][1] < plain[0][1] + 60, "only the part without a glow follows: {lit:?}");
+    let half = spots("me.opacity = 0.5; me.glow = 0;").unwrap();
+    assert!((30..plain[0][0] - 20).contains(&half[0][0]), "one sees through it: {half:?}");
+    assert_eq!(spots("me.arc = 0.25;").unwrap().map(is)[2..], [[true; 3], [false; 3]], "a quarter of the ring");
+    assert_eq!(spots("me.size = 0;").unwrap().map(is), [[false; 3]; 4]);
+    let sky = spots("me.size = 0; look(\"sky\", \"#ff0000\", 0.5);").unwrap();
+    assert_eq!(is(sky[0]), [true, false, false], "{sky:?}");
 }

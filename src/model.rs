@@ -110,7 +110,7 @@ impl File<'_> {
             let tint = tints.as_ref().map_or([1.0; 3], |t| t[i]);
             let normal = normals.as_ref().map_or(Vec3::Y, |n| (lean * Vec3::from(n[i])).normalize_or_zero());
             let at = place.transform_point3(Vec3::from(at[i])).to_array();
-            Vertex { at, normal: normal.to_array(), color: [0, 1, 2].map(|c| tint[c] * paint[c]) }
+            Vertex::new(at, normal.to_array(), [0, 1, 2].map(|c| tint[c] * paint[c]))
         };
         if out.indices.len() + order.len() > MOST_CORNERS * 6 {
             return Err(format!("it is too detailed: the limit is {} triangles", MOST_CORNERS * 2));

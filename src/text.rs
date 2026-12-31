@@ -1,4 +1,6 @@
-//! Text, labels and boxes as plain rectangles, so the renderer needs no font file and no letter textures.
+//! Text, labels and boxes, all as boxes with round corners, so the renderer needs no font file and no letter textures.
+
+use std::sync::LazyLock;
 
 /// Five wide and seven high, one number per row, for the characters from space to `~`.
 #[rustfmt::skip]
@@ -11,24 +13,80 @@ const LETTERS: [[u8; 7]; 95] = [
     [17,17,17,31,17,17,17], [14,4,4,4,4,4,14], [7,2,2,2,2,18,12], [17,18,20,24,20,18,17], [16,16,16,16,16,16,31], [17,27,21,21,17,17,17], [17,17,25,21,19,17,17], [14,17,17,17,17,17,14],
     [30,17,17,30,16,16,16], [14,17,17,17,21,18,13], [30,17,17,30,20,18,17], [15,16,16,14,1,1,30], [31,4,4,4,4,4,4], [17,17,17,17,17,17,14], [17,17,17,17,17,10,4], [17,17,17,21,21,21,10],
     [17,17,10,4,10,17,17], [17,17,17,10,4,4,4], [31,1,2,4,8,16,31], [14,8,8,8,8,8,14], [0,16,8,4,2,1,0], [14,2,2,2,2,2,14], [4,10,17,0,0,0,0], [0,0,0,0,0,0,31],
-    [8,4,2,0,0,0,0], [0,0,14,1,15,17,15], [16,16,22,25,17,17,30], [0,0,14,16,16,17,14], [1,1,13,19,17,17,15], [0,0,14,17,31,16,14], [6,9,8,28,8,8,8], [0,15,17,17,15,1,14],
+    [8,4,2,0,0,0,0], [0,0,14,1,15,17,15], [16,16,22,25,17,17,30], [0,0,14,16,16,17,14], [1,1,13,19,17,17,15], [0,0,14,17,31,16,14], [6,9,8,28,8,8,8], [15,17,17,17,15,1,14],
     [16,16,22,25,17,17,17], [4,0,12,4,4,4,14], [2,0,6,2,2,18,12], [16,16,18,20,24,20,18], [12,4,4,4,4,4,14], [0,0,26,21,21,17,17], [0,0,22,25,17,17,17], [0,0,14,17,17,17,14],
-    [0,0,30,17,30,16,16], [0,0,13,19,15,1,1], [0,0,22,25,16,16,16], [0,0,14,16,14,1,30], [8,8,28,8,8,9,6], [0,0,17,17,17,19,13], [0,0,17,17,17,10,4], [0,0,17,17,21,21,10],
-    [0,0,17,10,4,10,17], [0,0,17,17,15,1,14], [0,0,31,2,4,8,31], [2,4,4,8,4,4,2], [4,4,4,4,4,4,4], [8,4,4,2,4,4,8], [0,0,8,21,2,0,0],
+    [30,17,17,17,30,16,16], [15,17,17,17,15,1,1], [0,0,22,25,16,16,16], [0,0,14,16,14,1,30], [8,8,28,8,8,9,6], [0,0,17,17,17,19,13], [0,0,17,17,17,10,4], [0,0,17,17,21,21,10],
+    [0,0,17,10,4,10,17], [17,17,17,17,15,1,14], [0,0,31,2,4,8,31], [2,4,4,8,4,4,2], [4,4,4,4,4,4,4], [8,4,4,2,4,4,8], [0,0,8,21,2,0,0],
 ];
 
-/// Room for one character, with the space around it.
-pub const WIDE: f32 = 6.0;
-pub const HIGH: f32 = 10.0;
+/// From one line of text to the next.
+pub const HIGH: f32 = 11.0;
+/// Between two letters.
+const GAP: f32 = 2.1;
+/// How thick the lines of a letter are.
+const LINE: f32 = 1.1;
 
 pub fn can_show(c: char) -> bool {
     (' '..='~').contains(&c)
 }
 
-/// `x y width height` in pixels from the top left, then a color with its opacity.
-pub type Rect = [f32; 8];
+/// A letter as lines, in dots from its top left.
+struct Glyph {
+    wide: f32,
+    lines: Vec<[[f32; 2]; 2]>,
+}
 
-/// Rectangles for one picture. All sizes are in pixels.
+static GLYPHS: LazyLock<Vec<Glyph>> = LazyLock::new(|| {
+    // The last one is an empty box for characters without a picture, so that they are not simply missing.
+    let all = LETTERS.iter().copied().chain([[31, 17, 17, 17, 17, 17, 31]]);
+    all.enumerate()
+        .map(|(i, rows)| {
+            let c = (i as u8 + 32) as char;
+            let dots: Vec<[i32; 2]> =
+                (0..7).flat_map(|y| (0..5).map(move |x| [x, y])).filter(|[x, y]| rows[*y as usize] & (16 >> x) != 0).collect();
+            let (from, to) = (dots.iter().map(|d| d[0]).min().unwrap_or(0), dots.iter().map(|d| d[0]).max().unwrap_or(2));
+            // Digits are all as wide, so that a clock does not tremble.
+            let (from, to) = if c.is_ascii_digit() { (0, 4) } else { (from, to) };
+            let below = if "gpqy".contains(c) { 2.0 } else { 0.0 };
+            let place = |[x, y]: [f32; 2]| [x - from as f32, y + below];
+            Glyph { wide: (to - from) as f32, lines: strokes(&dots).into_iter().map(|l| l.map(place)).collect() }
+        })
+        .collect()
+});
+
+/// Joins the dots that touch, and rounds the corners where a line goes from straight to slanted.
+fn strokes(dots: &[[i32; 2]]) -> Vec<[[f32; 2]; 2]> {
+    let on = |x, y| dots.contains(&[x, y]);
+    let next = |[x, y]: [i32; 2]| {
+        let straight = [[1, 0], [0, 1], [-1, 0], [0, -1]].into_iter().filter(move |[a, b]| on(x + a, y + b));
+        let slanted = [[1, 1], [-1, 1], [-1, -1], [1, -1]];
+        let slanted = slanted.into_iter().filter(move |[a, b]| on(x + a, y + b) && !on(x + a, y) && !on(x, y + b));
+        straight.chain(slanted).collect::<Vec<_>>()
+    };
+    let mut out = Vec::new();
+    for dot in dots {
+        let (at, ways) = (dot.map(|n| n as f32), next(*dot));
+        let toward = |w: [i32; 2], far: f32| [at[0] + w[0] as f32 * far, at[1] + w[1] as f32 * far];
+        match ways[..] {
+            // Every line is drawn from the middle between two dots, half by each of them.
+            [a, b] if a[0] * b[0] + a[1] * b[1] <= 0 && (a[0] * a[1] != 0 || b[0] * b[1] != 0) && [a[0] + b[0], a[1] + b[1]] != [0, 0] => {
+                let (from, to) = (toward(a, 0.5), toward(b, 0.5));
+                let curve = |t: f32| [0, 1].map(|n| (1.0 - t) * (1.0 - t) * from[n] + 2.0 * t * (1.0 - t) * at[n] + t * t * to[n]);
+                out.extend([0.0, 1.0, 2.0].map(|i| [curve(i / 3.0), curve((i + 1.0) / 3.0)]));
+            }
+            [a, b] if [a[0] + b[0], a[1] + b[1]] == [0, 0] => out.push([toward(a, 0.5), toward(b, 0.5)]),
+            [] => out.push([at, at]),
+            _ => out.extend(ways.iter().map(|w| [at, toward(*w, 0.5)])),
+        }
+    }
+    out
+}
+
+/// A box with round corners, in pixels: its middle, half its size, the radius of the corners, how far it is turned, and its
+/// color with the opacity. With a radius below 0 only its edge is drawn, and the turn says how thick that is.
+pub type Rect = [f32; 10];
+
+/// Boxes for one picture. All sizes are in pixels.
 #[derive(Default)]
 pub struct Flat {
     pub rects: Vec<Rect>,
@@ -38,55 +96,50 @@ pub struct Flat {
 
 impl Flat {
     pub fn new(height: u32) -> Self {
-        Self { rects: Vec::new(), dot: (height as f32 / 240.0).round().max(2.0) }
+        Self { rects: Vec::new(), dot: (height as f32 / 270.0).max(1.4) }
     }
 
-    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, [r, g, b, a]: [f32; 4]) {
-        self.rects.push([x, y, w, h, r, g, b, a]);
+    pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+        self.round([x, y, w, h], 0.0, color);
     }
 
-    pub fn text(&mut self, x: f32, y: f32, text: &str, color: [f32; 4]) {
-        let dot = self.dot;
-        for (i, c) in text.chars().enumerate() {
-            // A character without a picture is an empty box, so that it is not simply missing.
-            let rows = if can_show(c) { LETTERS[c as usize - 32] } else { [31, 17, 17, 17, 17, 17, 31] };
-            for (row, bits) in rows.into_iter().enumerate() {
-                let mut from = 0;
-                while from < 5 {
-                    let on = |n: u32| n < 5 && bits & (16 >> n) != 0;
-                    let long = (from..5).take_while(|n| on(*n)).count() as u32;
-                    if long > 0 {
-                        let at = (x + (i as f32 * WIDE + from as f32) * dot, y + row as f32 * dot);
-                        self.rect(at.0, at.1, long as f32 * dot, dot, color);
-                    }
-                    from += long + 1;
-                }
+    pub fn round(&mut self, [x, y, w, h]: [f32; 4], radius: f32, [r, g, b, a]: [f32; 4]) {
+        self.rects.push([x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0, radius.min(w / 2.0).min(h / 2.0), 0.0, r, g, b, a]);
+    }
+
+    /// Only the edge of a box.
+    pub fn frame(&mut self, [x, y, w, h]: [f32; 4], radius: f32, [r, g, b, a]: [f32; 4]) {
+        let thick = (self.dot / 2.0).ceil();
+        self.rects.push([x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0, -radius.max(0.01), thick, r, g, b, a]);
+    }
+
+    pub fn text(&mut self, x: f32, y: f32, text: &str, [r, g, b, a]: [f32; 4]) {
+        let (d, thick) = (self.dot, LINE * self.dot / 2.0);
+        // The middle of the first dot, not its corner.
+        let (mut x, y) = (x + d / 2.0, y + d / 2.0);
+        for c in text.chars() {
+            let glyph = &GLYPHS[if can_show(c) { c as usize - 32 } else { LETTERS.len() }];
+            for [from, to] in &glyph.lines {
+                let (wide, high) = ((to[0] - from[0]) * d, (to[1] - from[1]) * d);
+                let middle = [x + (from[0] + to[0]) / 2.0 * d, y + (from[1] + to[1]) / 2.0 * d];
+                let long = wide.hypot(high) / 2.0 + thick;
+                self.rects.push([middle[0], middle[1], long, thick, thick, high.atan2(wide), r, g, b, a]);
             }
+            x += (glyph.wide + GAP) * d;
         }
-    }
-
-    /// Text with a dark copy behind it, readable on any picture.
-    pub fn bold(&mut self, x: f32, y: f32, text: &str, color: [f32; 4]) {
-        self.text(x + self.dot, y + self.dot, text, [0.0, 0.0, 0.0, 0.7]);
-        self.text(x, y, text, color);
     }
 
     /// Text on a dark plate.
     pub fn plate(&mut self, x: f32, y: f32, text: &str, color: [f32; 4]) {
         let d = self.dot;
-        self.rect(x - 2.0 * d, y - 2.0 * d, self.width(text) + 3.0 * d, 11.0 * d, [0.0, 0.0, 0.0, 0.65]);
+        self.round([x - 2.0 * d, y - 2.0 * d, self.width(text) + 4.0 * d, HIGH * d], 2.0 * d, [0.0, 0.0, 0.0, 0.65]);
         self.text(x, y, text, color);
     }
 
     pub fn width(&self, text: &str) -> f32 {
-        text.chars().count() as f32 * WIDE * self.dot
-    }
-
-    pub fn frame(&mut self, [x, y, w, h]: [f32; 4], color: [f32; 4]) {
-        let d = (self.dot / 2.0).ceil();
-        for [x, y, w, h] in [[x, y, w, d], [x, y + h - d, w, d], [x, y, d, h], [x + w - d, y, d, h]] {
-            self.rect(x, y, w, h, color);
-        }
+        let wide = |c: char| GLYPHS[if can_show(c) { c as usize - 32 } else { LETTERS.len() }].wide + GAP;
+        // The last letter has no gap after it, but its dots are one wide.
+        (text.chars().map(wide).sum::<f32>() - GAP + 1.0).max(0.0) * self.dot
     }
 }
 

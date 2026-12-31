@@ -2,9 +2,9 @@
 //! It only reads the world, so looking at a game cannot change how it goes.
 
 use crate::mesh;
-use crate::sim::{FLASH, SHAKE, SPARKS, SQUASH, Thing, World, hash};
+use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
 use crate::text::{Flat, HIGH, wrap};
-use crate::world::{Body, Game, Hud, Value, fill};
+use crate::world::{Body, Game, Hud, Paint, Value, fill, linear};
 use rapier3d::glamx::camera::rh::{proj::directx, view::look_at_mat4};
 use rapier3d::glamx::{Mat4, Vec3, Vec4};
 use rapier3d::math::Rotation;
@@ -20,6 +20,8 @@ const MOST_LABELS: usize = 300;
 const HALF_VIEW: f32 = std::f32::consts::FRAC_PI_8;
 const SPARKS_EACH: u32 = 18;
 const WHITE: [f32; 4] = [1.0; 4];
+/// Behind texts.
+const DARK: [f32; 4] = [0.02, 0.02, 0.06, 0.66];
 
 /// What to draw over the game.
 #[derive(Clone, Debug, Default)]
@@ -30,8 +32,10 @@ pub struct Extra {
     pub caption: String,
     /// A mistake, in red over the game.
     pub alarm: String,
-    /// Said in the middle, such as that the game is over.
-    pub banner: String,
+    /// Nothing moves until a key goes down.
+    pub paused: bool,
+    /// The player has no keys, but a finger.
+    pub touch: bool,
     /// Ticks since the game was over. The world stands still then, but its last sparks go on.
     pub after: u32,
 }
@@ -113,7 +117,7 @@ fn view(eye: Vec3, target: Vec3, size: (u32, u32)) -> Mat4 {
 /// The shapes of a game, as a graphics card wants them.
 #[derive(Default)]
 pub struct Shapes {
-    /// Place, normal and color of each corner.
+    /// Place, normal, color and skin of each corner: 14 numbers.
     pub corners: Vec<f32>,
     /// Three for each triangle.
     pub indices: Vec<u32>,
@@ -127,8 +131,8 @@ impl Shapes {
     pub fn new(game: &Game) -> Self {
         let mut s = Self { half: sizes(game).iter().map(|s| s.y).collect(), ..Self::default() };
         for m in game.kinds.iter().map(|k| k.mesh()).chain(mesh::shape("box 1 1 1").map(Cow::Owned)) {
-            let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 9);
-            s.corners.extend(m.vertices.iter().flat_map(|v| [v.at, v.normal, v.color]).flatten());
+            let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 14);
+            s.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin]).flatten());
             s.indices.extend(m.indices.iter().map(|i| i + base));
             s.meshes.push(from..s.indices.len() as u32);
         }
@@ -143,8 +147,10 @@ pub struct Picture {
     pub things: Vec<f32>,
     /// Which mesh to draw, and for which of the things.
     pub draws: Vec<(usize, Range<u32>)>,
-    /// Place and color of each flat rectangle, from -1 to 1.
-    pub rects: Vec<[f32; 8]>,
+    /// What one can see through: which mesh, which thing, and how much it glows. The furthest comes first.
+    pub clear: Vec<(usize, u32, f32)>,
+    /// Each flat box: its middle from -1 to 1, the size of a pixel, then its shape in pixels and its color.
+    pub rects: Vec<[f32; 12]>,
 }
 
 impl Picture {
@@ -157,18 +163,28 @@ impl Picture {
 
         let mut things: Vec<f32> = Vec::new();
         let mut draws: Vec<(usize, Range<u32>)> = Vec::new();
-        for (i, kind) in game.kinds.iter().enumerate().filter(|(i, _)| !shapes.meshes[*i].is_empty()) {
+        let mut seen_through: Vec<&Thing> = Vec::new();
+        let add = |things: &mut Vec<f32>, t: &Thing| {
+            let p = paint(game, t);
+            let [glow, _, _, size, opacity, arc] = p.looks;
+            let [wide, high] = squashed(t, now);
+            let flash = t.flash.filter(|f| now < f + FLASH).map_or(0.0, |f| 1.0 - (now - f) as f32 / FLASH as f32);
+            let [r, g, b] = linear(p.color);
+            // Squashed toward its feet.
+            let ([x, y, z], low) = (t.at, shapes.half[t.kind] * (1.0 - high) * size);
+            things.extend([x, y - low, z, arc]);
+            things.extend(t.pose().rotation.to_array());
+            things.extend([r, g, b, glow, opacity, flash, wide * size, high * size]);
+        };
+        for i in (0..game.kinds.len()).filter(|i| !shapes.meshes[*i].is_empty()) {
             let from = things.len() as u32 / 16;
             for t in w.things.iter().filter(|t| t.alive && t.kind == i) {
-                let p = &kind.paint;
-                let [wide, high] = squashed(t, now);
-                let flash = t.flash.filter(|f| now < f + FLASH).map_or(0.0, |f| 1.0 - (now - f) as f32 / FLASH as f32);
-                let [r, g, b] = p.color.map(|c| c + (1.0 - c) * flash);
-                // Squashed toward its feet.
-                let ([x, y, z], low) = (t.at, shapes.half[i] * (1.0 - high));
-                things.extend([x, y - low, z, p.pattern as f32]);
-                things.extend(t.pose().rotation.to_array());
-                things.extend([r, g, b, p.glow + flash, p.metal, p.rough, wide, high]);
+                let [.., size, opacity, _] = paint(game, t).looks;
+                if opacity < 1.0 {
+                    seen_through.push(t);
+                } else if size > 0.0 {
+                    add(&mut things, t);
+                }
             }
             let to = things.len() as u32 / 16;
             if to > from {
@@ -178,13 +194,13 @@ impl Picture {
         // Sparks are always the same few triangles, so they do not count for the budget.
         let from = things.len() as u32 / 16;
         for burst in &w.show.bursts {
-            let [r, g, b] = game.kinds[burst.2].paint.color;
+            let [r, g, b] = linear(game.kinds[burst.2].paint.color);
             for (at, left) in sparks(*burst, now) {
                 things.extend([
                     at.x,
                     at.y,
                     at.z,
-                    0.0,
+                    1.0,
                     0.0,
                     0.0,
                     0.0,
@@ -193,22 +209,38 @@ impl Picture {
                     g,
                     b,
                     2.5 * left,
-                    0.0,
                     1.0,
+                    0.0,
                     0.13 * left,
                     0.13 * left,
                 ]);
             }
         }
         draws.push((game.kinds.len(), from..things.len() as u32 / 16));
-        let globals = globals(game, w, eye, target, view);
+        seen_through.retain(|t| paint(game, t).looks[3..5].iter().all(|n| *n > 0.0));
+        seen_through.sort_by(|a, b| {
+            let far = |at: [f32; 3]| (Vec3::from(at) - eye).length_squared();
+            far(b.at).total_cmp(&far(a.at)).then(a.id.cmp(&b.id))
+        });
+        let clear = seen_through.iter().map(|t| {
+            add(&mut things, t);
+            (t.kind, things.len() as u32 / 16 - 1, paint(game, t).looks[0].min(1.0))
+        });
+        let clear = clear.collect();
+        let globals = globals(game, w, now, eye, target, view);
         let flat = over(game, w, target, view, size, extra);
         // From pixels to the graphics card's -1 to 1.
         let (x, y) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
-        let rects: Vec<[f32; 8]> =
-            flat.rects.iter().map(|r| [r[0] * x - 1.0, 1.0 - r[1] * y, r[2] * x, -r[3] * y, r[4], r[5], r[6], r[7]]).collect();
-        Self { globals, things, draws, rects }
+        let place = |[left, top, a, b, c, d, e, f, g, h]: &[f32; 10]| {
+            [left * x - 1.0, 1.0 - top * y, x, -y, *a, *b, *c, *d, *e, *f, *g, *h]
+        };
+        Self { globals, things, draws, clear, rects: flat.rects.iter().map(place).collect() }
     }
+}
+
+/// How a thing looks now.
+fn paint(game: &Game, t: &Thing) -> Paint {
+    t.paint.unwrap_or(game.kinds[t.kind].paint)
 }
 
 /// The same as in shader.wgsl.
@@ -222,10 +254,11 @@ pub struct Globals {
     pub sun: [f32; 4],
     /// The last number says how many of the lights shine.
     pub sky: [f32; 4],
+    pub sunlight: [f32; 4],
     pub lights: [[f32; 8]; MOST_LIGHTS],
 }
 
-fn globals(game: &Game, w: &World, eye: Vec3, target: Vec3, view: Mat4) -> Globals {
+fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4) -> Globals {
     let four = |v: Vec3, last: f32| [v.x, v.y, v.z, last];
     let sun = Vec3::from(game.look.sun).normalize();
     // Shadows cover what is around the camera's target. Further away there are none, or all of them would be coarse.
@@ -241,74 +274,89 @@ fn globals(game: &Game, w: &World, eye: Vec3, target: Vec3, view: Mat4) -> Globa
         * Mat4::from_translation(Vec3::new(-middle.x, -middle.y, -middle.z - deep))
         * turned;
 
-    let mut shining: Vec<_> = w.things.iter().filter(|t| t.alive && game.kinds[t.kind].paint.light > 0.0).collect();
+    let mut shining: Vec<_> = w.things.iter().filter(|t| t.alive && paint(game, t).looks[1] > 0.0).collect();
     shining.sort_by(|a, b| {
         let far = |at: [f32; 3]| (Vec3::from(at) - target).length_squared();
         far(a.at).total_cmp(&far(b.at)).then(a.id.cmp(&b.id))
     });
     let mut lights = [[0.0; 8]; MOST_LIGHTS];
     for (to, t) in lights.iter_mut().zip(&shining) {
-        let (p, [x, y, z]) = (&game.kinds[t.kind].paint, t.at);
-        *to = [x, y, z, p.light, p.color[0], p.color[1], p.color[2], 0.0];
+        let p = paint(game, t);
+        let [_, reach, bright, size, ..] = p.looks;
+        let at = Vec3::from(t.at) + t.pose().rotation * (Vec3::from(game.kinds[t.kind].lamp) * size);
+        let [r, g, b] = linear(p.color).map(|c| c * bright);
+        *to = [at.x, at.y, at.z, reach, r, g, b, 0.0];
     }
     Globals {
         view: view.to_cols_array(),
         back: view.inverse().to_cols_array(),
         sun_view: sun_view.to_cols_array(),
-        eye: four(eye, game.look.fog),
+        eye: four(eye, w.show.scene(game, 2, now)[0]),
         sun: four(sun, texel),
-        sky: four(game.look.sky.into(), shining.len().min(MOST_LIGHTS) as f32),
+        sky: four(w.show.scene(game, 0, now).into(), shining.len().min(MOST_LIGHTS) as f32),
+        // Starts again after some hours, before the steps between two seconds get too large.
+        sunlight: four(w.show.scene(game, 1, now).into(), (now % 1_000_000) as f32 / 60.0),
         lights,
     }
 }
 
 /// How long a bar is, in dots.
 const BAR: f32 = 62.0;
+/// The box of a line of the HUD, in dots: how high, and the space beside the text.
+const BOX: f32 = 14.0;
+const BUTTON: f32 = 20.0;
+const PAD: f32 = 5.0;
 
-/// Where each line of the HUD is: left, top, width and height in pixels.
-fn places(game: &Game, w: &World, size: (u32, u32), caption: bool) -> Vec<[f32; 4]> {
+/// Where each line of the HUD is: left, top, width and height of its box in pixels. Lines without a text have none.
+fn places(game: &Game, w: &World, size: (u32, u32), caption: bool) -> Vec<Option<[f32; 4]>> {
     let flat = Flat::new(size.1);
     let (wide, high, d) = (size.0 as f32, size.1 as f32, flat.dot);
-    let edge = 5.0 * d;
+    let edge = 4.0 * d;
     // A caption has the lowest line for itself.
     let floor = if caption { high - 13.0 * d } else { high };
-    let tall = |h: &Hud| if h.button.is_some() { 18.0 * d } else { HIGH * d };
-    let mut used: Vec<(&str, f32)> = Vec::new();
-    let place = |h: &'_ Hud, above: f32| {
-        let text = flat.width(&fill(&h.text, &game.fields, &w.game));
-        let long = match (h.bar, h.button) {
-            (Some(_), _) => text + BAR * d,
-            (_, Some(_)) => text + 7.0 * d,
-            _ => text - d,
-        };
+    let tall = |h: &Hud| if h.button.is_some() { BUTTON * d } else { BOX * d };
+    let texts: Vec<String> = game.hud.iter().map(|h| fill(&h.text, &game.fields, &w.game)).collect();
+    let shown = |i: usize| !texts[i].trim().is_empty() || game.hud[i].bar.is_some();
+    // Lines in the same place go below each other.
+    let below = |at: &str, before: usize| -> f32 {
+        (0..before).filter(|i| game.hud[*i].at == at && shown(*i)).map(|i| tall(&game.hud[i]) + 2.0 * d).sum()
+    };
+    let place = |(i, h): (usize, &Hud)| {
+        let text = flat.width(&texts[i]);
+        let gap = if texts[i].is_empty() { 0.0 } else { PAD * d };
+        let long = text + 2.0 * PAD * d + h.bar.map_or(0.0, |_| BAR * d + gap);
         let x = match h.at.as_str() {
             a if a.ends_with("left") => edge,
             a if a.ends_with("right") => wide - edge - long,
             _ => (wide - long) / 2.0,
         };
-        let all: f32 = game.hud.iter().filter(|o| o.at == h.at).map(tall).sum();
+        let all = below(&h.at, game.hud.len()) - 2.0 * d;
         let y = match h.at.as_str() {
             a if a.starts_with("top") => edge,
             a if a.starts_with("bottom") => floor - edge - all,
             _ => (high - all) / 2.0,
         };
-        [x.round(), (y + above).round(), long, if h.button.is_some() { 15.0 * d } else { HIGH * d }]
+        shown(i).then(|| [x.round(), (y + below(&h.at, i)).round(), long.round(), tall(h)])
     };
-    let mut out = Vec::new();
-    for h in &game.hud {
-        // Texts in the same place go below each other.
-        let above = used.iter().filter(|u| u.0 == h.at).map(|u| u.1).sum();
-        used.push((&h.at, tall(h)));
-        out.push(place(h, above));
+    let mut all: Vec<_> = game.hud.iter().enumerate().map(place).collect();
+    // On a narrow screen, those in the middle make room for those at the sides.
+    for (at, way) in [("top", 1.0), ("bottom", -1.0)] {
+        let here = |i: usize| game.hud[i].at.starts_with(at);
+        let sides: Vec<[f32; 4]> = (0..all.len()).filter(|i| here(*i) && game.hud[*i].at != at).filter_map(|i| all[i]).collect();
+        let middle = |i: &usize| game.hud[*i].at == at;
+        let hits = |[x, y, w, h]: [f32; 4]| sides.iter().any(|s| x < s[0] + s[2] && s[0] < x + w && y < s[1] + s[3] && s[1] < y + h);
+        while let Some(size) = (0..all.len()).filter(middle).filter_map(|i| all[i]).find(|b| hits(*b)).map(|b| b[3]) {
+            (0..all.len()).filter(middle).for_each(|i| all[i].iter_mut().for_each(|b| b[1] += way * size));
+        }
     }
-    out
+    all
 }
 
 /// The control whose button is at this pixel.
 pub fn button_at(game: &Game, w: &World, size: (u32, u32), (x, y): (f32, f32)) -> Option<usize> {
     let all = game.hud.iter().zip(places(game, w, size, false));
     let hit = |[left, top, wide, high]: [f32; 4]| (left..left + wide).contains(&x) && (top..top + high).contains(&y);
-    all.filter(|(_, place)| hit(*place)).find_map(|(h, _)| h.button)
+    all.filter(|(_, place)| place.is_some_and(hit)).find_map(|(h, _)| h.button)
 }
 
 /// Everything flat that lies over the game.
@@ -319,31 +367,31 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
         labels(game, w, target, view, (wide, high), &mut flat);
     }
     let edge = 5.0 * d;
-    for (h, [x, y, long, tall]) in game.hud.iter().zip(places(game, w, size, !extra.caption.is_empty())) {
+    for (h, place) in game.hud.iter().zip(places(game, w, size, !extra.caption.is_empty())) {
+        let Some([x, y, long, tall]) = place else { continue };
         let text = fill(&h.text, &game.fields, &w.game);
-        if h.button.is_some() {
-            flat.rect(x, y, long, tall, [0.0, 0.0, 0.0, 0.5]);
-            flat.frame([x, y, long, tall], WHITE);
-            flat.text(x + 4.0 * d, y + 4.0 * d, &text, WHITE);
-            continue;
-        }
-        flat.bold(x, y, &text, WHITE);
+        let color = seen(h.color);
+        flat.round([x, y, long, tall], 4.0 * d, DARK);
+        let edge = [color[0], color[1], color[2], if h.button.is_some() { 0.9 } else { 0.28 }];
+        flat.frame([x, y, long, tall], 4.0 * d, edge);
+        flat.text(x + PAD * d, y + (tall - 7.0 * d) / 2.0, &text, color);
         if let Some((field, of)) = h.bar {
             let now = match w.game[field] {
                 Value::Int(n) => n as f32,
                 Value::Float(n) => n as f32,
                 _ => 0.0,
             };
-            let (x, full) = (x + long - BAR * d, (now / of).clamp(0.0, 1.0));
-            flat.rect(x, y, BAR * d, 7.0 * d, [0.0, 0.0, 0.0, 0.6]);
+            let (x, y, full) = (x + long - (PAD + BAR) * d, y + (tall - 6.0 * d) / 2.0, (now / of).clamp(0.0, 1.0));
+            flat.round([x, y, BAR * d, 6.0 * d], 3.0 * d, [1.0, 1.0, 1.0, 0.18]);
             // Red when little is left.
-            let color = if full > 0.3 { WHITE } else { [1.0, 0.35, 0.25, 1.0] };
-            flat.rect(x + d, y + d, (BAR - 2.0) * d * full, 5.0 * d, color);
+            let color = if full > 0.3 { color } else { [1.0, 0.35, 0.25, 1.0] };
+            if full > 0.0 {
+                flat.round([x, y, (BAR * full).max(6.0) * d, 6.0 * d], 3.0 * d, color);
+            }
         }
     }
-    if !extra.banner.is_empty() {
-        let text = &extra.banner;
-        flat.plate(((wide - flat.width(text)) / 2.0).round(), (high * 0.3).round(), text, WHITE);
+    if !extra.labels {
+        end(game, w, (wide, high), extra, &mut flat);
     }
     if !extra.caption.is_empty() {
         flat.plate(edge, high - edge - 7.0 * d, &extra.caption, WHITE);
@@ -356,6 +404,57 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
         }
     }
     flat
+}
+
+/// The color of a text as it is on the screen.
+fn seen(color: u32) -> [f32; 4] {
+    let part = |by: u32| (color >> by & 255) as f32 / 255.0;
+    [part(16), part(8), part(0), 1.0]
+}
+
+/// Over the game when it is over or stands still: what happened, and how to go on.
+fn end(game: &Game, w: &World, (wide, high): (f32, f32), extra: &Extra, flat: &mut Flat) {
+    let words = |text: &str| fill(text, &game.fields, &w.game);
+    let (title, more, color) = match &w.over {
+        _ if extra.paused => ("Paused".to_string(), String::new(), WHITE),
+        None => return,
+        Some(Over::Won) => (words(&game.end[0]), w.show.said.clone(), [1.0, 0.84, 0.45, 1.0]),
+        Some(Over::Lost(why)) => (words(&game.end[1]), why.clone(), [0.66, 0.74, 1.0, 1.0]),
+    };
+    let key = if game.uses("Enter") { "F5" } else { "Enter" };
+    let hint = match (extra.paused, extra.touch) {
+        (true, true) => "Tap to go on".to_string(),
+        (true, false) => "Press any key of the game to go on".to_string(),
+        (false, true) => "Tap to play again".to_string(),
+        (false, false) => format!("Press {key} to play again"),
+    };
+    let small = flat.dot;
+    let most = wide * 0.8;
+    // The title is as large as fits.
+    let large = (small * 3.0).min(small * most / flat.width(&title).max(1.0));
+    flat.dot = small * 1.25;
+    let lines = if more.trim().is_empty() { Vec::new() } else { wrap(&more, (most / flat.width("n")) as usize) };
+    let (step, pill) = (HIGH * flat.dot, 18.0 * small);
+    let all = 7.0 * large + 6.0 * small + lines.len() as f32 * step + 6.0 * small + pill;
+    flat.rect(0.0, 0.0, wide, high, [0.01, 0.01, 0.03, 0.55]);
+    let mut y = ((high - all) / 2.0).round();
+    let line = |flat: &mut Flat, dot: f32, y: f32, text: &str, color| {
+        flat.dot = dot;
+        flat.text((wide - flat.width(text)) / 2.0, y, text, color);
+    };
+    line(flat, large, y, &title, color);
+    y += 7.0 * large + 6.0 * small;
+    for text in &lines {
+        line(flat, small * 1.25, y, text, WHITE);
+        y += step;
+    }
+    y += 6.0 * small;
+    flat.dot = small;
+    let long = flat.width(&hint) + 16.0 * small;
+    let at = [((wide - long) / 2.0).round(), y, long, pill];
+    flat.round(at, 6.0 * small, DARK);
+    flat.frame(at, 6.0 * small, [color[0], color[1], color[2], 0.8]);
+    line(flat, small, y + (pill - 7.0 * small) / 2.0, &hint, WHITE);
 }
 
 /// A box around each thing on the screen, with the same names as in the description of the world.
@@ -405,7 +504,7 @@ fn labels(game: &Game, w: &World, target: Vec3, view: Mat4, (wide, high): (f32, 
             Body::Moving | Body::Dynamic => [1.0, 0.55, 0.9, 1.0],
             Body::Character => [0.4, 1.0, 0.5, 1.0],
         };
-        flat.frame([left, top, right - left, bottom - top], color);
+        flat.frame([left, top, right - left, bottom - top], 0.0, color);
         let line = 11.0 * flat.dot;
         flat.plate(left.max(2.0 * flat.dot), (top - line).clamp(2.0 * flat.dot, high - line), &kind.name, color);
     }

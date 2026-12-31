@@ -105,14 +105,14 @@ function prepare() {
   gl.bindVertexArray(buffers.solid);
   gl.bindBuffer(gl.ARRAY_BUFFER, buffers.corners);
   gl.bufferData(gl.ARRAY_BUFFER, f32(corners, cornerCount), gl.STATIC_DRAW);
-  [0, 1, 6].forEach((place, i) => { gl.enableVertexAttribArray(place); gl.vertexAttribPointer(place, 3, gl.FLOAT, false, 36, i * 12); });
+  [[0, 3, 0], [1, 3, 12], [6, 4, 24], [7, 4, 40]].forEach(([place, n, at]) => { gl.enableVertexAttribArray(place); gl.vertexAttribPointer(place, n, gl.FLOAT, false, 56, at); });
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.indices);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, u32(indices, indexCount), gl.STATIC_DRAW);
   [2, 3, 4, 5].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); });
   buffers.flat = gl.createVertexArray();
   gl.bindVertexArray(buffers.flat);
   gl.bindBuffer(gl.ARRAY_BUFFER, buffers.rects);
-  [0, 1].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 32, place * 16); });
+  [0, 1, 2].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 48, place * 16); });
   buffers.none = gl.createVertexArray();
 }
 
@@ -157,20 +157,24 @@ function draw() {
   const box = canvas.getBoundingClientRect(), dots = Math.min(2, devicePixelRatio || 1);
   const [wide, high] = [box.width, box.height].map((n) => Math.max(1, Math.round(n * dots)));
   resize(wide, high);
-  const [globals, globalCount, things, thingCount, rects, rectCount, ...draws] = list(engine.draw(wide, high));
+  const [globals, globalCount, things, thingCount, rects, rectCount, clear, ...rest] = list(engine.draw(wide, high));
   fill(gl.UNIFORM_BUFFER, 'globals', globals, globalCount);
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffers.globals);
-  fill(gl.ARRAY_BUFFER, 'rects', rects, rectCount * 8);
+  fill(gl.ARRAY_BUFFER, 'rects', rects, rectCount * 12);
   fill(gl.ARRAY_BUFFER, 'things', things, thingCount);
 
-  const all = () => {
-    for (let i = 0; i < draws.length; i += 4) {
-      const [from, to, first, last] = draws.slice(i, i + 4);
+  // The last draws can be seen through, and each has its glow after all of them.
+  const count = (rest.length - clear) / 4, solid = count - clear;
+  const some = (i, end, before) => {
+    for (; i < end; i++) {
+      const [from, to, first, last] = rest.slice(i * 4, i * 4 + 4);
+      before?.(rest[count * 4 + i - solid] / 255);
       if (last === first) continue;
       [2, 3, 4, 5].forEach((place, n) => gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 64, first * 64 + n * 16));
       gl.drawElementsInstanced(gl.TRIANGLES, to - from, gl.UNSIGNED_INT, from * 4, last - first);
     }
   };
+  const all = () => some(0, solid);
   gl.disable(gl.BLEND);
   gl.enable(gl.DEPTH_TEST);
   gl.depthMask(true);
@@ -201,6 +205,18 @@ function draw() {
   gl.depthFunc(gl.LEQUAL);
   gl.useProgram(pipes.sky);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
+  if (clear) {
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.CONSTANT_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.enable(gl.CULL_FACE);
+    gl.depthMask(true);
+    gl.depthFunc(gl.LESS);
+    gl.bindVertexArray(buffers.solid);
+    gl.useProgram(pipes.thing);
+    some(solid, count, (glow) => gl.blendColor(0, 0, 0, glow));
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.BLEND);
+  }
   gl.disable(gl.DEPTH_TEST);
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, many.frame);
   gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, light.frame);
@@ -310,7 +326,7 @@ function listen({ controls }) {
   const tap = (down) => (e) => {
     wake();
     const box = canvas.getBoundingClientRect(), dots = canvas.width / box.width;
-    const hit = engine.click(down, (e.clientX - box.left) * dots, (e.clientY - box.top) * dots, canvas.width, canvas.height);
+    const hit = engine.click(e.pointerType === 'touch', down, (e.clientX - box.left) * dots, (e.clientY - box.top) * dots, canvas.width, canvas.height);
     if (!down || hit) return;
     // A tap beside every button goes on after a pause, and plays again after the end.
     const state = engine.state();
@@ -412,6 +428,8 @@ try {
   if (about.together) await come();
   fingers(about);
   listen(about);
+  // Says 'tap' instead of a key, already before the first touch.
+  if (matchMedia('(pointer: coarse)').matches) engine.click(true, false, 0, 0, 1, 1);
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); seen = undefined; });
   canvas.addEventListener('webglcontextrestored', () => { [many, light, bright, bloom, picture] = []; prepare(); seen = undefined; });
   // A new link in the same tab is another game.

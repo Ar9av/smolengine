@@ -1,6 +1,7 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
 use crate::mesh::{self, Mesh};
+use rapier3d::math::{Pose, Rotation};
 use crate::rules::LONGEST_FIELD;
 use crate::{audio, model};
 use serde_json::{Map, Value as Json};
@@ -79,8 +80,12 @@ pub type Fields = Vec<(String, Value)>;
 pub struct Kind {
     pub name: String,
     pub shape: Option<String>,
-    /// What is drawn instead of the shape, already as large as it.
+    /// What is drawn instead of the shape: its parts, or a model already as large as the shape.
     pub model: Option<Mesh>,
+    /// Where its light is, seen from its middle.
+    pub lamp: [f32; 3],
+    /// Rough and metal, and a pattern: 0 is plain, the rest count from the start of `PATTERNS`.
+    skin: [f32; 4],
     /// A shape that would fit the model better, if this one does not.
     pub better: Option<String>,
     pub body: Body,
@@ -93,29 +98,45 @@ pub struct Kind {
 impl Kind {
     /// What is drawn.
     pub fn mesh(&self) -> Cow<'_, Mesh> {
-        let shape = || self.shape.as_ref().and_then(|s| mesh::shape(s).ok()).unwrap_or_default();
+        let shape = || self.shape.as_ref().and_then(|s| mesh::shape(s).ok()).unwrap_or_default().skin(self.skin);
         self.model.as_ref().map_or_else(|| Cow::Owned(shape()), Cow::Borrowed)
     }
 }
 
-/// How a kind looks. Colors are linear light, not the numbers of the `#rrggbb` text.
+/// How a thing looks. Colors are the number in `#rrggbb`.
 #[derive(Clone, Copy, Debug)]
 pub struct Paint {
-    pub color: [f32; 3],
-    pub glow: f32,
-    pub metal: f32,
-    pub rough: f32,
-    /// How far its light reaches. 0 is no light.
-    pub light: f32,
-    /// 0 is plain, the rest count from the start of `PATTERNS`.
-    pub pattern: usize,
+    pub color: u32,
+    /// Those of `LOOKS`: glow, how far its light reaches (0 is no light), how bright that is, how large it is drawn,
+    /// how much hides what is behind it, and how far its rings go around.
+    pub looks: [f32; 6],
+}
+
+/// What rules can change about how a thing looks, besides its color: the name, the usual value and the most.
+pub const LOOKS: [(&str, f32, f32); 6] =
+    [("glow", 0.0, 100.0), ("light", 0.0, 100.0), ("bright", 1.0, 20.0), ("size", 1.0, 100.0), ("opacity", 1.0, 1.0), ("arc", 1.0, 1.0)];
+
+/// The number in a color like "#ff8a3d".
+pub fn hex(text: &str) -> Option<u32> {
+    let h = text.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    u32::from_str_radix(h, 16).ok()
+}
+
+/// The light of a color. Only for pictures: systems can differ in the last digit.
+pub fn linear(color: u32) -> [f32; 3] {
+    [color >> 16, color >> 8, color].map(|c| {
+        let c = (c & 255) as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    })
 }
 
 #[derive(Clone, Debug)]
 pub struct Look {
     /// Where the sunlight comes from.
     pub sun: [f32; 3],
-    pub sky: [f32; 3],
+    /// Its color, which is also its strength: black is no sun.
+    pub sunlight: u32,
+    pub sky: u32,
     /// The distance at which most of a thing is hidden. 0 is no fog.
     pub fog: f32,
     /// Where the camera is, seen from what it follows.
@@ -131,6 +152,8 @@ pub struct Place {
     pub turn: f32,
     /// The kind's fields, with this thing's own values filled in.
     pub fields: Vec<Value>,
+    /// If it looks different from its kind.
+    pub paint: Option<Paint>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -149,6 +172,7 @@ pub struct Hud {
     pub bar: Option<(usize, f32)>,
     /// A control that a click on this presses.
     pub button: Option<usize>,
+    pub color: u32,
 }
 
 /// Gives the content of a file in the game's folder.
@@ -169,14 +193,18 @@ pub struct Game {
     pub levels: Vec<(String, Vec<Place>)>,
     pub first: usize,
     pub hud: Vec<Hud>,
+    /// The words when the game is won, and when it is lost.
+    pub end: [String; 2],
     /// The text of `game.rhai`.
     pub rules: String,
 }
 
 /// What every thing has, on top of its declared fields.
-pub const BUILT_IN: [&str; 9] = ["x", "y", "z", "vx", "vy", "vz", "turn", "kind", "grounded"];
+pub const BUILT_IN: [&str; 16] = [
+    "x", "y", "z", "vx", "vy", "vz", "turn", "kind", "grounded", "color", "glow", "light", "bright", "size", "opacity", "arc",
+];
 const ANCHORS: [&str; 9] = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"];
-const PATTERNS: [&str; 3] = ["bricks", "checks", "stripes"];
+const PATTERNS: [&str; 8] = ["bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water"];
 const NAMED_KEYS: [&str; 11] = ["Space", "Enter", "Tab", "Escape", "Shift", "Control", "Alt", "Left", "Right", "Up", "Down"];
 
 impl Game {
@@ -189,6 +217,11 @@ impl Game {
         let (mut r, root) = Reader::open("game.json", json)?;
         let game = Self { rules: rules.to_string(), ..r.game(&root, load) };
         r.finish(game)
+    }
+
+    /// Whether a control has this key.
+    pub fn uses(&self, key: &str) -> bool {
+        self.controls.iter().any(|c| c.1.iter().any(|k| k == key))
     }
 
     pub fn kind(&self, name: &str) -> Option<usize> {
@@ -293,18 +326,76 @@ impl Reader {
         }
     }
 
-    fn color(&mut self, at: &str, v: Option<&Json>, default: [f32; 3]) -> [f32; 3] {
-        let Some(v) = v else { return default };
-        let hex =
-            v.as_str().and_then(|s| s.strip_prefix('#')).filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-        let Some(n) = hex.and_then(|h| u32::from_str_radix(h, 16).ok()) else {
+    fn color(&mut self, at: &str, v: Option<&Json>) -> Option<u32> {
+        let found = v?.as_str().and_then(hex);
+        if found.is_none() {
             self.say(at, "must be a color like \"#ff8a3d\"");
-            return default;
-        };
-        [n >> 16, n >> 8, n].map(|c| {
-            let c = (c & 255) as f32 / 255.0;
-            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-        })
+        }
+        found
+    }
+
+    /// How something looks, where it does not look as before.
+    fn paint(&mut self, at: &str, v: &Json, mut old: Paint) -> Paint {
+        old.color = self.color(&format!("{at}.color"), v.get("color")).unwrap_or(old.color);
+        for (now, (name, _, most)) in old.looks.iter_mut().zip(LOOKS) {
+            *now = self.number(&format!("{at}.{name}"), v.get(name), *now, 0.0, most);
+        }
+        old
+    }
+
+    /// Glow (below 0 for that of the thing), pattern, rough and metal.
+    fn skin(&mut self, at: &str, v: &Json, [glow, pattern, rough, metal]: [f32; 4]) -> [f32; 4] {
+        self.one_of(&format!("{at}.pattern"), "pattern", v.get("pattern"), &PATTERNS);
+        let found = PATTERNS.iter().position(|p| v.get("pattern").is_some_and(|v| v == p));
+        [
+            glow,
+            found.map_or(pattern, |i| i as f32 + 1.0),
+            self.number(&format!("{at}.rough"), v.get("rough"), rough, 0.0, 1.0),
+            self.number(&format!("{at}.metal"), v.get("metal"), metal, 0.0, 1.0),
+        ]
+    }
+
+    /// Many shapes as one, and where its light is: in the first part that glows.
+    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4]) -> (Mesh, [f32; 3]) {
+        const KNOWN: [&str; 10] = ["shape", "at", "turn", "color", "glow", "pattern", "rough", "metal", "copies", "step"];
+        let (mut all, mut lamp) = (Mesh::default(), None);
+        let list = self.list(at, Some(v));
+        let dark = list.iter().any(|v| v.get("glow").is_some_and(|g| g.as_f64() == Some(0.0)));
+        for (i, v) in list.iter().enumerate() {
+            let at = format!("{at}[{i}]");
+            self.object(&at, Some(v), &KNOWN);
+            let text = self.text(&format!("{at}.shape"), v.get("shape"));
+            let place = v.get("at").map_or([0.0; 3], |p| self.position(&format!("{at}.at"), Some(p)));
+            let turn = match v.get("turn") {
+                Some(Json::Array(_)) => self.position(&format!("{at}.turn"), v.get("turn")),
+                one => [0.0, self.number(&format!("{at}.turn"), one, 0.0, -360.0, 360.0), 0.0],
+            };
+            let color = self.color(&format!("{at}.color"), v.get("color")).map(linear);
+            let glow = v.get("glow").map_or(-1.0, |g| self.number(&format!("{at}.glow"), Some(g), 0.0, 0.0, 100.0));
+            let skin = self.skin(&at, v, [glow, skin[1], skin[2], skin[3]]);
+            let copies = self.number(&format!("{at}.copies"), v.get("copies"), 1.0, 1.0, 100.0) as usize;
+            let step = v.get("step").map_or([0.0; 3], |p| self.position(&format!("{at}.step"), Some(p)));
+            match mesh::shape(text) {
+                Err(e) if !text.is_empty() => self.say(&format!("{at}.shape"), e),
+                Err(_) => {}
+                Ok(mesh) => {
+                    let mesh = mesh.skin(skin);
+                    let [x, y, z] = turn.map(f32::to_radians);
+                    let turn = Rotation::from_rotation_y(y) * Rotation::from_rotation_x(x) * Rotation::from_rotation_z(z);
+                    for n in 0..copies {
+                        let place = [0, 1, 2].map(|a| place[a] + step[a] * n as f32);
+                        all.add(&mesh, &Pose::from_parts(place.into(), turn), color);
+                    }
+                    if glow > 0.0 || (glow < 0.0 && dark) {
+                        lamp.get_or_insert(place);
+                    }
+                }
+            }
+        }
+        if list.is_empty() {
+            self.say(at, "needs at least one part, like { \"shape\": \"box 1 1 1\", \"at\": [0, 1, 0] }");
+        }
+        (all, lamp.unwrap_or_default())
     }
 
     fn one_of(&mut self, at: &str, what: &str, v: Option<&Json>, known: &[&str]) {
@@ -365,8 +456,8 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 12] =
-            ["smolengine", "name", "gravity", "controls", "game", "sounds", "look", "budget", "kinds", "first", "levels", "hud"];
+        const KNOWN: [&str; 13] =
+            ["smolengine", "name", "gravity", "controls", "game", "sounds", "look", "budget", "kinds", "first", "levels", "hud", "end"];
         self.only(root, &KNOWN);
         let get = |key: &str| root.get(key);
         match get("smolengine").and_then(Json::as_u64) {
@@ -463,7 +554,7 @@ impl Reader {
         let mut hud = Vec::new();
         for (i, v) in self.list("hud", get("hud")).iter().enumerate() {
             let at = format!("hud[{i}]");
-            self.object(&at, Some(v), &["text", "at", "bar", "of", "button"]);
+            self.object(&at, Some(v), &["text", "at", "bar", "of", "button", "color"]);
             let bar = v.get("bar").and_then(|b| {
                 let name = self.text(&format!("{at}.bar"), Some(b));
                 let found = fields.iter().position(|f| f.0 == name && matches!(f.1, Value::Int(_) | Value::Float(_)));
@@ -488,23 +579,36 @@ impl Reader {
             }
             let text =
                 if bar.is_some() && v.get("text").is_none() { "" } else { self.text(&format!("{at}.text"), v.get("text")) };
-            if text.matches('{').count() != text.matches('}').count() {
-                self.say(&format!("{at}.text"), "a { needs a } after the name, like {score}");
-            }
-            self.short(&format!("{at}.text"), text);
-            for name in holes(text) {
-                if !fields.iter().any(|f| f.0 == name) {
-                    self.say(&format!("{at}.text"), unknown("game field", name, fields.iter().map(|f| f.0.as_str())));
-                }
-            }
-            if let Some(c) = text.chars().find(|c| !crate::text::can_show(*c)) {
-                self.say(&format!("{at}.text"), format!("'{c}' cannot be drawn: use plain English letters, digits and signs"));
-            }
+            self.shown(&format!("{at}.text"), text, &fields);
+            let color = self.color(&format!("{at}.color"), v.get("color")).unwrap_or(0xffffff);
             self.one_of(&format!("{at}.at"), "place", v.get("at"), &ANCHORS);
             let at = v.get("at").and_then(Json::as_str).unwrap_or("top left").to_string();
-            hud.push(Hud { text: text.to_string(), at, bar, button });
+            hud.push(Hud { text: text.to_string(), at, bar, button, color });
         }
-        Game { name, gravity, controls, fields, sounds, waves, look, budget, kinds, levels, first, hud, rules: String::new() }
+        self.object("end", get("end"), &["won", "lost"]);
+        let end = [("won", "You won"), ("lost", "You lost")].map(|(key, usual)| {
+            let at = format!("end.{key}");
+            let text = get("end").and_then(|e| e.get(key)).map_or(usual, |t| self.text(&at, Some(t)));
+            self.shown(&at, text, &fields);
+            text.to_string()
+        });
+        Game { name, gravity, controls, fields, sounds, waves, look, budget, kinds, levels, first, hud, end, rules: String::new() }
+    }
+
+    /// A text for the screen, with the names of game fields in { }.
+    fn shown(&mut self, at: &str, text: &str, fields: &Fields) {
+        if text.matches('{').count() != text.matches('}').count() {
+            self.say(at, "a { needs a } after the name, like {score}");
+        }
+        self.short(at, text);
+        for name in holes(text) {
+            if !fields.iter().any(|f| f.0 == name) {
+                self.say(at, unknown("game field", name, fields.iter().map(|f| f.0.as_str())));
+            }
+        }
+        if let Some(c) = text.chars().find(|c| !crate::text::can_show(*c)) {
+            self.say(at, format!("'{c}' cannot be drawn: use plain English letters, digits and signs"));
+        }
     }
 
     /// A file of the game. Only from inside its folder, because a game can come from anybody.
@@ -518,7 +622,7 @@ impl Reader {
     }
 
     fn look(&mut self, v: Option<&Json>, kinds: &[Kind]) -> Look {
-        self.object("look", v, &["sun", "sky", "fog", "camera", "follow"]);
+        self.object("look", v, &["sun", "sunlight", "sky", "fog", "camera", "follow"]);
         let get = |key: &str| v.and_then(|l| l.get(key));
         let mut away = |key: &str, what: &str| {
             let at = format!("look.{key}");
@@ -540,7 +644,8 @@ impl Reader {
         });
         Look {
             sun,
-            sky: self.color("look.sky", get("sky"), [0.25, 0.47, 0.73]),
+            sunlight: self.color("look.sunlight", get("sunlight")).unwrap_or(0xfffaef),
+            sky: self.color("look.sky", get("sky")).unwrap_or(0x89b7dc),
             fog: self.number("look.fog", get("fog"), 0.0, 0.0, 10000.0),
             camera,
             follow,
@@ -548,8 +653,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 12] =
-            ["shape", "model", "color", "glow", "metal", "rough", "light", "pattern", "body", "bounce", "friction", "fields"];
+        const KNOWN: [&str; 17] = [
+            "shape", "parts", "model", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough", "pattern",
+            "body", "bounce", "friction", "fields",
+        ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
         if ["won", "lost"].contains(&name) {
@@ -563,7 +670,15 @@ impl Reader {
         if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty()).map(|s| mesh::parse(s)) {
             self.say(&format!("{at}.shape"), e);
         }
-        let (mut model, mut better) = (None, None);
+        let skin = self.skin(&at, v, [-1.0, 0.0, 0.7, 0.0]);
+        let (mut model, mut better, mut lamp) = (None, None, [0.0; 3]);
+        if let Some(parts) = v.get("parts") {
+            let (mesh, at_lamp) = self.parts(&format!("{at}.parts"), parts, skin);
+            (model, lamp) = (Some(mesh), at_lamp);
+            if v.get("model").is_some() {
+                self.say(&at, "has parts and a model, and only one can be drawn");
+            }
+        }
         if let Some(path) = v.get("model") {
             let at = format!("{at}.model");
             let path = self.text(&at, Some(path)).to_string();
@@ -572,7 +687,7 @@ impl Reader {
                 Some(shape) if !path.is_empty() => {
                     let read = self.file(&at, &path, load).map(|b| model::read(&b).and_then(|m| model::fit(m, &shape)));
                     match read {
-                        Some(Ok(found)) => (model, better) = (Some(found.0), found.1),
+                        Some(Ok(found)) => (model, better) = (Some(found.0.skin(skin)), found.1),
                         Some(Err(e)) => self.say(&at, format!("{path}: {e}")),
                         None => {}
                     }
@@ -580,20 +695,16 @@ impl Reader {
                 _ => {}
             }
         }
-        self.one_of(&format!("{at}.pattern"), "pattern", v.get("pattern"), &PATTERNS);
-        let paint = Paint {
-            color: self.color(&format!("{at}.color"), v.get("color"), if model.is_some() { [1.0; 3] } else { [0.6; 3] }),
-            glow: self.number(&format!("{at}.glow"), v.get("glow"), 0.0, 0.0, 100.0),
-            metal: self.number(&format!("{at}.metal"), v.get("metal"), 0.0, 0.0, 1.0),
-            rough: self.number(&format!("{at}.rough"), v.get("rough"), 0.7, 0.0, 1.0),
-            light: self.number(&format!("{at}.light"), v.get("light"), 0.0, 0.0, 100.0),
-            pattern: PATTERNS.iter().position(|p| v.get("pattern").is_some_and(|v| v == p)).map_or(0, |i| i + 1),
-        };
+        let usual = Paint { color: if v.get("model").is_some() { 0xffffff } else { 0xcbcbcb }, looks: LOOKS.map(|l| l.1) };
+        let paint = self.paint(&at, v, usual);
         let names = BODIES.map(|b| b.0);
         self.one_of(&format!("{at}.body"), "body", v.get("body"), &names);
         let body = v.get("body").and_then(|b| BODIES.iter().find(|known| b == known.0)).map(|b| b.1);
         match (&shape, v.get("body")) {
             (Some(_), None) => self.say(&at, format!("a shape needs a \"body\": {}", names.join(", "))),
+            (Some(s), Some(b)) if s.starts_with("ring") && b != "none" && b != "trigger" => {
+                self.say(&at, "a ring cannot be solid: its body must be \"none\" or \"trigger\"");
+            }
             (None, Some(b)) if b != "none" => self.say(&at, "a body needs a \"shape\", like \"box 1 1 1\""),
             _ => {}
         }
@@ -602,6 +713,8 @@ impl Reader {
             shape,
             model,
             better,
+            lamp,
+            skin,
             body: body.unwrap_or(Body::None),
             bounce: self.number(&format!("{at}.bounce"), v.get("bounce"), 0.0, 0.0, 1.0),
             friction: self.number(&format!("{at}.friction"), v.get("friction"), 0.5, 0.0, 10.0),
@@ -622,8 +735,9 @@ impl Reader {
             }
             return None;
         };
+        let looks = || LOOKS.iter().map(|l| l.0).chain(["color"]);
         let known: Vec<&str> =
-            ["kind", "at", "turn"].into_iter().chain(kinds[kind].fields.iter().map(|f| f.0.as_str())).collect();
+            ["kind", "at", "turn"].into_iter().chain(looks()).chain(kinds[kind].fields.iter().map(|f| f.0.as_str())).collect();
         self.object(at, Some(v), &known);
         let mut fields = Vec::new();
         for (name, old) in &kinds[kind].fields {
@@ -639,8 +753,10 @@ impl Reader {
                 }
             });
         }
+        let paint = looks().any(|l| v.get(l).is_some()).then(|| self.paint(at, v, kinds[kind].paint));
         Some(Place {
             kind,
+            paint,
             at: self.position(&format!("{at}.at"), v.get("at")),
             turn: self.number(&format!("{at}.turn"), v.get("turn"), 0.0, -360.0, 360.0),
             fields,

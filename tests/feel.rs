@@ -191,7 +191,7 @@ fn with_model(bytes: &[u8], model: &str) -> Result<Game, Vec<String>> {
 fn a_model_fills_its_shape_and_changes_nothing_else() {
     let g = Rc::new(with_model(&glb([4.0, 4.0, 4.0], ""), "assets/ship.glb").unwrap());
     let mesh = g.kinds.iter().find(|k| k.name == "ship").unwrap().mesh();
-    assert_eq!((mesh.indices.len(), mesh.vertices[0].color), (36, [0.0, 1.0, 0.0]));
+    assert_eq!((mesh.indices.len(), mesh.vertices[0].color), (36, [0.0, 1.0, 0.0, 1.0]));
     for v in &mesh.vertices {
         assert!(v.at.iter().all(|a| (a.abs() - 1.0).abs() < 1e-5), "the corners of the shape: {:?}", v.at);
         assert!(v.at.iter().zip(v.normal).map(|(a, n)| a * n).sum::<f32>() > 0.9, "sides look outward");
