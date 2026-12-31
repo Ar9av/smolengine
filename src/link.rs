@@ -20,18 +20,20 @@ const SILENCE: f64 = 2.0;
 
 /// Of everything that decides how a world goes on. It is worked out while compiling.
 #[allow(long_running_const_eval)]
-const STAMP: u32 = {
-    let all: [&[u8]; 9] = [
-        include_bytes!("sim.rs"),
-        include_bytes!("rules.rs"),
-        include_bytes!("world.rs"),
-        include_bytes!("mesh.rs"),
-        include_bytes!("model.rs"),
-        include_bytes!("play.rs"),
-        include_bytes!("live.rs"),
-        include_bytes!("link.rs"),
-        include_bytes!("../Cargo.lock"),
-    ];
+const STAMP: u32 = stamp(&[
+    include_bytes!("sim.rs"),
+    include_bytes!("rules.rs"),
+    include_bytes!("world.rs"),
+    include_bytes!("mesh.rs"),
+    include_bytes!("model.rs"),
+    include_bytes!("play.rs"),
+    include_bytes!("live.rs"),
+    include_bytes!("link.rs"),
+    include_bytes!("../Cargo.lock"),
+]);
+
+/// A number that differs when the files do.
+pub const fn stamp(all: &[&[u8]]) -> u32 {
     let (mut stamp, mut file) = (0x811c_9dc5_u32, 0);
     while file < all.len() {
         let mut at = 0;
@@ -42,7 +44,7 @@ const STAMP: u32 = {
         file += 1;
     }
     stamp
-};
+}
 
 /// Two computers with the same version see the same world.
 pub fn version() -> String {

@@ -268,7 +268,8 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         // Some systems do not ask a hidden window for pictures, and the other player would wait.
-        if self.live.link.is_some() && self.before.elapsed() > Duration::from_millis(50) {
+        let others = self.live.link.is_some() || self.live.door.is_some();
+        if others && self.before.elapsed() > Duration::from_millis(50) {
             self.pass();
             self.rest = Instant::now() + Duration::from_millis(15);
         }

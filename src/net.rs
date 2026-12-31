@@ -121,13 +121,17 @@ impl Web {
 
 impl Read for Web {
     fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        let mut looked = false;
         while self.ready.is_empty() && !self.shut {
             match message(&mut self.raw)? {
                 Some((0..=2, text)) => self.ready = text,
                 Some((8, _)) => self.shut = true,
                 Some((9, text)) => self.send(10, &text)?,
                 Some(_) => {}
+                // Messages that say nothing must not hold up the game, however many come.
+                None if looked && self.until.is_none() => return Err(ErrorKind::WouldBlock.into()),
                 None => {
+                    looked = true;
                     let mut some = [0; 1024];
                     let n = match self.until {
                         Some(until) => Within(&self.stream, until).read(&mut some)?,
@@ -291,6 +295,7 @@ impl Offer {
         }
         // Two could have come at the same time, and there is one place.
         if self.busy.swap(true, Ordering::AcqRel) {
+            stream.write_all(&[0])?;
             return Err(other("somebody else was faster"));
         }
         // Keys travel one way. Two ticks more, because no way takes always the same time.
@@ -356,7 +361,7 @@ impl Offer {
             let long = body.len();
             write!(
                 talk,
-                "HTTP/1.1 {status}\r\nContent-Length: {long}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n{more}\r\n"
+                "HTTP/1.1 {status}\r\nContent-Length: {long}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\n{more}\r\n"
             )?;
             talk.write_all(body)
         };
@@ -531,9 +536,12 @@ pub fn join(address: &str) -> Result<Live, Vec<String>> {
             to.write_all(b"!")?;
         }
         from.read_exact(&mut asked)?;
-        Ok(usize::from(asked[0]).clamp(*DELAY.start(), *DELAY.end()))
+        Ok(usize::from(asked[0]))
     };
-    let delay = greet().map_err(no)?;
+    let delay = match greet().map_err(no)? {
+        0 => return Err(one("somebody else was faster and plays there now".into())),
+        ticks => ticks.clamp(*DELAY.start(), *DELAY.end()),
+    };
     stream.set_nonblocking(true).map_err(no)?;
     live.link = Some(Link::new(Box::new(stream), true, delay));
     Ok(live)

@@ -293,10 +293,14 @@ pub extern "C" fn moment() -> u32 {
     with(|p| p.live.moment().wrapping_add((p.live.alarm().len() as u32) << 20))
 }
 
-/// 1 when paused, 2 when muted, 4 when the game can start again: their sum.
+/// 1 when paused, 2 when muted, 4 when the game can start again, 8 with another computer: their sum.
 #[unsafe(no_mangle)]
 pub extern "C" fn state() -> u32 {
-    with(|p| u32::from(p.live.paused) + 2 * u32::from(p.live.muted) + 4 * u32::from(p.live.can_again()))
+    with(|p| {
+        let live = &p.live;
+        let all = [live.paused, live.muted, live.can_again(), live.link.is_some()];
+        all.iter().rev().fold(0, |sum, is| sum * 2 + u32::from(*is))
+    })
 }
 
 /// Plays the play in the room, and gives the hash of the world at its end. For tests: every system must agree.

@@ -186,7 +186,9 @@ fn run_window(folder: &str, level: Option<&str>, host: bool) -> Result<bool, Vec
                 println!("no browser can join: {}", e.join("\n"));
                 Vec::new()
             });
-            net::host(&first.game, &first.rules, level, seed, files, pages, |s| println!("{s}"))?
+            // Whoever reads this may stop, and the game goes on.
+            let say = |s: String| drop(writeln!(std::io::stdout(), "{s}"));
+            net::host(&first.game, &first.rules, level, seed, files, pages, say)?
         }
     } else {
         Live::open(&first.game, &first.rules, level, files)?
@@ -245,12 +247,25 @@ fn finished(folder: &str, out: &mut Out) -> Result<(Rc<Game>, pack::Files), Vec<
 /// The files of the player for the browser: beside this program, or where web/build.sh puts them.
 fn player() -> Result<Vec<(&'static str, Vec<u8>)>, Vec<String>> {
     const NAMES: [&str; 4] = ["index.html", "player.js", "shaders.js", "engine.bin"];
+    #[allow(long_running_const_eval)]
+    const STAMP: u32 = smolengine::link::stamp(&[
+        include_bytes!("../web/index.html"),
+        include_bytes!("../web/player.js"),
+        include_bytes!("../web/shaders.js"),
+    ]);
     let beside = std::env::current_exe().ok().and_then(|me| Some(me.parent()?.join("player")));
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/web/player");
     let read = |folder: &Path| NAMES.iter().map(|n| Ok((*n, bytes(&folder.join(n))?))).collect::<Result<Vec<_>, String>>();
-    beside.iter().chain([&built]).find_map(|folder| read(folder).ok()).ok_or_else(|| {
-        vec![format!("the player for the browser is not built yet; run once: sh {}/web/build.sh", env!("CARGO_MANIFEST_DIR"))]
-    })
+    let build = concat!("sh ", env!("CARGO_MANIFEST_DIR"), "/web/build.sh");
+    let found = beside.iter().chain([&built]).find_map(|folder| read(folder).ok());
+    let found = found.ok_or_else(|| vec![format!("the player for the browser is not built yet; run once: {build}")])?;
+    // An old one would play alone and say nothing.
+    if smolengine::link::stamp(&[&found[0].1, &found[1].1, &found[2].1]) != STAMP {
+        return Err(vec![format!(
+            "the player for the browser is not of this version; run: {build}, and build smolengine again too"
+        )]);
+    }
+    Ok(found)
 }
 
 /// Longer ones are cut by too many of the programs that a link goes through.

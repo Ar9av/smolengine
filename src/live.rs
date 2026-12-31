@@ -258,6 +258,8 @@ impl Live {
                 self.after = if self.sim.world().over.is_some() { self.after + 1 } else { 0 };
                 if let Err(e) = self.sim.step(keys) {
                     (self.mistake, self.broken) = (e, true);
+                    // It failed there too. Whoever comes next finds the place free.
+                    self.part();
                 }
             }
             Err(e) => {

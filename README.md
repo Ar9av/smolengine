@@ -121,8 +121,8 @@ Each is two text files. They are different on purpose, to find out what the engi
 | Limit | Now | Limit |
 |---|---|---|
 | Mac program, stripped | 4.9 MB | 5 MB |
-| Linux program, one file | 4.5 MB | 6 MB |
-| Web build, gzipped | 1.26 MB | 1.5 MB |
+| Linux program, one file | 4.6 MB | 6 MB |
+| Web build, gzipped | 1.15 MB | 1.5 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |

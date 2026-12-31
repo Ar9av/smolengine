@@ -150,6 +150,7 @@ fn two_computers_play_in_the_same_world() {
     live.key("Space", false);
     live.key("Space", true);
     wait(&mut live, "the rule to fail", |l| !l.mistake.is_empty());
+    assert!(live.link.is_none(), "the place is still taken");
     live.restart();
     live.advance(0.02);
     assert!(live.mistake.is_empty() && live.link.is_none() && count(&live, 0) == "0", "{}", live.mistake);
@@ -167,6 +168,30 @@ fn two_computers_play_in_the_same_world() {
     assert!(live.mistake.contains("not from smolengine"), "{}", live.mistake);
     drop(live);
     other.join().unwrap();
+
+    // A browser that is not one sends messages that say nothing, without an end. The game of the host goes on.
+    let (go, wait_here) = std::sync::mpsc::channel::<()>();
+    let flood = std::thread::spawn(move || {
+        let mut s = connect_to_host();
+        let _ = s.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        let mut page = String::new();
+        let _ = s.read_to_string(&mut page);
+        assert!(page.contains("X-Frame-Options: DENY"), "{page}");
+        let mut s = connect_to_host();
+        write!(s, "GET /play HTTP/1.1\r\nHost: x:1\r\nOrigin: http://x:1\r\nSec-WebSocket-Key: a\r\n\r\n").unwrap();
+        s.write_all(&b"\x82\x81\0\0\0\0!".repeat(4)).unwrap();
+        while wait_here.try_recv().is_err() && s.write_all(&b"\x8a\x80\0\0\0\0".repeat(1000)).is_ok() {}
+    });
+    let mut live = start();
+    let began = Instant::now();
+    for _ in 0..50 {
+        live.advance(0.02);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(began.elapsed() < Duration::from_secs(1) && live.link.is_some(), "{:?} {}", began.elapsed(), live.mistake);
+    go.send(()).unwrap();
+    drop(live);
+    flood.join().unwrap();
 
     // And what is not a game is not opened.
     let fake = |says: &'static [u8]| {

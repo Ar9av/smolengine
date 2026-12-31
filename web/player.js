@@ -379,6 +379,7 @@ const meet = () => new Promise((done, refused) => {
       if (!ok) refused(new Error(text()));
       answer(ok ? '!' : 'v');
     } else if (step < 4) answer('!');
+    else if (!bytes[0]) refused(new Error('Somebody else was faster and plays there now.'));
     else {
       engine.meet(bytes[0]);
       wire = s;
@@ -388,9 +389,9 @@ const meet = () => new Promise((done, refused) => {
   };
 });
 
-/** The place may still be taken by this same page before it was loaded again. */
+/** The place may still be taken by this same page before it was loaded again, for as long as PATIENCE in src/link.rs. */
 async function come() {
-  for (let left = 5; ; left--) {
+  for (let left = 12; ; left--) {
     try { return await meet(); } catch (e) {
       if (!left) throw e;
       fail(e.message);
@@ -409,11 +410,15 @@ function fail(why) {
 let before, seen, shape;
 function pass(now) {
   const began = performance.now();
-  const starts = new Set(list(engine.advance(Math.max(0, now - (before ?? now)) / 1000)));
+  // Hidden, this runs only when a message comes. Each one lets a tick pass, or both sides could wait for ever.
+  const least = document.hidden ? 1000 / 60 : 0;
+  const starts = new Set(list(engine.advance(Math.max(least, now - (before ?? now)) / 1000)));
   before = now;
   // ponytail: cannot break off one endless tick; that needs a worker that the page can end.
   if (performance.now() - began > 3000) throw new Error('it asks for more than this computer can do.');
   if (wire?.readyState === 1) send();
+  // Whoever goes on alone tells the other one.
+  if (wire && !(engine.state() & 8)) { wire.close(); wire = undefined; }
   return starts;
 }
 

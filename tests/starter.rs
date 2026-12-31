@@ -254,7 +254,7 @@ fn mistakes_in_the_game_file_say_where_and_what_to_write() {
         ("\"left\": \"A\"", "\"left\": \"Lft\"", "game.json: controls.left: unknown key \"Lft\", did you mean \"Left\"?"),
         ("\"speed\": 5", "\"tag\": 5", "a word the rules language keeps for itself"),
         ("\"speed\": 5, ", "", "unknown field on player \"speed\""),
-        ("\"door\": {", "\"coin\": {", "game.json:12: \"coin\" is here twice"),
+        ("\"door\": {", "\"coin\": {", "game.json:14: \"coin\" is here twice"),
         ("{ \"kind\": \"coin\", \"at\"", "{ \"kind\": \"coin\", \"at\": [0, 0, 0], \"at\"", "\"at\" is here twice"),
         ("{need}", "{need", "a { needs a } after the name"),
         ("[-1, 2, 1]", "[0, 0, 0]", "game.json: look.sun: is where the sunlight comes from"),
