@@ -207,6 +207,70 @@ fn a_model_fills_its_shape_and_changes_nothing_else() {
     assert!(said.contains("\"box 2 0.5 2\" fits it"), "{said}");
 }
 
+/// A PNG with one pixel.
+fn pixel(color: [u8; 3]) -> Vec<u8> {
+    let part = |name: &[u8], data: &[u8]| [&(data.len() as u32).to_be_bytes(), name, data, &[0; 4]].concat();
+    let data = miniz_oxide::deflate::compress_to_vec_zlib(&[&[0], &color[..]].concat(), 6);
+    let head = part(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+    [b"\x89PNG\r\n\x1a\n".to_vec(), head, part(b"IDAT", &data), part(b"IEND", &[])].concat()
+}
+
+#[test]
+fn textures_come_from_files_and_models() {
+    let open = |kinds: &str| {
+        Game::open(&json(kinds, r#"{ "kind": "a", "at": [0, 1, 0] }"#), "", &|path| match path {
+            "red.png" => Ok(pixel([255, 0, 0])),
+            "old.jpg" => Ok(vec![0xff, 0xd8, 0xff]),
+            _ => Err("no such file".into()),
+        })
+    };
+    let g = open(
+        r#", "a": { "shape": "box 1 1 1", "texture": "red.png", "body": "fixed" },
+        "b": { "shape": "box 1 1 1", "body": "fixed", "parts": [
+            { "shape": "box 1 1 1", "texture": { "color": "red.png", "rough": "red.png", "size": 2 } },
+            { "shape": "box 1 1 1", "texture": "red.png" }, { "shape": "box 1 1 1" }] }"#,
+    )
+    .unwrap();
+    let skins = |name: &str| {
+        let mesh = g.kinds.iter().find(|k| k.name == name).unwrap().mesh().into_owned();
+        mesh.vertices.chunks(24).map(|v| v[0].skin[1..3].to_vec()).collect::<Vec<_>>()
+    };
+    assert_eq!((g.textures.len(), skins("a")), (2, vec![vec![100.0, 0.7]]), "the same look is kept once");
+    assert_eq!(skins("b"), [[101.0, 1.0], [100.0, 0.7], [0.0, 0.7]]);
+    let says = |texture: &str, what: &str| {
+        let said = open(&format!(r#", "a": {{ "shape": "box 1 1 1", "body": "fixed", {texture} }}"#)).unwrap_err().join("\n");
+        assert!(said.contains(what), "{said}");
+    };
+    says(r#""texture": "old.jpg""#, "old.jpg: this is a JPEG picture: save it as PNG");
+    says(r#""texture": "blue.png""#, "cannot read blue.png");
+    says(r#""texture": "../red.png""#, "inside the game's folder");
+    says(r#""texture": { "size": 1 }"#, "needs a file");
+    says(r#""texture": { "colour": "red.png" }"#, "unknown setting");
+    says(r#""texture": "red.png", "pattern": "grass""#, "only one can be drawn");
+
+    // A model with its own picture. Two bytes for each corner say where in the picture it is.
+    let with = |picture: &[u8]| {
+        let plain = glb([1.0; 3], "");
+        let long = u32::from_le_bytes(plain[12..16].try_into().unwrap()) as usize;
+        let text = String::from_utf8(plain[20..20 + long].to_vec()).unwrap();
+        let mut text = text
+            .replace(r#""POSITION": 0"#, r#""POSITION": 0, "TEXCOORD_0": 2"#)
+            .replace(r#""baseColorFactor""#, r#""baseColorTexture": { "index": 0 }, "roughnessFactor": 0.5, "baseColorFactor""#)
+            .replace(r#""byteOffset": 96, "byteLength": 72 }"#, &format!(r#""byteOffset": 96, "byteLength": 72 }}, {{ "buffer": 0, "byteOffset": 168, "byteLength": {} }}"#, picture.len()))
+            .replace(r#""count": 36, "type": "SCALAR" }"#, r#""count": 36, "type": "SCALAR" }, { "bufferView": 0, "componentType": 5121, "normalized": true, "count": 8, "type": "VEC2" }"#)
+            .replace(r#""scene": 0"#, r#""scene": 0, "textures": [{ "source": 0 }], "images": [{ "bufferView": 2 }]"#);
+        while !text.len().is_multiple_of(4) {
+            text.push(' ');
+        }
+        [&plain[..12], &(text.len() as u32).to_le_bytes(), b"JSON", text.as_bytes(), &plain[20 + long..], picture].concat()
+    };
+    let g = with_model(&with(&pixel([9, 8, 7])), "assets/ship.glb").unwrap();
+    let ship = g.kinds.iter().find(|k| k.name == "ship").unwrap().mesh();
+    assert_eq!((g.textures.len(), g.textures[0].size, ship.vertices[0].skin), (1, 0.0, [-1.0, 100.0, 0.5, 1.0]));
+    let said = with_model(&with(&[0xff, 0xd8, 0xff]), "assets/ship.glb").unwrap_err().join("\n");
+    assert!(said.contains("a picture in it: this is a JPEG"), "{said}");
+}
+
 #[test]
 fn wrong_models_are_refused_by_name() {
     let good = glb([1.0; 3], "");

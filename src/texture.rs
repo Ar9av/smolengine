@@ -1,0 +1,223 @@
+//! Pictures on surfaces, from `.png` files. Only the small part of the format that programs write by default is read;
+//! the rest is refused by name.
+
+/// Pictures larger than this are refused, before there is room for them.
+const LARGEST: usize = 2048;
+/// Different textures in one game.
+pub const MOST: usize = 16;
+
+/// One look of a surface.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Texture {
+    /// Files with its color, with the way it faces (green is up, as in glTF), and with how rough (green) and metal (blue) it is.
+    pub files: [Option<Vec<u8>>; 3],
+    /// How wide it is in the world before it repeats. 0: the model says what goes where.
+    pub size: f32,
+}
+
+struct Image {
+    wide: usize,
+    high: usize,
+    pixels: Vec<[u8; 4]>,
+}
+
+/// What is wrong with a picture, if anything.
+pub fn check(png: &[u8]) -> Result<(), String> {
+    read(png).map(|_| ())
+}
+
+fn read(png: &[u8]) -> Result<Image, String> {
+    if png.starts_with(&[0xff, 0xd8]) {
+        return Err("this is a JPEG picture: save it as PNG".into());
+    }
+    let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n").ok_or("this is not a PNG picture")?;
+    let broken = "it is cut off or broken";
+    let (mut head, mut palette, mut data): (&[u8], &[u8], Vec<u8>) = (&[], &[], Vec::new());
+    while let Some((start, after)) = rest.split_first_chunk::<8>() {
+        let long = u32::from_be_bytes([start[0], start[1], start[2], start[3]]) as usize;
+        let (part, after) = after.split_at_checked(long).ok_or(broken)?;
+        match &start[4..] {
+            b"IHDR" => head = part,
+            b"PLTE" => palette = part,
+            b"IDAT" => data.extend(part),
+            b"IEND" => break,
+            _ => {}
+        }
+        rest = after.get(4..).ok_or(broken)?;
+    }
+    let &[a, b, c, d, e, f, g, h, depth, color, _, _, laced] = head else { return Err(broken.into()) };
+    let (wide, high) = (u32::from_be_bytes([a, b, c, d]) as usize, u32::from_be_bytes([e, f, g, h]) as usize);
+    if wide.min(high) == 0 || wide.max(high) > LARGEST {
+        return Err(format!("it has {wide} x {high} pixels, and {LARGEST} x {LARGEST} is the limit"));
+    }
+    let parts = match color {
+        0 | 3 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => return Err(broken.into()),
+    };
+    if laced != 0 || !(depth == 8 || depth == 16 && color != 3) {
+        return Err("save it without interlacing, with 8 or 16 bits for each color".into());
+    }
+    let bytes = usize::from(depth / 8);
+    let (step, row) = (parts * bytes, wide * parts * bytes);
+    let mut all = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&data, (row + 1) * high).map_err(|_| broken)?;
+    if all.len() != (row + 1) * high {
+        return Err(broken.into());
+    }
+    let mut above = vec![0; row];
+    let mut pixels = Vec::with_capacity(wide * high);
+    for line in all.chunks_mut(row + 1) {
+        let (how, line) = line.split_first_mut().ok_or(broken)?;
+        for i in 0..row {
+            let (left, corner) = if i < step { (0, 0) } else { (line[i - step], above[i - step]) };
+            let up = above[i];
+            let guess = match how {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                4 => {
+                    // The neighbor closest to left + up - corner.
+                    let [l, u, c] = [left, up, corner].map(i16::from);
+                    let (by_left, by_up, by_corner) = ((u - c).abs(), (l - c).abs(), (l + u - 2 * c).abs());
+                    if by_left <= by_up && by_left <= by_corner {
+                        left
+                    } else if by_up <= by_corner {
+                        up
+                    } else {
+                        corner
+                    }
+                }
+                _ => return Err(broken.into()),
+            };
+            line[i] = line[i].wrapping_add(guess);
+        }
+        above.copy_from_slice(line);
+        for p in line.chunks(step) {
+            // Of two bytes the first one is enough.
+            let v = |i: usize| p[i * bytes];
+            pixels.push(match color {
+                0 | 4 => [v(0), v(0), v(0), 255],
+                3 => {
+                    let c = palette.get(usize::from(v(0)) * 3..).and_then(|c| c.first_chunk::<3>()).ok_or(broken)?;
+                    [c[0], c[1], c[2], 255]
+                }
+                _ => [v(0), v(1), v(2), 255],
+            });
+        }
+    }
+    Ok(Image { wide, high, pixels })
+}
+
+impl Image {
+    /// As a square: each pixel is the mean of what it covers.
+    /// ponytail: colors are mixed as they are stored, so fine patterns get a little darker far away.
+    fn square(&self, side: usize) -> Self {
+        let span = |n: usize, long: usize| (n * long / side)..((n + 1) * long / side).max(n * long / side + 1);
+        let pixel = |i: usize| {
+            let (mut sum, mut count) = ([0u32; 4], 0);
+            for y in span(i / side, self.high) {
+                for p in &self.pixels[y * self.wide..][span(i % side, self.wide)] {
+                    sum.iter_mut().zip(p).for_each(|(s, v)| *s += u32::from(*v));
+                    count += 1;
+                }
+            }
+            sum.map(|s| ((s + count / 2) / count) as u8)
+        };
+        Self { wide: side, high: side, pixels: (0..side * side).map(pixel).collect() }
+    }
+}
+
+/// All textures of a game as a graphics card wants them: squares of one size, then all of them half as large, down to one pixel.
+#[derive(Default)]
+pub struct Layers {
+    pub side: usize,
+    pub count: usize,
+    /// Red, green, blue and how rough.
+    pub color: Vec<u8>,
+    /// Which way it faces, and how metal.
+    pub relief: Vec<u8>,
+}
+
+impl Layers {
+    pub fn new(all: &[Texture]) -> Self {
+        let most = if all.len() > MOST / 2 { 512 } else { 1024 };
+        let read = |t: &Texture| t.files.each_ref().map(|f| f.as_ref().and_then(|f| read(f).ok()));
+        let mut side = 1;
+        let mut now: Vec<[Image; 2]> = Vec::new();
+        // The sizes come from the heads, so no more than one texture is open at its full size.
+        for f in all.iter().flat_map(|t| t.files.iter().flatten()) {
+            let long = |at: usize| f.get(at..at + 4).map_or(1, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+            side = side.max(long(16).max(long(20)).next_power_of_two().min(most));
+        }
+        for t in all {
+            let [color, normal, rough] = read(t).map(|i| i.map(|i| i.square(side).pixels));
+            let many = |v: [u8; 4]| vec![v; side * side];
+            let mut color = color.unwrap_or_else(|| many([255; 4]));
+            let mut relief = normal.unwrap_or_else(|| many([128, 128, 255, 255]));
+            relief.iter_mut().for_each(|r| r[2] = 255);
+            for ((c, r), from) in color.iter_mut().zip(&mut relief).zip(rough.iter().flatten()) {
+                c[3] = from[1];
+                // In a grey picture blue says nothing.
+                r[2] = if from[1] == from[2] { 255 } else { from[2] };
+            }
+            now.push([color, relief].map(|pixels| Image { wide: side, high: side, pixels }));
+        }
+        if now.is_empty() {
+            now.push([[255; 4], [128, 128, 255, 255]].map(|p| Image { wide: 1, high: 1, pixels: vec![p] }));
+        }
+        let mut out = Self { side, count: now.len(), ..Self::default() };
+        loop {
+            for [color, relief] in &now {
+                out.color.extend(color.pixels.as_flattened());
+                out.relief.extend(relief.pixels.as_flattened());
+            }
+            let half = now[0][0].wide / 2;
+            if half == 0 {
+                return out;
+            }
+            now.iter_mut().flatten().for_each(|i| *i = i.square(half));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(wide: u32, high: u32, depth: u8, color: u8, rows: &[u8]) -> Vec<u8> {
+        let part = |name: &[u8], data: &[u8]| [&(data.len() as u32).to_be_bytes(), name, data, &[0; 4]].concat();
+        let head = [&wide.to_be_bytes()[..], &high.to_be_bytes(), &[depth, color, 0, 0, 0]].concat();
+        let data = miniz_oxide::deflate::compress_to_vec_zlib(rows, 6);
+        [b"\x89PNG\r\n\x1a\n".to_vec(), part(b"IHDR", &head), part(b"IDAT", &data), part(b"IEND", &[])].concat()
+    }
+
+    #[test]
+    fn reads_every_way_of_writing_a_row() {
+        // Two pixels in each row, always 10 and 30, written with each of the five ways.
+        let rows = [0, 10, 30, 1, 10, 20, 2, 0, 0, 3, 5, 10, 4, 0, 0];
+        let i = read(&png(2, 5, 8, 0, &rows)).unwrap();
+        assert!(i.pixels.chunks(2).all(|p| p[0][0] == 10 && p[1][0] == 30), "{:?}", i.pixels);
+        assert_eq!(read(&png(1, 1, 16, 2, &[0, 1, 9, 2, 9, 3, 9])).unwrap().pixels, [[1, 2, 3, 255]]);
+    }
+
+    #[test]
+    fn broken_and_huge_pictures_are_refused() {
+        let good = png(2, 1, 8, 0, &[0, 1, 2]);
+        assert!((0..good.len() - 12).all(|n| check(&good[..n]).is_err()));
+        assert!(check(&png(60_000, 60_000, 8, 6, &[])).unwrap_err().contains("is the limit"));
+        assert!(check(&png(2, 2, 8, 0, &[0, 1, 2])).is_err() && check(&png(2, 1, 8, 0, &[0; 4000])).is_err());
+        assert!(check(&png(2, 1, 8, 0, &[9, 1, 2])).is_err() && check(&png(1, 1, 8, 3, &[0, 7])).is_err());
+        assert!(check(&[0xff, 0xd8, 0xff]).unwrap_err().contains("JPEG"));
+    }
+
+    #[test]
+    fn layers_go_down_to_one_pixel() {
+        let one = |p| Texture { files: [Some(p), None, None], size: 1.0 };
+        let l = Layers::new(&[one(png(4, 2, 8, 0, &[0, 0, 0, 100, 100, 0, 0, 0, 100, 100])), Texture::default()]);
+        assert_eq!((l.side, l.count, l.color.len()), (4, 2, (16 + 4 + 1) * 2 * 4));
+        assert_eq!(l.color[l.color.len() - 8..], [50, 50, 50, 255, 255, 255, 255, 255]);
+    }
+}

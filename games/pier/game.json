@@ -1,0 +1,52 @@
+{
+  "smolengine": 1,
+  "name": "Pier",
+  "gravity": 20,
+  "controls": {"left": ["A", "Left"], "right": ["D", "Right"], "up": ["W", "Up"], "down": ["S", "Down"]},
+  "game": {"hint": "Roll to the lantern"},
+  "sounds": {"splash": "noise .4", "lit": "sine 440>880 .5"},
+  "look": {"style": "real", "camera": [2.2, 1.9, 5.2], "follow": "ball", "sun": [-3, 2.2, -1.2], "sunlight": "#ffe2bd", "sky": "#6fa3d8", "fog": 320},
+  "kinds": {
+    "ball": {"shape": "sphere .5", "color": "#b3261e", "rough": 0.18, "body": "dynamic", "friction": 0.6, "fields": {"push": 9.0, "top": 4}},
+    "lake": {"shape": "box 400 .2 400", "color": "#24505c", "pattern": "water", "rough": 0.08, "body": "trigger"},
+    "deck": {"shape": "box 3.2 .2 14", "color": "#a07a55", "pattern": "planks", "rough": 0.8, "body": "fixed"},
+    "post": {"shape": "cylinder .16 2.4", "color": "#6b4d36", "pattern": "grain", "rough": 0.95, "body": "fixed"},
+    "crate": {"shape": "box 1 1 1", "color": "#b98a5a", "pattern": "grain", "rough": 0.8, "body": "dynamic", "parts": [
+      {"shape": "box .92 .92 .92"},
+      {"shape": "box 1 .14 1", "at": [0, -0.43, 0], "copies": 2, "step": [0, 0.86, 0]},
+      {"shape": "box .14 1 .14", "at": [-0.43, 0, -0.43], "copies": 2, "step": [0.86, 0, 0]},
+      {"shape": "box .14 1 .14", "at": [-0.43, 0, 0.43], "copies": 2, "step": [0.86, 0, 0]}]},
+    "barrel": {"shape": "cylinder .4 1", "color": "#8a3f2c", "metal": 0.6, "rough": 0.45, "body": "dynamic", "parts": [
+      {"shape": "cylinder .38 1"},
+      {"shape": "cylinder .4 .06", "at": [0, -0.47, 0], "copies": 4, "step": [0, 0.313, 0]}]},
+    "lantern": {"shape": "box .8 2 .8", "color": "#ffb45e", "light": 5, "body": "trigger", "parts": [
+      {"shape": "cylinder .07 1.5", "at": [0, -0.25, 0], "color": "#2c2c30", "metal": 0.8, "rough": 0.5, "glow": 0},
+      {"shape": "box .26 .34 .26", "at": [0, 0.66, 0], "glow": 2},
+      {"shape": "box .04 .4 .04", "at": [-0.15, 0.66, -0.15], "copies": 2, "step": [0.3, 0, 0], "color": "#2c2c30", "metal": 0.8, "glow": 0},
+      {"shape": "box .04 .4 .04", "at": [-0.15, 0.66, 0.15], "copies": 2, "step": [0.3, 0, 0], "color": "#2c2c30", "metal": 0.8, "glow": 0},
+      {"shape": "cone .28 .2", "at": [0, 0.94, 0], "color": "#2c2c30", "metal": 0.8, "glow": 0}]},
+    "boulder": {"shape": "rock 3 2 2.6", "color": "#8d8a84", "pattern": "cracks", "rough": 1, "body": "none"},
+    "stone": {"shape": "rock 1.4 1 1.2", "color": "#9a958c", "pattern": "grain", "rough": 1, "body": "none"},
+    "hill": {"shape": "dome 90", "color": "#4f6340", "pattern": "grass", "rough": 1, "body": "none"}
+  },
+  "levels": {"pier": [
+    {"kind": "lake", "at": [0, -1, 0]},
+    {"kind": "deck", "at": [0, 0, -3]},
+    {"kind": "ball", "at": [0, 0.6, 1.5]},
+    {"kind": "post", "at": [-1.75, -0.3, 3.5]}, {"kind": "post", "at": [1.75, -0.3, 3.5]},
+    {"kind": "post", "at": [-1.75, -0.3, -1.5]}, {"kind": "post", "at": [1.75, -0.3, -1.5]},
+    {"kind": "post", "at": [-1.75, -0.3, -6.5]}, {"kind": "post", "at": [1.75, -0.3, -6.5]},
+    {"kind": "crate", "at": [-0.9, 0.6, -1.2], "turn": 12}, {"kind": "crate", "at": [-1, 0.6, -2.5], "turn": -8, "color": "#ab8052"},
+    {"kind": "crate", "at": [-0.9, 1.6, -1.8], "turn": 30, "color": "#c2935f"},
+    {"kind": "barrel", "at": [1, 0.6, -4.2]}, {"kind": "barrel", "at": [0.7, 0.6, -5.2], "color": "#37566b"},
+    {"kind": "lantern", "at": [0, 1.1, -9.3]},
+    {"kind": "boulder", "at": [-4.4, -0.8, -4], "turn": 30}, {"kind": "boulder", "at": [5, -0.9, -8], "turn": 100},
+    {"kind": "boulder", "at": [-6, -0.6, -9], "turn": 200}, {"kind": "boulder", "at": [3, -0.9, -17], "turn": 250, "size": 1.8},
+    {"kind": "stone", "at": [3.4, -0.9, -1], "turn": 40}, {"kind": "stone", "at": [-3, -0.9, 0.5], "turn": 80},
+    {"kind": "stone", "at": [-3.6, -0.9, -13], "turn": 130, "size": 1.5},
+    {"kind": "hill", "at": [-70, -17, -190]}, {"kind": "hill", "at": [40, -24, -210]},
+    {"kind": "hill", "at": [150, -12, -230]}, {"kind": "hill", "at": [-190, -7, -230]}
+  ]},
+  "hud": [{"text": "{hint}", "at": "bottom"}],
+  "end": {"won": "The light is on", "lost": "Splash"}
+}

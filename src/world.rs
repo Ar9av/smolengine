@@ -2,6 +2,7 @@
 
 use crate::mesh::{self, Mesh};
 use crate::rules::LONGEST_FIELD;
+use crate::texture::{self, Texture};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation};
 use serde_json::{Map, Value as Json};
@@ -148,6 +149,8 @@ pub struct Look {
     /// Where the camera is, seen from what it follows.
     pub camera: Option<[f32; 3]>,
     pub follow: Option<usize>,
+    /// A sky with clouds, and light and colors as on film.
+    pub real: bool,
 }
 
 /// One thing in a level, as written.
@@ -196,6 +199,7 @@ pub struct Game {
     pub look: Look,
     pub budget: Budget,
     pub kinds: Vec<Kind>,
+    pub textures: Vec<Texture>,
     pub levels: Vec<(String, Vec<Place>)>,
     pub first: usize,
     pub hud: Vec<Hud>,
@@ -209,7 +213,10 @@ pub struct Game {
 pub const BUILT_IN: [&str; 16] =
     ["x", "y", "z", "vx", "vy", "vz", "turn", "kind", "grounded", "color", "glow", "light", "bright", "size", "opacity", "arc"];
 const ANCHORS: [&str; 9] = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"];
-const PATTERNS: [&str; 10] = ["bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water", "grain", "cracks"];
+const PATTERNS: [&str; 11] =
+    ["bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water", "grain", "cracks", "shingles"];
+/// The pattern of the first texture, as in shader.wgsl.
+pub(crate) const TEXTURES: f32 = 100.0;
 const NAMED_KEYS: [&str; 11] = ["Space", "Enter", "Tab", "Escape", "Shift", "Control", "Alt", "Left", "Right", "Up", "Down"];
 
 impl Game {
@@ -250,6 +257,7 @@ pub(crate) struct Reader {
     pub said: Vec<String>,
     /// Corners of all kinds so far.
     corners: usize,
+    textures: Vec<Texture>,
 }
 
 impl Reader {
@@ -259,7 +267,7 @@ impl Reader {
             return Err(vec![format!("{file}:{twice}")]);
         }
         let Json::Object(root) = root else { return Err(vec![format!("{file}: must be one {{ ... }} object")]) };
-        Ok((Self { file: file.to_string(), said: Vec::new(), corners: 0 }, root))
+        Ok((Self { file: file.to_string(), said: Vec::new(), corners: 0, textures: Vec::new() }, root))
     }
 
     /// The value, if nothing was wrong.
@@ -359,20 +367,70 @@ impl Reader {
     }
 
     /// Glow (below 0 for that of the thing), pattern, rough and metal.
-    fn skin(&mut self, at: &str, v: &Json, [glow, pattern, rough, metal]: [f32; 4]) -> [f32; 4] {
+    fn skin(&mut self, at: &str, v: &Json, [glow, pattern, rough, metal]: [f32; 4], load: Load) -> [f32; 4] {
         self.one_of(&format!("{at}.pattern"), "pattern", v.get("pattern"), &PATTERNS);
         let found = PATTERNS.iter().position(|p| v.get("pattern").is_some_and(|v| v == p));
+        let (mut found, mut rough) = (found.map(|i| i as f32 + 1.0), rough);
+        if let Some(t) = v.get("texture") {
+            if found.is_some() {
+                self.say(at, "has a pattern and a texture, and only one can be drawn");
+            }
+            let new = self.texture(&format!("{at}.texture"), t, load);
+            // What the picture says about it counts, not the usual.
+            rough = if new.files[2].is_some() { 1.0 } else { rough };
+            found = Some(self.textures(at, vec![new])[0]);
+        }
         [
             glow,
-            found.map_or(pattern, |i| i as f32 + 1.0),
+            found.unwrap_or(pattern),
             self.number(&format!("{at}.rough"), v.get("rough"), rough, 0.0, 1.0),
             self.number(&format!("{at}.metal"), v.get("metal"), metal, 0.0, 1.0),
         ]
     }
 
+    /// `"wood.png"`, or all that is known about a surface.
+    fn texture(&mut self, at: &str, v: &Json, load: Load) -> Texture {
+        const FILES: [&str; 3] = ["color", "normal", "rough"];
+        let mut files = [const { None }; 3];
+        if !v.is_string() {
+            self.object(at, Some(v), &[&FILES[..], &["size"]].concat());
+            if FILES.iter().all(|f| v.get(f).is_none()) {
+                self.say(at, "needs a file, like \"wood.png\" or { \"color\": \"wood.png\", \"size\": 2 }");
+            }
+        }
+        for (i, name) in FILES.iter().enumerate() {
+            let Some(path) = v.get(name).or(Some(v).filter(|v| v.is_string() && i == 0)) else { continue };
+            let path = self.text(at, Some(path));
+            files[i] = if path.is_empty() { None } else { self.file(at, path, load) };
+            if let Some(Err(e)) = files[i].as_ref().map(|f| texture::check(f)) {
+                self.say(at, format!("{path}: {e}"));
+            }
+        }
+        Texture { files, size: self.number(&format!("{at}.size"), v.get("size"), 1.0, 0.01, 1000.0) }
+    }
+
+    /// Keeps textures, each only once, and gives the patterns that stand for them.
+    fn textures(&mut self, at: &str, new: Vec<Texture>) -> Vec<f32> {
+        let place = |t: Texture| {
+            let known = self.textures.iter().position(|k| *k == t);
+            TEXTURES
+                + known.unwrap_or_else(|| {
+                    self.textures.push(t);
+                    self.textures.len() - 1
+                }) as f32
+        };
+        let all = new.into_iter().map(place).collect();
+        if self.textures.len() > texture::MOST {
+            self.textures.truncate(texture::MOST);
+            self.say(at, format!("a game can have up to {} textures", texture::MOST));
+        }
+        all
+    }
+
     /// Many shapes as one, and where its light is: in the first part that glows.
-    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4]) -> (Mesh, [f32; 3]) {
-        const KNOWN: [&str; 10] = ["shape", "at", "turn", "color", "glow", "pattern", "rough", "metal", "copies", "step"];
+    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> (Mesh, [f32; 3]) {
+        const KNOWN: [&str; 11] =
+            ["shape", "at", "turn", "color", "glow", "pattern", "texture", "rough", "metal", "copies", "step"];
         let (mut all, mut lamp) = (Mesh::default(), None);
         let list = self.list(at, Some(v));
         let dark = list.iter().any(|v| v.get("glow").is_some_and(|g| g.as_f64() == Some(0.0)));
@@ -386,8 +444,10 @@ impl Reader {
                 one => [0.0, self.number(&format!("{at}.turn"), one, 0.0, -360.0, 360.0), 0.0],
             };
             let color = self.color(&format!("{at}.color"), v.get("color")).map(linear);
+            // A picture has its own colors.
+            let color = color.or(v.get("texture").map(|_| [1.0; 3]));
             let glow = v.get("glow").map_or(-1.0, |g| self.number(&format!("{at}.glow"), Some(g), 0.0, 0.0, 100.0));
-            let skin = self.skin(&at, v, [glow, skin[1], skin[2], skin[3]]);
+            let skin = self.skin(&at, v, [glow, skin[1], skin[2], skin[3]], load);
             let copies = self.number(&format!("{at}.copies"), v.get("copies"), 1.0, 1.0, 100.0) as usize;
             let step = v.get("step").map_or([0.0; 3], |p| self.position(&format!("{at}.step"), Some(p)));
             match mesh::shape(text) {
@@ -639,6 +699,7 @@ impl Reader {
             look,
             budget,
             kinds,
+            textures: std::mem::take(&mut self.textures),
             levels,
             first,
             hud,
@@ -674,7 +735,8 @@ impl Reader {
     }
 
     fn look(&mut self, v: Option<&Json>, kinds: &[Kind]) -> Look {
-        self.object("look", v, &["sun", "sunlight", "sky", "fog", "camera", "follow"]);
+        self.object("look", v, &["sun", "sunlight", "sky", "fog", "camera", "follow", "style"]);
+        self.one_of("look.style", "style", v.and_then(|l| l.get("style")), &["toy", "real"]);
         let get = |key: &str| v.and_then(|l| l.get(key));
         let mut away = |key: &str, what: &str| {
             let at = format!("look.{key}");
@@ -701,13 +763,14 @@ impl Reader {
             fog: self.number("look.fog", get("fog"), 0.0, 0.0, 10000.0),
             camera,
             follow,
+            real: get("style").is_some_and(|s| s == "real"),
         }
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 17] = [
+        const KNOWN: [&str; 18] = [
             "shape", "parts", "model", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough", "pattern",
-            "body", "bounce", "friction", "fields",
+            "texture", "body", "bounce", "friction", "fields",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -722,10 +785,10 @@ impl Reader {
         if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty()).map(|s| mesh::parse(s)) {
             self.say(&format!("{at}.shape"), e);
         }
-        let skin = self.skin(&at, v, [-1.0, 0.0, 0.7, 0.0]);
+        let skin = self.skin(&at, v, [-1.0, 0.0, 0.7, 0.0], load);
         let (mut model, mut better, mut lamp) = (None, None, [0.0; 3]);
         if let Some(parts) = v.get("parts") {
-            let (mesh, at_lamp) = self.parts(&format!("{at}.parts"), parts, skin);
+            let (mesh, at_lamp) = self.parts(&format!("{at}.parts"), parts, skin, load);
             (model, lamp) = (Some(mesh), at_lamp);
             if v.get("model").is_some() {
                 self.say(&at, "has parts and a model, and only one can be drawn");
@@ -737,9 +800,18 @@ impl Reader {
             match shape.as_ref().and_then(|s| mesh::shape(s).ok()) {
                 None => self.say(&at, "also needs a \"shape\": the model is made as large as it, and others touch it"),
                 Some(shape) if !path.is_empty() => {
-                    let read = self.file(&at, &path, load).map(|b| model::read(&b).and_then(|m| model::fit(m, &shape)));
+                    let read =
+                        self.file(&at, &path, load).map(|b| model::read(&b).and_then(|(m, t)| Ok((model::fit(m, &shape)?, t))));
                     match read {
-                        Some(Ok(found)) => (model, better) = (Some(found.0.skin(skin)), found.1),
+                        Some(Ok(((mut mesh, fits), textures))) => {
+                            let places = self.textures(&at, textures);
+                            for v in &mut mesh.vertices {
+                                // Its own pictures, unless the kind has another look for all of it.
+                                let own = if skin[1] > 0.0 { None } else { places.get((v.skin[1] - TEXTURES) as usize) };
+                                v.skin = own.filter(|_| v.skin[1] > 0.0).map_or(skin, |p| [skin[0], *p, v.skin[2], v.skin[3]]);
+                            }
+                            (model, better) = (Some(mesh), fits);
+                        }
                         Some(Err(e)) => self.say(&at, format!("{path}: {e}")),
                         None => {}
                     }
@@ -752,7 +824,10 @@ impl Reader {
             model = None;
             self.say(&at, format!("the models and parts of all kinds together can have up to {MOST_CORNERS} corners"));
         }
-        let usual = Paint { color: if v.get("model").is_some() { 0xffffff } else { 0xcbcbcb }, looks: LOOKS.map(|l| l.1) };
+        let usual = Paint {
+            color: if v.get("model").or(v.get("texture")).is_some() { 0xffffff } else { 0xcbcbcb },
+            looks: LOOKS.map(|l| l.1),
+        };
         let paint = self.paint(&at, v, usual);
         let names = BODIES.map(|b| b.0);
         self.one_of(&format!("{at}.body"), "body", v.get("body"), &names);

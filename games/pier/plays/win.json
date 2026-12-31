@@ -1,0 +1,1 @@
+{ "input": "hold up 24; hold right,up 24; hold up 24; hold left 24; hold up 90", "until": "won" }

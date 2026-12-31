@@ -89,6 +89,7 @@ Each is two text files. They are different on purpose, to find out what the engi
 | [topple](games/topple) | Aiming at towers that really fall. Slow to search: `find` needs `--seconds 300` here |
 | [marble](games/marble) | Rolling, where stopping takes time |
 | [blocks](games/blocks) | A grid without any physics |
+| [pier](games/pier) | Close to real: sky, water, worn wood and stone, without a single picture file |
 | [two-friends](games/two-friends) | Two players who need each other, on one keyboard or on two computers |
 | [starter](games/starter) | The smallest one, to copy |
 
@@ -109,6 +110,7 @@ Each is two text files. They are different on purpose, to find out what the engi
 | [net.rs](src/net.rs), [link.rs](src/link.rs) | A second computer in the same game: only keys travel |
 | [pack.rs](src/pack.rs) | A game as a link |
 | [web/](web) | The player for browsers |
+| [texture.rs](src/texture.rs) | Pictures on surfaces, from PNG files |
 | [picture.rs](src/picture.rs) | What to draw, for the window and the browser alike |
 | [model.rs](src/model.rs) | Reads `.glb` models |
 | [describe.rs](src/describe.rs) | The world in words |

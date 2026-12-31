@@ -46,10 +46,17 @@ To see it, film a play and open the picture:
 }
 ```
 
+For a scene that looks close to real, `"style": "real"` in `look` gives a sky with clouds, light and colors as on film, darker corners, worn surfaces and moving waves. `games/pier` is one to copy. It wants:
+
+- A camera low enough to see the horizon, like `[2, 2, 5]`, things far away such as hills, and `fog` around 300 for the air between.
+- Sun from the side and low, `[-3, 2, -1]`, a little warm, `#ffe2bd`, and a clear blue `sky`, `#6fa3d8`.
+- Colors of real materials, duller than in a toy: wood `#a07a55`, stone `#8d8a84`, grass `#4f6340`. `rough` 0.8 to 1 for wood, stone and earth; 0.1 to 0.3 only for what is wet, glazed or polished.
+- Textures (below) on what is close to the camera. They do more than anything else.
+
 What makes the difference:
 
 - A floor with a pattern that goes past the edges of the picture, and things around the place where one plays.
-- Everything that matters is made of 3 to 8 `parts` in 2 or 3 colors. What one plays is bright and at least a tenth of the picture high: move the camera closer.
+- Everything that matters is made of 3 to 8 `parts` in 2 or 3 colors. What one plays is bright and at least a tenth of the picture high, but a game in one room shows the whole room: follow a kind with `"body": "none"` in its middle.
 - Danger and progress shown at the thing itself, with a ring or a color, not only as text. Danger is red or orange; blue and white read as safe.
 - Nothing plain and large: floors, walls, ice, sand and stone get a pattern. Rocks, icebergs and rubble are 2 or 3 `rock` parts of different sizes, not cones and boxes. Tiles with corners are one `prism`, not crossed boxes.
 - Things of one kind next to each other look stamped. Give each another `turn` (for a `prism 6`, steps of 60) and a slightly different `color`.
@@ -72,6 +79,7 @@ fn eye_tick(g, me) {
 }
 ```
 
+- `style` is `toy`, the default, or `real`.
 - `sun` is where the sunlight comes from, `sunlight` its color and strength: `#000000` is none. `sky` is also the color of the light in shadows.
 - `fog`: things that far away are mostly hidden. 0, the default, is none.
 
@@ -88,21 +96,34 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 | `size` | 0 to 100, default 1 | drawn that much larger; what others touch stays |
 | `opacity` | 0 to 1, default 1 | 0.5 is like colored glass, 0 cannot be seen |
 | `arc` | 0 to 1, default 1 | how far its rings go around: 0.25 is a quarter |
-| `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `grass`, `water`, `grain`, `cracks`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves. `grain` is for snow, ice, sand and stone; `cracks` for what is about to break |
+| `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `shingles`, `grass`, `water`, `grain`, `cracks`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves. `tiles` lie on floors, `shingles` on roofs. `grain` is for snow, ice, sand and stone; `cracks` for what is about to break |
+| `texture` | `"assets/wood.png"` | a picture instead of a pattern, see below |
 | `rough` | 0 to 1, default 0.7 | 0.1 is polished, 1 is chalk |
 | `metal` | 0 to 1, default 0 | mirrors the sky in its own color |
 
 A level can give one thing its own first seven. Rules read and set them too: `me.color = "#ff5a5a"; me.glow = 3; me.opacity -= 0.02; me.arc = me.fill;`
 
-`parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. `at` is the middle of every shape, also of a dome, which is as high as its radius: on a `cylinder .5 .6` at 0, a `dome .5` sits at 0.3 + 0.25 = 0.55. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up. `rock` fills the box of its three sizes, and other sizes give another stone. A corner of a `prism` points at the viewer; `prism 6` with radius 1 is 1.73 wide from side to side.
+`parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `texture`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. `at` is the middle of every shape, also of a dome, which is as high as its radius: on a `cylinder .5 .6` at 0, a `dome .5` sits at 0.3 + 0.25 = 0.55. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up. `rock` fills the box of its three sizes, and other sizes give another stone. A corner of a `prism` points at the viewer; `prism 6` with radius 1 is 1.73 wide from side to side.
 
 Rules cannot change a pattern. When ice breaks, put another kind in its place: `create("cracked", me.x, me.y, me.z); remove(me);`
+
+## Textures
+
+`"texture": "assets/wood.png"` covers a kind or a part with a picture, one meter wide, over and over. All that can be said about a surface:
+
+`"texture": { "color": "assets/wood.png", "normal": "assets/wood_normal.png", "rough": "assets/wood_rough.png", "size": 2 }`
+
+- `normal` gives it relief (the kind for OpenGL, where green is up), `rough` says where it is dull (bright) and where it shines (dark). `size` is how many meters wide the picture is.
+- Only `.png`, up to 2048 pixels, up to 16 textures in a game. They are drawn with 1024 pixels, or 512 when there are more than 8. JPEG has to be saved as PNG first: on a Mac, `sips -s format png wood.jpg --out wood.png`.
+- `color` multiplies the picture, and `rough` and `metal` its numbers.
+- Poly Haven and ambientCG have photographed surfaces that anybody may use. Ask before you download.
+- A picture is too large for a link: `share` says so, and `export <game> <folder> --web` makes a page instead.
 
 ## Models
 
 `"model": "assets/ship.glb"` in a kind draws that file instead of the shape. The shape is still needed: the model is made as large as fits into it, standing on its bottom, and others touch the shape, not the model. `check` says when the two differ much, and which box would fit.
 
-`color` multiplies the colors of the model. Only what is in the one file counts: triangles with plain colors. Pictures on the model and its animations are left out, and a compressed file is a mistake. Models count for the triangle budget. No game needs them.
+`color` multiplies the colors of the model. Only what is in the one file counts: triangles, colors, and PNG pictures for color, relief, roughness and metal. Animations are left out; JPEG pictures and compressed files are a mistake. Models count for the triangle budget. No game needs them.
 
 ## Text on the screen: `hud`
 

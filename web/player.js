@@ -91,22 +91,34 @@ function prepare() {
   // Light brighter than white needs these; without them it is cut off at white, which is still a picture.
   half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? gl.RGBA16F : gl.RGBA8;
   pipes = Object.fromEntries(Object.entries({
-    shadow: ['shadow_vs'], thing: ['thing_vs', 'thing_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
+    shadow: ['shadow_vs'], deep: ['deep_vs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
     blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], rect: ['rect_vs', 'rect_fs'],
   }).map(([name, parts]) => [name, program(...parts)]));
   buffers = Object.fromEntries(['corners', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
-  shadow = texture(gl.DEPTH_COMPONENT32F, SHADOW, SHADOW, gl.NEAREST);
+  shadow = texture(gl.DEPTH_COMPONENT32F, SHADOW, SHADOW, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
   shadowFrame = frame(null, shadow);
   size = [0, 0];
 
-  const [corners, cornerCount, indices, indexCount] = list(engine.shapes());
+  const [corners, cornerCount, indices, indexCount, side, count, ...pictures] = list(engine.shapes());
+  // The textures of the game, all of one size: first at full size, then half as large, down to one pixel.
+  layers = [gl.SRGB8_ALPHA8, gl.RGBA8].map((format, i) => {
+    const t = gl.createTexture(), sharp = gl.getExtension('EXT_texture_filter_anisotropic');
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(side) + 1, format, side, side, count);
+    for (let level = 0, at = pictures[i], s = side; s; level++, at += s * s * 4 * count, s >>= 1) {
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, 0, s, s, count, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, at, s * s * 4 * count));
+    }
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    if (sharp) gl.texParameteri(gl.TEXTURE_2D_ARRAY, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+    return t;
+  });
   buffers.solid = gl.createVertexArray();
   gl.bindVertexArray(buffers.solid);
   gl.bindBuffer(gl.ARRAY_BUFFER, buffers.corners);
   gl.bufferData(gl.ARRAY_BUFFER, f32(corners, cornerCount), gl.STATIC_DRAW);
-  [[0, 3, 0], [1, 3, 12], [6, 4, 24], [7, 4, 40]].forEach(([place, n, at]) => { gl.enableVertexAttribArray(place); gl.vertexAttribPointer(place, n, gl.FLOAT, false, 56, at); });
+  [[0, 3, 0], [1, 3, 12], [6, 4, 24], [7, 4, 40], [8, 2, 56]].forEach(([place, n, at]) => { gl.enableVertexAttribArray(place); gl.vertexAttribPointer(place, n, gl.FLOAT, false, 64, at); });
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.indices);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, u32(indices, indexCount), gl.STATIC_DRAW);
   [2, 3, 4, 5].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); });
@@ -117,16 +129,21 @@ function prepare() {
   buffers.none = gl.createVertexArray();
 }
 
-let many, light, bright, bloom, picture;
+let layers, many, light, bright, bloom, picture, deep, noisy, corners;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
   size = [canvas.width, canvas.height] = [wide, high];
-  for (const f of [light, bright, bloom, picture]) if (f) { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.frame); }
+  for (const f of [light, bright, bloom, picture, deep, noisy, corners]) if (f) { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.frame); }
   if (many) { gl.deleteFramebuffer(many.frame); many.parts.forEach((p) => gl.deleteRenderbuffer(p)); }
   const make = (format, w, h) => { const t = texture(format, w, h, gl.LINEAR); return { texture: t, frame: frame(t), w, h }; };
   const small = Math.max(1, Math.floor(BLOOM * wide / high));
   [light, bright, bloom, picture] = [make(half, wide, high), make(half, small, BLOOM), make(half, small, BLOOM), make(gl.RGBA8, wide, high)];
+  // Corners are soft, so half as many pixels do.
+  const less = [wide, high].map((n) => Math.max(1, n >> 1));
+  [noisy, corners] = [make(half, ...less), make(half, ...less)];
+  const map = texture(gl.DEPTH_COMPONENT32F, ...less, gl.NEAREST);
+  deep = { texture: map, frame: frame(null, map), w: less[0], h: less[1] };
   many = { frame: gl.createFramebuffer(), parts: [] };
   gl.bindFramebuffer(gl.FRAMEBUFFER, many.frame);
   for (const [place, format] of [[gl.COLOR_ATTACHMENT0, half], [gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24]]) {
@@ -149,9 +166,11 @@ function full(pipe, to, ...from) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, to.frame);
   gl.viewport(0, 0, to.w, to.h);
   gl.useProgram(pipe);
-  from.forEach((f, i) => { gl.activeTexture(gl.TEXTURE0 + i * 2); gl.bindTexture(gl.TEXTURE_2D, f.texture); });
+  from.forEach((f, i) => put(i * 2, f.texture));
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
+
+function put(place, t) { gl.activeTexture(gl.TEXTURE0 + place); gl.bindTexture(gl.TEXTURE_2D, t); }
 
 /** The same steps as in src/render.rs. */
 function draw() {
@@ -184,8 +203,7 @@ function draw() {
   // The shaders turn the picture upside down, as other graphics systems have it, so the front is the other way round.
   gl.frontFace(gl.CW);
   gl.bindVertexArray(buffers.solid);
-  gl.activeTexture(gl.TEXTURE1);
-  gl.bindTexture(gl.TEXTURE_2D, null);
+  for (const place of [1, 3, 4]) put(place, null);
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFrame);
   gl.viewport(0, 0, SHADOW, SHADOW);
   gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -194,12 +212,30 @@ function draw() {
   gl.useProgram(pipes.shadow);
   all();
   gl.disable(gl.POLYGON_OFFSET_FILL);
+  // Only the real style darkens corners. This number is `look` in the globals.
+  if (f32(globals, globalCount)[192]) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, deep.frame);
+    gl.viewport(0, 0, deep.w, deep.h);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(pipes.deep);
+    all();
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindVertexArray(buffers.none);
+    put(4, deep.texture);
+    full(pipes.corner, noisy);
+    put(3, noisy.texture);
+    full(pipes.smooth, corners);
+    gl.enable(gl.DEPTH_TEST);
+    gl.bindVertexArray(buffers.solid);
+  }
+  put(3, corners.texture);
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, many.frame);
   gl.viewport(0, 0, wide, high);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  gl.bindTexture(gl.TEXTURE_2D, shadow);
+  put(1, shadow);
+  layers.forEach((t, i) => { gl.activeTexture(gl.TEXTURE5 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); });
   gl.useProgram(pipes.thing);
   all();
   gl.bindVertexArray(buffers.none);

@@ -11,11 +11,18 @@ struct Globals {
   sky: vec4f,         // w: number of lights
   sunlight: vec4f,    // w: seconds, for what moves by itself
   lights: array<Light, 16>,
+  look: vec4f,         // 1 for the real style, how far a corner darkens
+  tiles: array<vec4f, 4>, // how wide each texture is in the world, 0 where the model says what goes where
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var corners: texture_2d<f32>; // how open each place is, and how far away
+@group(0) @binding(4) var deep: texture_2d<f32>;
+@group(0) @binding(5) var paints: texture_2d_array<f32>;  // color, and how rough
+@group(0) @binding(6) var reliefs: texture_2d_array<f32>; // the way it faces, and how metal
+@group(0) @binding(7) var tile_sampler: sampler;
 
 const PI = 3.14159265;
 
@@ -30,6 +37,7 @@ struct Thing {
   @location(5) surface: vec4f, // opacity, flash, size across, size upward
   @location(6) tint: vec4f,    // w: 1 when it multiplies the color of the thing, and 2 more on a ring
   @location(7) skin: vec4f,    // glow (below 0 for that of the thing), pattern, rough, metal
+  @location(8) uv: vec2f,
 }
 
 struct Lit {
@@ -40,6 +48,7 @@ struct Lit {
   @location(3) local_normal: vec3f,
   @location(4) color: vec4f,
   @location(5) @interpolate(flat) surface: vec4f,
+  @location(6) uv: vec2f,
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
@@ -62,34 +71,73 @@ fn placed(t: Thing) -> vec3f {
   let glow = select(t.skin.x, t.color.w, t.skin.x < 0.0);
   return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, normalize(t.normal / t.surface.zwz)), at, t.normal,
     vec4f(mix(color, vec3f(1.0), t.surface.y), glow + t.surface.y),
-    vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x));
+    vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x), t.uv);
 }
 
 @vertex fn shadow_vs(t: Thing) -> @builtin(position) vec4f {
   return g.sun_view * vec4f(rotate(t.turn, placed(t) * t.surface.zwz) + t.place.xyz, 1.0);
 }
 
+@vertex fn deep_vs(t: Thing) -> @invariant @builtin(position) vec4f {
+  return g.view * vec4f(rotate(t.turn, placed(t) * t.surface.zwz) + t.place.xyz, 1.0);
+}
+
+// How much of the sky clouds hide. They lie in one layer, so they get smaller toward the horizon.
+fn cloudy(dir: vec3f) -> f32 {
+  let at = dir.xz / (max(dir.y, 0.0) + 0.12) * 1.3 + g.sunlight.w * 0.004;
+  var sum = 0.0;
+  var part = 0.5;
+  var p = at;
+  for (var i = 0; i < 5; i++) {
+    sum += part * cloud(p);
+    p = vec2f(p.x * 1.6 - p.y * 1.2, p.x * 1.2 + p.y * 1.6) + 3.1;
+    part *= 0.5;
+  }
+  return smoothstep(0.5, 0.78, sum) * smoothstep(0.0, 0.25, dir.y);
+}
+
+// Deep above, pale and warm toward the horizon and the sun, and the light of the ground below.
+fn real_sky(dir: vec3f, clouds: bool) -> vec3f {
+  let up = clamp(dir.y, -1.0, 1.0);
+  let sun = max(dot(dir, g.sun.xyz), 0.0);
+  let bright = dot(g.sky.rgb, vec3f(0.3, 0.5, 0.2));
+  let haze = mix(g.sky.rgb, vec3f(bright) + g.sunlight.rgb * 0.25, 0.65) * 1.25;
+  var c = mix(g.sky.rgb * vec3f(0.45, 0.7, 1.0), haze, exp(-max(up, 0.0) * 5.0));
+  c += g.sunlight.rgb * (0.22 * pow(sun, 8.0) + 0.6 * pow(sun, 180.0) + 30.0 * smoothstep(0.99985, 0.99995, sun));
+  if (clouds) { c = mix(c, haze * 0.75 + g.sunlight.rgb * (0.45 + 0.5 * pow(sun, 4.0)), cloudy(dir) * 0.85); }
+  return mix(c, haze * vec3f(0.4, 0.37, 0.32), smoothstep(0.0, -0.15, up));
+}
+
 fn sky(dir: vec3f) -> vec3f {
+  if (g.look.x > 0.5) { return real_sky(dir, false); }
   let up = clamp(dir.y, -1.0, 1.0);
   let base = g.sky.rgb * mix(1.15, 0.6, smoothstep(-0.1, 0.9, up));
   return base + g.sunlight.rgb * 0.25 * pow(max(dot(dir, g.sun.xyz), 0.0), 64.0);
 }
 
-fn sunlit(world: vec3f, normal: vec3f) -> f32 {
+// Even noise: neighbors differ much, and a few of them together have every value.
+fn scatter(pixel: vec2f) -> f32 { return fract(52.9829189 * fract(dot(floor(pixel), vec2f(0.06711056, 0.00583715)))); }
+
+fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
   // Moving along the surface's normal keeps a surface from shading itself.
-  let p = g.sun_view * vec4f(world + normal * g.sun.w * 2.0, 1.0);
+  let p = g.sun_view * vec4f(world + normal * g.sun.w * 3.0, 1.0);
   let uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
   // Half a texel, in the depth units of the shadow map, so that it stays small however deep the map reaches.
   let bias = 0.5 * g.sun.w * length(vec3f(g.sun_view[0].z, g.sun_view[1].z, g.sun_view[2].z));
   let texel = 1.0 / vec2f(textureDimensions(shadow_map));
+  // Places in a round spot, turned differently for each pixel, so the edge is soft and has no steps.
   var sum = 0.0;
-  for (var x = -1; x <= 1; x++) {
-    for (var y = -1; y <= 1; y++) {
-      sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2f(vec2i(x, y)) * texel, p.z - bias);
-    }
+  let first = scatter(pixel) * 2.0 * PI;
+  var way = vec2f(cos(first), sin(first));
+  let many = select(8, 12, g.look.x > 0.5);
+  for (var i = 0; i < many; i++) {
+    let spot = way * sqrt((f32(i) + 0.5) / f32(many)) * 2.2;
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + spot * texel, p.z - bias);
+    // Turned by the golden angle, so they never line up.
+    way = vec2f(way.x * -0.737369 - way.y * 0.675490, way.x * 0.675490 - way.y * 0.737369);
   }
   let edge = max(abs(p.x), abs(p.y));
-  return mix(sum / 9.0, 1.0, smoothstep(0.9, 1.0, edge));
+  return mix(sum / f32(many), 1.0, smoothstep(0.9, 1.0, edge));
 }
 
 // Light from one direction on a surface, by the usual GGX model.
@@ -180,6 +228,12 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
     return vec2f(mix(mix(0.4, 0.78 + 0.3 * chance(b.id) + grain, joint), 0.95, far), joint * 0.012 * (1.0 - far));
   }
   if (kind < 6.5) {
+    // Floor tiles, square and flat, none quite like the next.
+    let b = block(uv, vec2f(0.5), 0.0);
+    let joint = min(smoothstep(0.006, 0.01 + blur.x, b.edge.x), smoothstep(0.006, 0.01 + blur.y, b.edge.y));
+    return vec2f(mix(mix(0.55, 0.94 + 0.12 * chance(b.id), joint), 0.97, far), joint * 0.006 * (1.0 - far));
+  }
+  if (kind > 10.5) {
     // Roof tiles: every row lies on the one below.
     let b = block(uv, vec2f(0.32, 0.3), 0.5);
     let down = fract(uv.y / 0.3);
@@ -213,15 +267,49 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   }
   // Water: waves that go different ways.
   let t = g.sunlight.w;
+  if (g.look.x > 0.5) {
+    // Ridges on ridges, each smaller, turned and faster than the last. The small ones go first with the distance.
+    var sum = 0.0;
+    var part = 0.5;
+    var p = uv * 0.5;
+    for (var i = 0; i < 5; i++) {
+      let ridge = 1.0 - abs(cloud(p + vec2f(t * 0.35, t * 0.2)) * 2.0 - 1.0);
+      sum += part * ridge * ridge * (1.0 - smoothstep(0.1, 0.6, max(blur.x, blur.y) * exp2(f32(i))));
+      p = vec2f(p.x * 1.5 - p.y * 1.3, p.x * 1.3 + p.y * 1.5) + 5.3;
+      part *= 0.45;
+    }
+    // Seen flat from far away, steep waves would break into dashes.
+    return vec2f(0.75 + 0.35 * sum, sum * 0.16 * (1.0 - 0.85 * smoothstep(0.01, 0.12, max(blur.x, blur.y))));
+  }
   let high = cloud(uv * 1.7 + vec2f(t * 0.5, t * 0.2)) + 0.5 * cloud(uv * 3.9 - vec2f(t * 0.6, t * 0.9));
   return vec2f(0.75 + 0.35 * high, high * 0.12 * (1.0 - far));
+}
+
+// The curve of film (after Narkowicz 2015): dark stays deep, and bright never burns out.
+fn film(c: vec3f) -> vec3f { return c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14); }
+
+// How open a place is to the sky: from the four values around it, those that are as far away count.
+fn open(pixel: vec2f, far: f32) -> f32 {
+  let most = vec2i(textureDimensions(corners)) - 1;
+  let at = pixel * 0.5 - 0.5;
+  let part = fract(at);
+  var sum = vec2f(0.0001, 0.0001);
+  for (var i = 0; i < 4; i++) {
+    let step = vec2i(i & 1, i >> 1u);
+    let c = textureLoad(corners, clamp(vec2i(floor(at)) + step, vec2i(0), most), 0);
+    let side = mix(1.0 - part, part, vec2f(step));
+    let weight = side.x * side.y * max(0.001, 1.0 - abs(c.y - far) / far * 40.0);
+    sum += vec2f(c.x, 1.0) * weight;
+  }
+  return sum.x / sum.y;
 }
 
 @fragment fn thing_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let across = abs(in.local_normal);
   var uv = in.local.xy;
   if (across.y > across.x && across.y > across.z) { uv = in.local.xz; } else if (across.x > across.z) { uv = in.local.zy; }
-  let look = pattern(in.surface.z, uv, max(fwidth(uv), vec2f(0.0001)));
+  let bare = in.surface.z > 99.0;
+  var look = pattern(select(in.surface.z, 0.0, bare), uv, max(fwidth(uv), vec2f(0.0001)));
   // The slope of the surface, from how its height changes from one pixel to the next.
   let plain = normalize(in.normal) * select(-1.0, 1.0, front);
   let dx = dpdx(in.world);
@@ -230,15 +318,39 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   let ry = cross(plain, dx);
   let size = dot(dx, rx);
   let slope = (rx * dpdx(look.y) + ry * dpdy(look.y)) * sign(size);
-  let n = normalize(max(abs(size), 1e-9) * plain - slope);
+  var n = normalize(max(abs(size), 1e-9) * plain - slope);
 
   let to_eye = g.eye.xyz - in.world;
   let v = normalize(to_eye);
-  let metal = in.surface.x;
-  let rough = in.surface.y;
-  let color = in.color.rgb * look.x;
+  var metal = in.surface.x;
+  var rough = in.surface.y;
+  var color = in.color.rgb * look.x;
+  // A texture lies on the sides like a pattern, upright, or where the model says.
+  let layer = i32(max(in.surface.z - 99.5, 0.0));
+  let wide = g.tiles[layer >> 2u][layer & 3];
+  let place = select(select(vec2f(uv.x, -uv.y), uv, across.y > max(across.x, across.z)) / max(wide, 0.001) + 0.5, in.uv, wide == 0.0);
+  let px = dpdx(place);
+  let py = dpdy(place);
+  if (bare) {
+    let paint = textureSampleGrad(paints, tile_sampler, place, layer, px, py);
+    let relief = textureSampleGrad(reliefs, tile_sampler, place, layer, px, py);
+    color *= paint.rgb;
+    rough *= paint.a;
+    metal *= relief.b;
+    // Which way the picture goes to the right and down, seen in the world.
+    let right = (rx * px.x + ry * py.x) * sign(size);
+    let down = (rx * px.y + ry * py.y) * sign(size);
+    let long = sqrt(max(max(dot(right, right), dot(down, down)), 1e-20));
+    let bend = relief.rg * 2.0 - 1.0;
+    n = normalize((right * bend.x - down * bend.y) / long + plain * sqrt(max(1.0 - dot(bend, bend), 0.01)));
+  } else if (g.look.x > 0.5) {
+    // Nothing real has one even color, or is equally smooth everywhere.
+    let worn = cloud(uv * 0.9 + 4.0) * 0.5 + cloud(uv * 3.7) * 0.3 + cloud(uv * 17.0) * 0.2;
+    color *= 0.82 + 0.36 * worn;
+    rough = clamp(rough * (0.8 + 0.4 * worn), 0.03, 1.0);
+  }
 
-  var light = shine(n, v, g.sun.xyz, color, metal, rough) * g.sunlight.rgb * 3.0 * sunlit(in.world, plain);
+  var light = shine(n, v, g.sun.xyz, color, metal, rough) * g.sunlight.rgb * mix(3.0, 5.5, g.look.x) * sunlit(in.world, plain, in.screen.xy);
   for (var i = 0; i < i32(g.sky.w); i++) {
     let to = g.lights[i].at - in.world;
     let far = length(to);
@@ -253,14 +365,18 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   let around = mix(g.sky.rgb * 0.25 + 0.04 * day, g.sky.rgb * 0.45 + 0.14 * day, n.y * 0.5 + 0.5);
   let base = mix(vec3f(0.04), color, metal);
   let mirror = base + (max(vec3f(1.0 - rough), base) - base) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
-  light += color * (1.0 - metal) * around + mirror * mix(sky(reflect(-v, n)) + 0.1 * day, around, rough);
+  // Only the real style has the picture of the corners, and what one can see through is not in it.
+  var free = 1.0;
+  if (g.look.x > 0.5 && in.surface.w >= 1.0) { free = open(in.screen.xy, length(to_eye)); }
+  light += free * (color * (1.0 - metal) * around + mirror * mix(sky(reflect(-v, n)) + 0.1 * day, around, rough));
   light += in.color.rgb * in.color.w;
 
   let away = length(to_eye) / max(g.eye.w, 0.001);
   let fog = select(0.0, 1.0 - exp(-away * away), g.eye.w > 0.0);
   // The last number says how much of this belongs in the bloom: only what glows. For what one can see through, it is the opacity.
   let last = select(min(in.color.w, 1.0) * (1.0 - fog), in.surface.w, in.surface.w < 1.0);
-  return vec4f(mix(light, sky(-v), fog), last);
+  let seen = mix(light, sky(-v), fog);
+  return vec4f(select(seen, film(seen), g.look.x > 0.5), last);
 }
 
 // ---- Full screen passes
@@ -274,7 +390,57 @@ struct Screen { @builtin(position) at: vec4f, @location(0) uv: vec2f }
 
 @fragment fn sky_fs(in: Screen) -> @location(0) vec4f {
   let far = g.back * vec4f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, 1.0, 1.0);
-  return vec4f(sky(normalize(far.xyz / far.w - g.eye.xyz)), 0.0);
+  let dir = normalize(far.xyz / far.w - g.eye.xyz);
+  if (g.look.x > 0.5) { return vec4f(film(real_sky(dir, true)), 0.0); }
+  return vec4f(sky(dir), 0.0);
+}
+
+// Where in the world a pixel of the depth picture is.
+fn spot(pixel: vec2i) -> vec3f {
+  let size = vec2i(textureDimensions(deep));
+  let at = clamp(pixel, vec2i(0), size - 1);
+  let uv = (vec2f(at) + 0.5) / vec2f(size);
+  let p = g.back * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, textureLoad(deep, at, 0).x, 1.0);
+  return p.xyz / p.w;
+}
+
+fn shorter(a: vec3f, b: vec3f) -> vec3f { return select(b, a, dot(a, a) < dot(b, b)); }
+
+// How much of the sky a place sees, from what stands out around it: the closer, the darker (after Alchemy, McGuire 2011).
+@fragment fn corner_fs(in: Screen) -> @location(0) vec4f {
+  let at = vec2i(in.at.xy);
+  let here = spot(at);
+  let to_eye = g.eye.xyz - here;
+  let far = length(to_eye);
+  if (textureLoad(deep, at, 0).x >= 1.0) { return vec4f(1.0, far, 0.0, 1.0); }
+  // The nearer neighbor lies on the same surface.
+  let dx = shorter(here - spot(at - vec2i(1, 0)), spot(at + vec2i(1, 0)) - here);
+  let dy = shorter(here - spot(at - vec2i(0, 1)), spot(at + vec2i(0, 1)) - here);
+  let across = cross(dx, dy);
+  let n = normalize(across) * sign(dot(across, to_eye));
+  let reach = g.look.y;
+  let wide = reach / far * 0.5 * f32(textureDimensions(deep).y) * length(vec3f(g.view[0].y, g.view[1].y, g.view[2].y));
+  let first = scatter(in.at.xy) * 2.0 * PI;
+  var sum = 0.0;
+  for (var i = 0; i < 12; i++) {
+    let around = first + f32(i) * 2.39996;
+    let to = spot(at + vec2i(vec2f(cos(around), sin(around)) * (f32(i) + 0.7) / 12.0 * wide)) - here;
+    let long = dot(to, to);
+    sum += max(dot(to, n) - 0.0015 * far, 0.0) / (long + 0.01 * reach * reach) * max(1.0 - long / (reach * reach), 0.0);
+  }
+  return vec4f(max(1.0 - sum * reach / 12.0 * 2.6, 0.0), far, 0.0, 1.0);
+}
+
+// The noise has a size of four pixels, so the mean of 16 has none. Other surfaces do not count.
+@fragment fn smooth_fs(in: Screen) -> @location(0) vec4f {
+  let most = vec2i(textureDimensions(corners)) - 1;
+  let far = textureLoad(corners, vec2i(in.at.xy), 0).y;
+  var sum = vec2f(0.0);
+  for (var i = 0; i < 16; i++) {
+    let c = textureLoad(corners, clamp(vec2i(in.at.xy) + vec2i(i & 3, i >> 2u) - 1, vec2i(0), most), 0);
+    sum += vec2f(c.x, 1.0) * max(0.0001, 1.0 - abs(c.y - far) / far * 40.0);
+  }
+  return vec4f(sum.x / sum.y, far, 0.0, 1.0);
 }
 
 @group(0) @binding(0) var source: texture_2d<f32>;

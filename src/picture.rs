@@ -4,6 +4,7 @@
 use crate::mesh;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
 use crate::text::{Flat, HIGH, wrap};
+use crate::texture::{Layers, MOST};
 use crate::world::{Body, Game, Hud, Paint, Value, fill, linear};
 use rapier3d::glamx::camera::rh::{proj::directx, view::look_at_mat4};
 use rapier3d::glamx::{Mat4, Quat, Vec3, Vec4};
@@ -123,7 +124,7 @@ fn view(eye: Vec3, target: Vec3, size: (u32, u32)) -> Mat4 {
 /// The shapes of a game, as a graphics card wants them.
 #[derive(Default)]
 pub struct Shapes {
-    /// Place, normal, color and skin of each corner: 14 numbers.
+    /// Place, normal, color, skin and picture of each corner: 16 numbers.
     pub corners: Vec<f32>,
     /// Three for each triangle.
     pub indices: Vec<u32>,
@@ -131,14 +132,16 @@ pub struct Shapes {
     pub meshes: Vec<Range<u32>>,
     /// Half the height of each kind.
     half: Vec<f32>,
+    pub layers: Layers,
 }
 
 impl Shapes {
     pub fn new(game: &Game) -> Self {
-        let mut s = Self { half: sizes(game).iter().map(|s| s.y).collect(), ..Self::default() };
+        let mut s =
+            Self { half: sizes(game).iter().map(|s| s.y).collect(), layers: Layers::new(&game.textures), ..Self::default() };
         for m in game.kinds.iter().map(|k| k.mesh()).chain(mesh::shape("box 1 1 1").map(Cow::Owned)) {
-            let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 14);
-            s.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin]).flatten());
+            let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 16);
+            s.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
             s.indices.extend(m.indices.iter().map(|i| i + base));
             s.meshes.push(from..s.indices.len() as u32);
         }
@@ -262,6 +265,10 @@ pub struct Globals {
     pub sky: [f32; 4],
     pub sunlight: [f32; 4],
     pub lights: [[f32; 8]; MOST_LIGHTS],
+    /// 1 for the real style, and how far from a corner it is darker.
+    pub look: [f32; 4],
+    /// How wide each texture is in the world.
+    pub tiles: [f32; MOST],
 }
 
 fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4) -> Globals {
@@ -303,6 +310,8 @@ fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4
         // Starts again after some hours, before the steps between two seconds get too large.
         sunlight: four(w.show.scene(game, 1, now).into(), (now % 1_000_000) as f32 / 60.0),
         lights,
+        look: [f32::from(u8::from(game.look.real)), (eye - target).length() * 0.1, 0.0, 0.0],
+        tiles: std::array::from_fn(|i| game.textures.get(i).map_or(1.0, |t| t.size)),
     }
 }
 

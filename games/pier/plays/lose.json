@@ -1,0 +1,1 @@
+{ "input": "hold right 62", "until": "lost != \"\"" }

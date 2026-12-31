@@ -22,6 +22,8 @@ pub struct Vertex {
     pub color: [f32; 4],
     /// Glow (below 0 for that of the thing), pattern, rough and metal.
     pub skin: [f32; 4],
+    /// The place in the picture of a model.
+    pub uv: [f32; 2],
 }
 
 pub const FOLLOWS: f32 = 1.0;
@@ -32,7 +34,7 @@ const NO_SKIN: [f32; 4] = [-1.0, 0.0, 1.0, 0.0];
 
 impl Vertex {
     pub fn new(at: [f32; 3], normal: [f32; 3], [r, g, b]: [f32; 3]) -> Self {
-        Self { at, normal, color: [r, g, b, FOLLOWS], skin: NO_SKIN }
+        Self { at, normal, color: [r, g, b, FOLLOWS], skin: NO_SKIN, uv: [0.0; 2] }
     }
 }
 
@@ -181,7 +183,7 @@ fn hull(corners: &[[f32; 3]], faces: &[&[usize]]) -> Mesh {
     for face in faces {
         let base = m.vertices.len() as u32;
         let normal = unit(cross(sub(corners[face[1]], corners[face[0]]), sub(corners[face[2]], corners[face[0]])));
-        m.vertices.extend(face.iter().map(|&i| Vertex { at: corners[i], normal, color: PLAIN, skin: NO_SKIN }));
+        m.vertices.extend(face.iter().map(|&i| Vertex { at: corners[i], normal, color: PLAIN, skin: NO_SKIN, uv: [0.0; 2] }));
         for i in 1..face.len() as u32 - 1 {
             m.indices.extend([base, base + i, base + i + 1]);
         }
@@ -253,7 +255,7 @@ fn ring(radius: f32, width: f32) -> Mesh {
         // A little less than all the way, or the shader could not tell the end from the beginning.
         let (sin, cos) = sin_cos(s as f32 / (SEGMENTS * 2) as f32 * TAU * 0.99999);
         for r in [radius - width / 2.0, radius + width / 2.0] {
-            m.vertices.push(Vertex { at: [r * sin, 0.0, -r * cos], normal: [0.0, 1.0, 0.0], color, skin: NO_SKIN });
+            m.vertices.push(Vertex { at: [r * sin, 0.0, -r * cos], normal: [0.0, 1.0, 0.0], color, skin: NO_SKIN, uv: [0.0; 2] });
         }
         if s > 0 {
             let to = m.vertices.len() as u32;
@@ -284,7 +286,7 @@ fn lathe(profile: &[[f32; 4]]) -> Mesh {
             // The last column lands exactly on the first, so the seam cannot open.
             let (sin, cos) = sin_cos((s % SEGMENTS) as f32 / SEGMENTS as f32 * TAU);
             let (at, normal) = ([r * sin, *y, r * cos], [out * sin, *up, out * cos]);
-            m.vertices.push(Vertex { at, normal, color: PLAIN, skin: NO_SKIN });
+            m.vertices.push(Vertex { at, normal, color: PLAIN, skin: NO_SKIN, uv: [0.0; 2] });
         }
     }
     let row = SEGMENTS as u32 + 1;

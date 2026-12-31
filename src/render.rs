@@ -4,6 +4,7 @@
 pub use crate::picture::{Extra, button_at, camera};
 use crate::picture::{Globals, Picture, SHADOW_SIZE, Shapes};
 use crate::sim::World;
+use crate::texture::Layers;
 use crate::world::Game;
 use wgpu::*;
 
@@ -23,6 +24,12 @@ struct Canvas {
     light_many: TextureView,
     light: TextureView,
     depth: TextureView,
+    deep: TextureView,
+    noisy: TextureView,
+    corners: TextureView,
+    to_noisy: BindGroup,
+    to_corners: BindGroup,
+    thing_groups: [BindGroup; 3],
     bright: TextureView,
     bloom: TextureView,
     picture: Texture,
@@ -41,7 +48,14 @@ pub struct Renderer {
     globals: Buffer,
     shadow: TextureView,
     sampler: Sampler,
+    compare: Sampler,
+    tile_sampler: Sampler,
+    /// The textures of the game: their colors, and their reliefs.
+    layers: [TextureView; 2],
     shadow_pipe: RenderPipeline,
+    deep_pipe: RenderPipeline,
+    corner_pipe: RenderPipeline,
+    smooth_pipe: RenderPipeline,
     thing_pipe: RenderPipeline,
     hide_pipe: RenderPipeline,
     clear_pipe: RenderPipeline,
@@ -52,9 +66,7 @@ pub struct Renderer {
     rect_pipe: RenderPipeline,
     copy_pipe: RenderPipeline,
     shadow_group: BindGroup,
-    thing_group: BindGroup,
-    hide_group: BindGroup,
-    clear_group: BindGroup,
+    deep_group: BindGroup,
     sky_group: BindGroup,
     shapes: Shapes,
     corners: Buffer,
@@ -95,6 +107,36 @@ fn texture(d: &Device, (width, height): (u32, u32), format: TextureFormat, sampl
     })
 }
 
+/// Puts textures on the graphics card: their colors, and their reliefs.
+fn layers(d: &Device, queue: &Queue, all: &Layers) -> [TextureView; 2] {
+    [(&all.color, TextureFormat::Rgba8UnormSrgb), (&all.relief, TextureFormat::Rgba8Unorm)].map(|(bytes, format)| {
+        let of =
+            |side: usize| Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: all.count.max(1) as u32 };
+        let side = all.side.max(1);
+        let t = d.create_texture(&TextureDescriptor {
+            label: None,
+            size: of(side),
+            mip_level_count: side.ilog2() + 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let mut rest = &bytes[..];
+        for level in 0..t.mip_level_count() {
+            let side = side >> level;
+            let Some((now, after)) = rest.split_at_checked(side * side * 4 * all.count.max(1)) else { break };
+            let row = Some(side as u32);
+            let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: row.map(|r| r * 4), rows_per_image: row };
+            queue.write_texture(TexelCopyTextureInfo { mip_level: level, ..t.as_image_copy() }, now, layout, of(side));
+            rest = after;
+        }
+        t.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
+    })
+}
+
 fn buffer(d: &Device, size: usize, usage: BufferUsages) -> Buffer {
     let size = size.max(64).next_multiple_of(4) as u64;
     d.create_buffer(&BufferDescriptor { label: None, size, usage: usage | BufferUsages::COPY_DST, mapped_at_creation: false })
@@ -123,9 +165,9 @@ impl Renderer {
             source: ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
         let corner = VertexBufferLayout {
-            array_stride: 56,
+            array_stride: 64,
             step_mode: VertexStepMode::Vertex,
-            attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32x3, 6 => Float32x4, 7 => Float32x4],
+            attributes: &vertex_attr_array![0 => Float32x3, 1 => Float32x3, 6 => Float32x4, 7 => Float32x4, 8 => Float32x2],
         };
         let thing = VertexBufferLayout {
             array_stride: 64,
@@ -162,7 +204,7 @@ impl Renderer {
                     depth_write_enabled: Some(vs != "screen_vs"),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
-                    bias: DepthBiasState { slope_scale: if fs.is_none() { 2.0 } else { 0.0 }, ..Default::default() },
+                    bias: DepthBiasState { slope_scale: if vs == "shadow_vs" { 2.0 } else { 0.0 }, ..Default::default() },
                 }),
                 multisample: MultisampleState {
                     count: if deep.is_some() && fs.is_some() { SAMPLES } else { 1 },
@@ -179,6 +221,9 @@ impl Renderer {
             })
         };
         let shadow_pipe = make("shadow_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
+        let deep_pipe = make("deep_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
+        let corner_pipe = make("screen_vs", Some("corner_fs"), LIGHT, &[], None, None);
+        let smooth_pipe = make("screen_vs", Some("smooth_fs"), LIGHT, &[], None, None);
         let thing_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::Less), None);
         // The opacity mixes the colors. How much belongs in the bloom comes from the blend constant, set for each thing.
         let clear = BlendState {
@@ -201,13 +246,20 @@ impl Renderer {
         let linear = SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..Default::default() };
         let sampler = device.create_sampler(&linear);
         let compare = device.create_sampler(&SamplerDescriptor { compare: Some(CompareFunction::LessEqual), ..linear });
+        // Textures repeat, and stay sharp on a floor that goes far away.
+        let repeat = AddressMode::Repeat;
+        let tile_sampler = device.create_sampler(&SamplerDescriptor {
+            address_mode_u: repeat,
+            address_mode_v: repeat,
+            mipmap_filter: MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..linear
+        });
         let shadow_group = group(&device, &shadow_pipe, &[(0, globals.as_entire_binding())]);
         let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
-        let [thing_group, hide_group, clear_group] = [&thing_pipe, &hide_pipe, &clear_pipe].map(|pipe| {
-            let (map, compare) = (BindingResource::TextureView(&shadow), BindingResource::Sampler(&compare));
-            group(&device, pipe, &[(0, globals.as_entire_binding()), (1, map), (2, compare)])
-        });
+        let deep_group = group(&device, &deep_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
+        let empty_layers = layers(&device, &queue, &Default::default());
         let mut r = Self {
             corners: empty(BufferUsages::VERTEX),
             indices: empty(BufferUsages::INDEX),
@@ -222,7 +274,13 @@ impl Renderer {
             globals,
             shadow,
             sampler,
+            compare,
+            tile_sampler,
+            layers: empty_layers,
             shadow_pipe,
+            deep_pipe,
+            corner_pipe,
+            smooth_pipe,
             thing_pipe,
             hide_pipe,
             clear_pipe,
@@ -233,9 +291,7 @@ impl Renderer {
             rect_pipe,
             copy_pipe,
             shadow_group,
-            thing_group,
-            hide_group,
-            clear_group,
+            deep_group,
             sky_group,
         };
         r.load(game);
@@ -251,6 +307,9 @@ impl Renderer {
     /// Takes over the shapes of a game. Call it again when the game's files change.
     pub fn load(&mut self, game: &Game) {
         self.shapes = Shapes::new(game);
+        // They are on the graphics card then, and need no more room here.
+        self.layers = layers(&self.device, &self.queue, &std::mem::take(&mut self.shapes.layers));
+        self.canvas = None;
         let (corners, indices) = (&self.shapes.corners, &self.shapes.indices);
         self.corners = buffer(&self.device, corners.len() * 4, BufferUsages::VERTEX);
         self.indices = buffer(&self.device, indices.len() * 4, BufferUsages::INDEX);
@@ -266,6 +325,9 @@ impl Renderer {
         let make = |size, format, samples, usage| texture(d, size, format, samples, usage).create_view(&Default::default());
         let (read, small) = (TextureUsages::TEXTURE_BINDING, ((BLOOM_HEIGHT * size.0 / size.1).max(1), BLOOM_HEIGHT));
         let light = make(size, LIGHT, 1, read);
+        // Corners are soft, so half as many pixels do.
+        let less = ((size.0 / 2).max(1), (size.1 / 2).max(1));
+        let (deep, noisy, corners) = (make(less, DEPTH, 1, read), make(less, LIGHT, 1, read), make(less, LIGHT, 1, read));
         let bright = make(small, LIGHT, 1, read);
         let bloom = make(small, LIGHT, 1, read);
         let picture = texture(d, size, PICTURE, 1, read | TextureUsages::COPY_SRC);
@@ -277,6 +339,20 @@ impl Renderer {
             size,
             light_many: make(size, LIGHT, SAMPLES, TextureUsages::empty()),
             depth: make(size, DEPTH, SAMPLES, TextureUsages::empty()),
+            to_noisy: group(
+                d,
+                &self.corner_pipe,
+                &[(0, self.globals.as_entire_binding()), (4, BindingResource::TextureView(&deep))],
+            ),
+            to_corners: group(d, &self.smooth_pipe, &[(3, BindingResource::TextureView(&noisy))]),
+            thing_groups: [&self.thing_pipe, &self.hide_pipe, &self.clear_pipe].map(|pipe| {
+                let (map, compare) = (BindingResource::TextureView(&self.shadow), BindingResource::Sampler(&self.compare));
+                let corners = BindingResource::TextureView(&corners);
+                let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
+                let tiles = BindingResource::Sampler(&self.tile_sampler);
+                let globals = self.globals.as_entire_binding();
+                group(d, pipe, &[(0, globals), (1, map), (2, compare), (3, corners), (5, color), (6, relief), (7, tiles)])
+            }),
             to_bright: from(&self.bright_pipe, &light),
             to_bloom: from(&self.blur_pipe, &bright),
             to_copy: from(&self.copy_pipe, &view),
@@ -290,6 +366,9 @@ impl Renderer {
                 ],
             ),
             light,
+            deep,
+            noisy,
+            corners,
             bright,
             bloom,
             picture,
@@ -327,14 +406,24 @@ impl Renderer {
                 pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, which.clone());
             }
         };
+        // Only the real style darkens corners.
+        let passes = if game.look.real { 2 } else { 1 };
+        for (to, pipe, group) in
+            [(&self.shadow, &self.shadow_pipe, &self.shadow_group), (&c.deep, &self.deep_pipe, &self.deep_group)]
+                .into_iter()
+                .take(passes)
         {
             let mut pass = work.begin_render_pass(&RenderPassDescriptor {
-                depth_stencil_attachment: depth(&self.shadow, StoreOp::Store),
+                depth_stencil_attachment: depth(to, StoreOp::Store),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.shadow_pipe);
-            pass.set_bind_group(0, &self.shadow_group, &[]);
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, group, &[]);
             all(&mut pass);
+        }
+        if game.look.real {
+            full(&mut work, &self.corner_pipe, &c.to_noisy, &c.noisy);
+            full(&mut work, &self.smooth_pipe, &c.to_corners, &c.corners);
         }
         {
             let mut pass = work.begin_render_pass(&RenderPassDescriptor {
@@ -343,14 +432,14 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(&self.thing_pipe);
-            pass.set_bind_group(0, &self.thing_group, &[]);
+            pass.set_bind_group(0, &c.thing_groups[0], &[]);
             all(&mut pass);
             pass.set_pipeline(&self.sky_pipe);
             pass.set_bind_group(0, &self.sky_group, &[]);
             pass.draw(0..3, 0..1);
             for (kind, which, glow) in &p.clear {
                 pass.set_blend_constant(Color { a: f64::from(*glow), ..Color::TRANSPARENT });
-                for (pipe, group) in [(&self.hide_pipe, &self.hide_group), (&self.clear_pipe, &self.clear_group)] {
+                for (pipe, group) in [(&self.hide_pipe, &c.thing_groups[1]), (&self.clear_pipe, &c.thing_groups[2])] {
                     pass.set_pipeline(pipe);
                     pass.set_bind_group(0, group, &[]);
                     pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, *which..which + 1);

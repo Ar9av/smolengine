@@ -1,6 +1,8 @@
 //! Reads `.glb` files into plain triangles. What it cannot show, it refuses by name instead of drawing something else.
 
 use crate::mesh::{Mesh, Vertex};
+use crate::texture::{self, Texture};
+use crate::world::TEXTURES;
 use rapier3d::glamx::{Mat3, Mat4, Quat, Vec3};
 use serde_json::Value as Json;
 
@@ -32,6 +34,7 @@ impl File<'_> {
         }
         let parts = match a["type"].as_str() {
             Some("SCALAR") => 1,
+            Some("VEC2") => 2,
             Some("VEC3") => 3,
             Some("VEC4") => 4,
             _ => 0,
@@ -74,7 +77,23 @@ impl File<'_> {
         Ok(out)
     }
 
-    fn primitive(&self, p: &Json, place: Mat4, out: &mut Mesh, read: &mut usize) -> Result<(), String> {
+    /// A picture in the file, by what a material says about it.
+    fn picture(&self, which: &Json) -> Result<Option<Vec<u8>>, String> {
+        if which.is_null() {
+            return Ok(None);
+        }
+        let image = &self.json["images"][whole(&self.json["textures"][whole(&which["index"])]["source"])];
+        if image["bufferView"].is_null() {
+            return Err("its pictures are in other files: export it as one .glb".into());
+        }
+        let view = &self.json["bufferViews"][whole(&image["bufferView"])];
+        let from = whole(&view["byteOffset"]);
+        let bytes = self.data.get(from..from.saturating_add(whole(&view["byteLength"]))).ok_or("it is cut off or broken")?;
+        texture::check(bytes).map_err(|e| format!("a picture in it: {e}"))?;
+        Ok(Some(bytes.to_vec()))
+    }
+
+    fn primitive(&self, p: &Json, place: Mat4, out: &mut Mesh, read: &mut usize, pictures: &mut Pictures) -> Result<(), String> {
         if p["mode"].as_u64().unwrap_or(4) != 4 {
             return Err("it has lines, points or strips, and only triangles can be drawn".into());
         }
@@ -99,8 +118,34 @@ impl File<'_> {
         let list = |name: &str| Some(&p["attributes"][name]).filter(|v| fits(v));
         let normals = list("NORMAL").map(|v| self.numbers::<3>(v)).transpose()?;
         let tints = list("COLOR_0").map(|v| self.numbers::<3>(v)).transpose()?;
-        let paint = &self.json["materials"][p["material"].as_u64().map_or(usize::MAX, |m| m as usize)];
-        let paint = floats(&paint["pbrMetallicRoughness"]["baseColorFactor"], [1.0; 4]);
+        let which = p["material"].as_u64().map_or(usize::MAX, |m| m as usize);
+        let material = &self.json["materials"][which];
+        let surface = &material["pbrMetallicRoughness"];
+        let paint = floats(&surface["baseColorFactor"], [1.0; 4]);
+        let infos = [&surface["baseColorTexture"], &material["normalTexture"], &surface["metallicRoughnessTexture"]];
+        // All pictures of a material lie in the same way, as in the first of them.
+        let first = infos.into_iter().find(|i| !i.is_null());
+        let uvs = match first.map(|i| &p["attributes"][format!("TEXCOORD_{}", whole(&i["texCoord"]))]) {
+            Some(v) if fits(v) => Some(self.numbers::<2>(v)?),
+            _ => None,
+        };
+        let moved = &first.unwrap_or(&Json::Null)["extensions"]["KHR_texture_transform"];
+        let (by, scale) = (floats(&moved["offset"], [0.0; 2]), floats(&moved["scale"], [1.0; 2]));
+        let skin = if uvs.is_none() {
+            None
+        } else {
+            let at = match pictures.iter().position(|p| p.0 == which) {
+                Some(at) => at,
+                None if pictures.len() >= texture::MOST => return Err(format!("it has more than {} textures", texture::MOST)),
+                None => {
+                    let [color, normal, rough] = infos.map(|i| self.picture(i));
+                    pictures.push((which, Texture { files: [color?, normal?, rough?], size: 0.0 }));
+                    pictures.len() - 1
+                }
+            };
+            let much = |name: &str| surface[name].as_f64().map_or(1.0, |v| v.clamp(0.0, 1.0) as f32);
+            Some([-1.0, TEXTURES + at as f32, much("roughnessFactor"), much("metallicFactor")])
+        };
         let turn = Mat3::from_mat4(place);
         // A mirrored part would show its inside.
         let mirrored = turn.determinant() < 0.0;
@@ -110,7 +155,9 @@ impl File<'_> {
             let tint = tints.as_ref().map_or([1.0; 3], |t| t[i]);
             let normal = normals.as_ref().map_or(Vec3::Y, |n| (lean * Vec3::from(n[i])).normalize_or_zero());
             let at = place.transform_point3(Vec3::from(at[i])).to_array();
-            Vertex::new(at, normal.to_array(), [0, 1, 2].map(|c| tint[c] * paint[c]))
+            let v = Vertex::new(at, normal.to_array(), [0, 1, 2].map(|c| tint[c] * paint[c]));
+            let uv = uvs.as_ref().map_or([0.0; 2], |u| [0, 1].map(|c| u[i][c] * scale[c] + by[c]));
+            Vertex { skin: skin.unwrap_or(v.skin), uv, ..v }
         };
         if out.indices.len() + order.len() > MOST_CORNERS * 6 {
             return Err(format!("it is too detailed: the limit is {} triangles", MOST_CORNERS * 2));
@@ -142,8 +189,11 @@ impl File<'_> {
     }
 }
 
-/// All triangles of a `.glb` file, as large as they are in it.
-pub fn read(bytes: &[u8]) -> Result<Mesh, String> {
+/// The textures so far, each with the number of its material.
+type Pictures = Vec<(usize, Texture)>;
+
+/// All triangles of a `.glb` file, as large as they are in it, and its textures.
+pub fn read(bytes: &[u8]) -> Result<(Mesh, Vec<Texture>), String> {
     let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     if !bytes.starts_with(b"glTF") || word(4) != Some(2) {
         return Err("this is not a .glb file (glTF 2, all in one file)".into());
@@ -160,7 +210,7 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, String> {
     if !j["buffers"][0]["uri"].is_null() {
         return Err("its data is in another file: export it as one .glb".into());
     }
-    let mut out = Mesh::default();
+    let (mut out, mut pictures) = (Mesh::default(), Pictures::new());
     let nodes = |v: &Json| v.as_array().into_iter().flatten().map(whole).collect::<Vec<_>>();
     let mut left: Vec<(usize, Mat4)> =
         nodes(&j["scenes"][whole(&j["scene"])]["nodes"]).into_iter().map(|n| (n, Mat4::IDENTITY)).collect();
@@ -185,13 +235,13 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, String> {
         let place = above * own;
         left.extend(nodes(&node["children"]).into_iter().map(|c| (c, place)));
         for p in parts.into_iter().flatten() {
-            file.primitive(p, place, &mut out, &mut read)?;
+            file.primitive(p, place, &mut out, &mut read, &mut pictures)?;
         }
     }
     if out.indices.is_empty() {
         return Err("there is nothing to draw in it".into());
     }
-    Ok(out)
+    Ok((out, pictures.into_iter().map(|p| p.1).collect()))
 }
 
 /// The lowest and highest corner.

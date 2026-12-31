@@ -193,10 +193,14 @@ pub extern "C" fn text() -> *const usize {
     list(OUTPUT.with_borrow(|t| at(t.as_bytes())).to_vec())
 }
 
-/// The corners and triangles of all shapes.
+/// The corners and triangles of all shapes, then the textures: how wide, how many, and where their colors and reliefs are.
 #[unsafe(no_mangle)]
 pub extern "C" fn shapes() -> *const usize {
-    list(with(|p| [at(&p.shapes.corners), at(&p.shapes.indices)].concat()))
+    list(with(|p| {
+        let l = &p.shapes.layers;
+        let pictures = [l.side, l.count, at(&l.color)[0], at(&l.relief)[0]];
+        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures].concat()
+    }))
 }
 
 /// The samples of a sound.
