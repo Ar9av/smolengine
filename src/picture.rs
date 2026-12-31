@@ -6,7 +6,7 @@ use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
 use crate::text::{Flat, HIGH, wrap};
 use crate::world::{Body, Game, Hud, Paint, Value, fill, linear};
 use rapier3d::glamx::camera::rh::{proj::directx, view::look_at_mat4};
-use rapier3d::glamx::{Mat4, Vec3, Vec4};
+use rapier3d::glamx::{Mat4, Quat, Vec3, Vec4};
 use rapier3d::math::Rotation;
 use std::borrow::Cow;
 use std::ops::Range;
@@ -56,16 +56,17 @@ fn squashed(t: &Thing, now: u32) -> [f32; 2] {
     [1.0 / up.sqrt(), up]
 }
 
-/// Where the parts of a burst are, how large, and how much they still shine.
-fn sparks((from, at, _): (u32, [f32; 3], usize), now: u32) -> impl Iterator<Item = (Vec3, f32)> {
-    let age = now.saturating_sub(from) as f32 / 60.0;
+/// Where the parts of a burst are, how they are turned, and how much they still shine.
+fn sparks((from, at, _): (u32, [f32; 3], usize), now: u32) -> impl Iterator<Item = (Vec3, Quat, f32)> {
+    // They do not start in one lump.
+    let age = now.saturating_sub(from) as f32 / 60.0 + 0.07;
     let left = 1.0 - now.saturating_sub(from) as f32 / SPARKS as f32;
     (0..if left > 0.0 { SPARKS_EACH } else { 0 }).map(move |i| {
         let h = hash(&[from.to_le_bytes(), at[0].to_le_bytes(), i.to_le_bytes()].concat());
         let part = |n: u32| (h >> (n * 16) & 0xffff) as f32 / 65535.0;
         let (turn, up) = (part(0) * std::f32::consts::TAU, part(1) * 1.6 - 0.6);
         let way = Vec3::new(turn.cos(), up, turn.sin()).normalize() * (1.5 + 3.5 * part(2)) + Vec3::Y * 1.5;
-        (Vec3::from(at) + way * age - Vec3::Y * 4.0 * age * age, left)
+        (Vec3::from(at) + way * age - Vec3::Y * 4.0 * age * age, Quat::from_scaled_axis(way * (1.0 + 2.0 * age)), left)
     })
 }
 
@@ -195,24 +196,24 @@ impl Picture {
         let from = things.len() as u32 / 16;
         for burst in &w.show.bursts {
             let [r, g, b] = linear(game.kinds[burst.2].paint.color);
-            for (at, left) in sparks(*burst, now) {
+            for (at, turn, left) in sparks(*burst, now) {
                 things.extend([
                     at.x,
                     at.y,
                     at.z,
                     1.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    1.0,
+                    turn.x,
+                    turn.y,
+                    turn.z,
+                    turn.w,
                     r,
                     g,
                     b,
                     2.5 * left,
                     1.0,
                     0.0,
-                    0.13 * left,
-                    0.13 * left,
+                    0.1 * left,
+                    0.1 * left,
                 ]);
             }
         }
@@ -437,7 +438,7 @@ fn end(game: &Game, w: &World, (wide, high): (f32, f32), extra: &Extra, flat: &m
     let lines = if more.trim().is_empty() { Vec::new() } else { wrap(&more, (most / flat.width("n")) as usize) };
     let (step, pill) = (HIGH * flat.dot, 18.0 * small);
     let all = 7.0 * large + 6.0 * small + lines.len() as f32 * step + 6.0 * small + pill;
-    flat.rect(0.0, 0.0, wide, high, [0.01, 0.01, 0.03, 0.55]);
+    flat.rect(0.0, 0.0, wide, high, [0.01, 0.01, 0.03, 0.7]);
     let mut y = ((high - all) / 2.0).round();
     let line = |flat: &mut Flat, dot: f32, y: f32, text: &str, color| {
         flat.dot = dot;

@@ -33,7 +33,7 @@ struct Thing {
 }
 
 struct Lit {
-  @builtin(position) screen: vec4f,
+  @invariant @builtin(position) screen: vec4f,
   @location(0) world: vec3f,
   @location(1) normal: vec3f,
   @location(2) local: vec3f,

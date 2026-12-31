@@ -212,10 +212,15 @@ function draw() {
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.CONSTANT_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.enable(gl.CULL_FACE);
     gl.depthMask(true);
-    gl.depthFunc(gl.LESS);
     gl.bindVertexArray(buffers.solid);
     gl.useProgram(pipes.thing);
-    some(solid, count, (glow) => gl.blendColor(0, 0, 0, glow));
+    // Only the front of a thing is seen through, not its other parts inside it, so the front is found first.
+    for (let i = solid; i < count; i++) {
+      for (const paint of [false, true]) {
+        gl.colorMask(paint, paint, paint, paint);
+        some(i, i + 1, (glow) => gl.blendColor(0, 0, 0, glow));
+      }
+    }
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.BLEND);
   }

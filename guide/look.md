@@ -49,7 +49,11 @@ What makes the difference:
 - A floor with a pattern that goes past the edges of the picture, and things around the place where one plays.
 - Everything that matters is made of 3 to 8 `parts` in 2 or 3 colors. What one plays is bright and at least a tenth of the picture high: move the camera closer.
 - Danger and progress shown at the thing itself, with a ring or a color, not only as text.
-- At night: a dark blue `sky`, `sunlight` around `#3a4a78` so that nothing gets lost, and warm lights that overlap. By day leave `sunlight` alone.
+- At night: a dark blue `sky`, `sunlight` around `#3a4a78` so that nothing gets lost, and warm lights that overlap. Orange light, `#ffb060`, on stone that is a little red or violet, `#8a7884`, looks warm; yellow light on brown or gray stone looks like mud. By day leave `sunlight` alone.
+- From a high camera one sees the tops. A lamp's cap must be narrower than its bulb, and a hat narrower than the shoulders; put faces high and toward the camera. A body is wider at the bottom, a head clearly smaller, each in its own color.
+- `glow` over 0.4 takes away the shading, so only small parts such as eyes, bulbs and windows get more.
+- Hints at the `bottom`, where they hide nothing that matters.
+- Look at one moment large with `--at` before it is finished: can you tell at once what each thing is?
 
 ## The scene: `look` in game.json
 
@@ -85,7 +89,7 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 
 A level can give one thing its own first seven. Rules read and set them too: `me.color = "#ff5a5a"; me.glow = 3; me.opacity -= 0.02; me.arc = me.fill;`
 
-`parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up.
+`parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. `at` is the middle of every shape, also of a dome, which is as high as its radius: on a `cylinder .5 .6` at 0, a `dome .5` sits at 0.3 + 0.25 = 0.55. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up.
 
 ## Models
 

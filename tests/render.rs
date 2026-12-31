@@ -121,6 +121,21 @@ fn glow_light_and_fog_do_what_they_say() {
 }
 
 #[test]
+fn what_one_can_see_through_does_not_show_its_own_insides() {
+    let see = |inside: &str| {
+        let ghost = format!(
+            r##""ghost": {{ "shape": "box 2 2 2", "color": "#ff0000", "glow": 0.5, "opacity": 0.5, "body": "none", "parts": [
+                {inside} {{ "shape": "box 2 2 2" }}] }}"##
+        );
+        look(&game(r##", "sky": "#0000ff""##, &ghost, r#"{ "kind": "ghost", "at": [0, 0, 0] }"#, ""), &Extra::default())
+    };
+    let (Some(one), Some(two)) = (see(""), see(r#"{ "shape": "box 1 1 1" },"#)) else { return };
+    let ([r, _, b], [r2, _, b2]) = (one.at(0.5, 0.5), two.at(0.5, 0.5));
+    assert!(b > 60 && r > 60, "the sky shows through: {r} {b}");
+    assert!((r - r2).abs() < 4 && (b - b2).abs() < 4, "a part inside shows: {r} {b} against {r2} {b2}");
+}
+
+#[test]
 fn the_hud_labels_and_mistakes_are_drawn() {
     let blank = game(r##", "sky": "#000000""##, BOX, r#"{ "kind": "red", "at": [0, 0, 0] }"#, "");
     let score = game(

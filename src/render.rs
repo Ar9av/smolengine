@@ -32,6 +32,9 @@ struct Canvas {
     to_copy: BindGroup,
 }
 
+/// Mixes nothing into the picture.
+const NOTHING: BlendState = BlendState::REPLACE;
+
 pub struct Renderer {
     pub device: Device,
     pub queue: Queue,
@@ -40,6 +43,7 @@ pub struct Renderer {
     sampler: Sampler,
     shadow_pipe: RenderPipeline,
     thing_pipe: RenderPipeline,
+    hide_pipe: RenderPipeline,
     clear_pipe: RenderPipeline,
     sky_pipe: RenderPipeline,
     bright_pipe: RenderPipeline,
@@ -49,6 +53,7 @@ pub struct Renderer {
     copy_pipe: RenderPipeline,
     shadow_group: BindGroup,
     thing_group: BindGroup,
+    hide_group: BindGroup,
     clear_group: BindGroup,
     sky_group: BindGroup,
     shapes: Shapes,
@@ -140,7 +145,9 @@ impl Renderer {
                     buffers: &[Option<VertexBufferLayout>],
                     deep: Option<CompareFunction>,
                     blend: Option<BlendState>| {
-            let target = [Some(ColorTargetState { blend, ..format.into() })];
+            // What gives nothing to the picture only hides what is behind it.
+            let write_mask = if blend == Some(NOTHING) { ColorWrites::empty() } else { ColorWrites::ALL };
+            let target = [Some(ColorTargetState { blend, write_mask, ..format.into() })];
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs.unwrap_or(vs)),
                 layout: None,
@@ -178,7 +185,9 @@ impl Renderer {
             alpha: BlendComponent { src_factor: BlendFactor::Constant, ..BlendState::ALPHA_BLENDING.alpha },
             ..BlendState::ALPHA_BLENDING
         };
-        let clear_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::Less), Some(clear));
+        // Only the front of a thing is seen through. Its other parts must not show inside it, so the front is found first.
+        let hide_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::Less), Some(NOTHING));
+        let clear_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::LessEqual), Some(clear));
         let sky_pipe = make("screen_vs", Some("sky_fs"), LIGHT, &[], Some(CompareFunction::LessEqual), None);
         let bright_pipe = make("screen_vs", Some("bright_fs"), LIGHT, &[], None, None);
         let blur_pipe = make("screen_vs", Some("blur_fs"), LIGHT, &[], None, None);
@@ -194,7 +203,7 @@ impl Renderer {
         let compare = device.create_sampler(&SamplerDescriptor { compare: Some(CompareFunction::LessEqual), ..linear });
         let shadow_group = group(&device, &shadow_pipe, &[(0, globals.as_entire_binding())]);
         let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
-        let [thing_group, clear_group] = [&thing_pipe, &clear_pipe].map(|pipe| {
+        let [thing_group, hide_group, clear_group] = [&thing_pipe, &hide_pipe, &clear_pipe].map(|pipe| {
             let (map, compare) = (BindingResource::TextureView(&shadow), BindingResource::Sampler(&compare));
             group(&device, pipe, &[(0, globals.as_entire_binding()), (1, map), (2, compare)])
         });
@@ -215,6 +224,7 @@ impl Renderer {
             sampler,
             shadow_pipe,
             thing_pipe,
+            hide_pipe,
             clear_pipe,
             sky_pipe,
             bright_pipe,
@@ -224,6 +234,7 @@ impl Renderer {
             copy_pipe,
             shadow_group,
             thing_group,
+            hide_group,
             clear_group,
             sky_group,
         };
@@ -337,11 +348,13 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipe);
             pass.set_bind_group(0, &self.sky_group, &[]);
             pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.clear_pipe);
-            pass.set_bind_group(0, &self.clear_group, &[]);
             for (kind, which, glow) in &p.clear {
                 pass.set_blend_constant(Color { a: f64::from(*glow), ..Color::TRANSPARENT });
-                pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, *which..which + 1);
+                for (pipe, group) in [(&self.hide_pipe, &self.hide_group), (&self.clear_pipe, &self.clear_group)] {
+                    pass.set_pipeline(pipe);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, *which..which + 1);
+                }
             }
         }
         let picture = c.picture.create_view(&Default::default());
