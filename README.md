@@ -4,7 +4,7 @@
 
 ![Six small games: a candle in a cellar, a biplane, a car on a desert road, falling towers, a marble in a garden, and falling blocks](docs/games.png)
 
-> **Status: early.** You can write, check, film, play and export games. The window is tested on a Mac only, and sound comes out only there. There is no web export yet.
+> **Status: early.** You can write, check, film, play and export games. The window is tested on a Mac only, and sound comes out only there. In a browser, every game runs with WebGL 2, on phones too.
 
 ## The idea
 
@@ -27,7 +27,7 @@ cargo run --release -- play games/starter "hold right 0-5s; tap jump 50" --until
 cargo run --release -- run games/last-light
 ```
 
-`--film` saves six moments of the play as one picture. `run` opens a window: A and D walk, Space jumps, F1 shows names, F5 starts again. Save a file of the game and the window takes it over; a mistake is shown over the game until you repair it.
+`--film` saves six moments of the play as one picture. `run` opens a window: A and D walk, Space jumps, P pauses, M turns the sound off, F1 shows names, F5 starts again. Save a file of the game and the window takes it over; a mistake is shown over the game until you repair it.
 
 Give the program to an agent as MCP tools:
 
@@ -40,6 +40,14 @@ Give a game to people. On a Mac this makes an app, elsewhere a folder with a pro
 
 ```
 smolengine export games/last-light ~/Desktop
+```
+
+Put a game on a web page. The first line builds the player once; the last one makes a folder of 1.1 MB for any web host. Keys, touch, sound, pause and mute come with it, and a play ends in the same world as on a Mac:
+
+```
+rustup target add wasm32-unknown-unknown
+sh web/build.sh
+smolengine export games/last-light page --web
 ```
 
 Play with somebody on another computer. The first line waits, the second goes there, and the game itself comes over the network:

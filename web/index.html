@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Smolengine</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0c0e16; color: #fff; overflow: hidden; font: 16px system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100dvh; }
+  body { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #note { position: fixed; inset: 0; margin: auto; width: fit-content; height: fit-content; max-width: 80vw; padding: 1em; white-space: pre-wrap; background: #0c0e16cc; border-radius: 8px; }
+  button { font: inherit; color: #fff; background: #0006; border: 1px solid #fff8; touch-action: none; }
+  #tools { position: fixed; right: max(10px, env(safe-area-inset-right)); top: 45%; display: grid; gap: 8px; opacity: .55; }
+  #tools button { width: 34px; height: 34px; border-radius: 50%; padding: 0; }
+  #tools .off { text-decoration: line-through; opacity: .6; }
+  #pad, #stick { position: fixed; bottom: max(24px, env(safe-area-inset-bottom)); }
+  #pad { right: max(24px, env(safe-area-inset-right)); display: flex; gap: 14px; }
+  #pad button { width: 84px; height: 84px; border-radius: 50%; }
+  #pad .down { background: #fff5; }
+  #stick { left: max(24px, env(safe-area-inset-left)); width: 130px; height: 130px; border-radius: 50%; background: #0005; border: 1px solid #fff6; }
+  #stick i { position: absolute; inset: 40px; border-radius: 50%; background: #fff8; }
+  @media (hover: hover) and (pointer: fine) { #pad, #stick { display: none !important; } }
+</style>
+<canvas id="game"></canvas>
+<div id="tools"><button id="pause" aria-label="Pause">II</button><button id="mute" aria-label="Sound on or off">&#9835;</button></div>
+<div id="stick" hidden><i></i></div>
+<div id="pad"></div>
+<p id="note" role="alert">Loading&hellip;</p>
+<script type="module" src="player.js"></script>
+</html>

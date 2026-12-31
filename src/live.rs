@@ -3,13 +3,16 @@
 #[cfg(not(target_family = "wasm"))]
 use crate::net::Next;
 use crate::play::{Keys, TICKS_PER_SECOND};
-use crate::sim::{Event, Sim};
+use crate::sim::{Event, Over, Sim};
 use crate::world::{Game, unknown};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// After a pause longer than this, such as a moved window, the game goes on instead of catching up.
 const LONGEST_PAUSE: f64 = 0.1;
+
+/// Ticks after the end before Enter starts again, so that a key of the game that was still down does not do it.
+const REST: u32 = 30;
 
 /// Gives the content of a file in the game's folder.
 pub type Files = Rc<dyn Fn(&str) -> Result<Vec<u8>, String>>;
@@ -35,6 +38,10 @@ pub struct Live {
     pub after: u32,
     /// The control whose button on the screen is down.
     clicked: Option<usize>,
+    pub paused: bool,
+    pub muted: bool,
+    /// Counts everything that could change the picture.
+    moment: u32,
     files: Files,
     /// Another computer in the same game.
     #[cfg(not(target_family = "wasm"))]
@@ -66,6 +73,9 @@ impl Live {
             due: 0.0,
             after: 0,
             clicked: None,
+            paused: false,
+            muted: false,
+            moment: 0,
             files,
             #[cfg(not(target_family = "wasm"))]
             link: None,
@@ -81,6 +91,8 @@ impl Live {
     /// The mouse went down on a button for this control, or up.
     pub fn click(&mut self, control: Option<usize>) {
         let before = self.held();
+        self.moment += 1;
+        self.paused &= control.is_none();
         self.clicked = control;
         self.note_presses(&before);
     }
@@ -93,8 +105,72 @@ impl Live {
         }
     }
 
-    /// A key went down or up. Names are those of `controls` in game.json.
-    pub fn key(&mut self, name: &str, down: bool) {
+    /// Whether time passes together with another computer.
+    fn linked(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        return self.link.is_some();
+        #[cfg(target_family = "wasm")]
+        false
+    }
+
+    /// Stops the time until a key goes down. Two computers cannot, because the other one plays on.
+    pub fn pause(&mut self) {
+        self.paused = !self.linked() && self.sim.world().over.is_none() && self.mistake.is_empty();
+        self.moment += 1;
+    }
+
+    pub fn toggle_pause(&mut self) {
+        if self.paused {
+            self.paused = false;
+            self.moment += 1;
+        } else {
+            self.pause();
+        }
+    }
+
+    /// Plays again after the end.
+    pub fn again(&mut self) {
+        if self.after >= REST {
+            self.restart();
+        }
+    }
+
+    /// The same number as before means the same picture as before.
+    pub fn moment(&self) -> u32 {
+        self.moment
+    }
+
+    /// What to say in the middle of the picture.
+    pub fn banner(&self) -> String {
+        let again = if self.uses("Enter") { "F5" } else { "Enter" };
+        match &self.sim.world().over {
+            _ if self.paused => "Paused".into(),
+            None => String::new(),
+            Some(Over::Won) => format!("You won - {again} plays again"),
+            Some(Over::Lost(why)) => format!("You lost: {why} - {again} plays again"),
+        }
+    }
+
+    fn uses(&self, key: &str) -> bool {
+        self.game.controls.iter().any(|c| c.1.iter().any(|k| k == key))
+    }
+
+    /// A key went down or up. Names are those of `controls` in game.json. True when it means something here.
+    /// Every game has three keys more, unless it uses them itself: P or Escape, M, and Enter after the end.
+    pub fn key(&mut self, name: &str, down: bool) -> bool {
+        self.moment += 1;
+        let used = self.uses(name);
+        if !used {
+            match name {
+                "P" | "Escape" | "M" | "Enter" if !down => {}
+                "P" | "Escape" => self.toggle_pause(),
+                "M" => self.muted = !self.muted,
+                "Enter" => self.again(),
+                _ => return false,
+            }
+            return true;
+        }
+        self.paused &= !down;
         let before = self.held();
         if down {
             self.down.insert(name.to_string());
@@ -102,6 +178,7 @@ impl Live {
             self.down.remove(name);
         }
         self.note_presses(&before);
+        true
     }
 
     /// The window lost the keyboard, so it will not hear when keys go up.
@@ -113,11 +190,15 @@ impl Live {
     /// Lets time pass, and gives what happened in it.
     pub fn advance(&mut self, seconds: f64) -> Vec<Event> {
         let ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
+        if self.paused {
+            return Vec::new();
+        }
         // Screens that show 60 pictures a second are never exact. Without this, some would show no tick and some two.
         let whole = ticks.round().max(1.0);
         self.due += if (ticks - whole).abs() < 0.06 { whole } else { ticks };
         while self.due >= 1.0 {
             self.due -= 1.0;
+            self.moment += 1;
             #[cfg(not(target_family = "wasm"))]
             if self.link.is_some() {
                 let (mut held, pressed) = (self.held(), self.pressed.clone());
@@ -207,12 +288,15 @@ impl Live {
             Err(e) => self.mistake = e.join("\n"),
         }
         self.pressed.clear();
+        self.moment += 1;
+        (self.paused, self.after) = (false, 0);
         // The controls may have other numbers now.
         self.clicked = None;
     }
 
     /// Takes over changed files. With new rules the game goes on where it is; with a new game.json the level starts again.
     pub fn edit(&mut self, json: &str, rules: &str) {
+        self.moment += 1;
         let game = match Game::open(json, rules, &*self.files) {
             Ok(game) => Rc::new(game),
             Err(e) => {
@@ -334,5 +418,45 @@ mod tests {
         assert_eq!(l.sim.world().level, 1, "in the same level");
         l.edit(&JSON.replace("\"b\"", "\"c\""), RULES);
         assert_eq!(l.mistake, "");
+    }
+
+    #[test]
+    fn every_game_can_pause_be_silent_and_start_again() {
+        let mut l = Live::new(JSON, RULES, None).unwrap();
+        let tap = |l: &mut Live, key: &str| {
+            let used = l.key(key, true);
+            l.key(key, false);
+            used
+        };
+        l.advance(TICK);
+        assert!(tap(&mut l, "P") && l.paused && l.banner() == "Paused");
+        let moment = l.moment();
+        l.advance(TICK);
+        assert_eq!((numbers(&l).0, l.moment()), (1, moment), "nothing moves, so nothing is drawn");
+        // A key of the game goes on, and counts.
+        assert!(tap(&mut l, "Space") && !l.paused);
+        l.advance(TICK);
+        assert_eq!(numbers(&l), (2, "0".into(), "1".into()));
+        assert!(tap(&mut l, "M") && l.muted);
+        tap(&mut l, "M");
+        assert!(!l.muted);
+        assert!(!tap(&mut l, "Q"), "nobody uses this key");
+
+        let mut l = Live::new(JSON, &RULES.replace("g.jumps += 1;", "win();"), None).unwrap();
+        tap(&mut l, "Space");
+        l.advance(TICK);
+        tap(&mut l, "Enter");
+        assert_eq!(l.banner(), "You won - Enter plays again", "too early");
+        for _ in 0..40 {
+            l.advance(TICK);
+        }
+        tap(&mut l, "Enter");
+        assert_eq!((l.banner(), numbers(&l).0), (String::new(), 0));
+
+        // A game that uses these keys keeps them.
+        let mut l = Live::new(&JSON.replace("\"Space\"", "[\"P\", \"Enter\"]"), RULES, None).unwrap();
+        tap(&mut l, "P");
+        l.advance(TICK);
+        assert_eq!((l.paused, numbers(&l).2), (false, "1".into()));
     }
 }

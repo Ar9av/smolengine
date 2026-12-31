@@ -4,6 +4,7 @@ use smolengine::describe::describe;
 use smolengine::feel::feel;
 use smolengine::find::{Search, find};
 use smolengine::net;
+use smolengine::pack;
 use smolengine::run::{Play, Report, check_game, play};
 use smolengine::vary;
 use smolengine::why::why;
@@ -13,10 +14,10 @@ use smolengine::{
     live::Live,
     window::{self, Load},
 };
-use std::io::{Read, Write};
 #[cfg(not(target_env = "musl"))]
-use std::{cell::RefCell, collections::BTreeSet};
-use std::{fs, path::Path, process::ExitCode, rc::Rc};
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::{cell::RefCell, fs, path::Path, process::ExitCode, rc::Rc};
 
 mod mcp;
 
@@ -73,7 +74,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --from \"hold up 2s\"   press this first; also --level and --seed
 
   smolengine run <folder>                 play it in a window; --level cave starts there
-      It reloads when you save. F1 shows names, F5 starts again.
+      It reloads when you save. F1 shows names, F5 starts again, P pauses, M turns the sound off.
 
   smolengine run <folder> --host          wait for a second computer in the same game
   smolengine join <address>               be the second player there; the game comes from the other computer
@@ -81,6 +82,8 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
                                           the same without a window
 
   smolengine export <folder> <where>      a program to give to people, for the system this runs on
+  smolengine export <folder> <where> --web
+                                          a folder for any web host, which plays the game in a browser
 
   smolengine mcp                          the same for agents, as MCP tools: guide, check and play
 
@@ -215,17 +218,59 @@ fn packed() -> Option<String> {
     games.iter().find(|g| g.join("game.json").is_file()).map(|g| g.to_string_lossy().into_owned())
 }
 
-/// Puts this program and the files that the game uses into one folder, which starts with a click.
-#[cfg(not(target_env = "musl"))]
-fn export(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
+/// The game, and the files that it uses, after every play went as it should.
+fn finished(folder: &str, out: &mut Out) -> Result<(Rc<Game>, pack::Files), Vec<String>> {
     let files = read(folder)?;
-    let used = RefCell::new(BTreeSet::from(["game.json".to_string(), "game.rhai".into()]));
+    let used = RefCell::new(pack::Files::new());
     let load = |path: &str| {
-        used.borrow_mut().insert(path.to_string());
-        asset(folder, path)
+        let file = asset(folder, path)?;
+        used.borrow_mut().insert(path.to_string(), file.clone());
+        Ok(file)
     };
     let game = Rc::new(Game::open(&files.game, &files.rules, &load)?);
     say!(out, "{}", check_game(&game, &files.plays)?);
+    let mut used = used.into_inner();
+    used.extend([("game.json".into(), files.game.into_bytes()), ("game.rhai".into(), files.rules.into_bytes())]);
+    Ok((game, used))
+}
+
+/// The files of the player for the browser: beside this program, or where web/build.sh puts them.
+fn player() -> Result<Vec<(&'static str, Vec<u8>)>, Vec<String>> {
+    const NAMES: [&str; 4] = ["index.html", "player.js", "shaders.js", "engine.bin"];
+    let beside = std::env::current_exe().ok().and_then(|me| Some(me.parent()?.join("player")));
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/web/player");
+    let read = |folder: &Path| NAMES.iter().map(|n| Ok((*n, bytes(&folder.join(n))?))).collect::<Result<Vec<_>, String>>();
+    beside.iter().chain([&built]).find_map(|folder| read(folder).ok()).ok_or_else(|| {
+        vec![format!("the player for the browser is not built yet; run once: sh {}/web/build.sh", env!("CARGO_MANIFEST_DIR"))]
+    })
+}
+
+/// Writes a folder with a web page that plays the game.
+fn export_web(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
+    let (_, files) = finished(folder, out)?;
+    let mut all = player()?;
+    all.push(("game.bin", pack::pack(&files)));
+    let to = Path::new(to);
+    // It is not for us to replace what is there.
+    if let Some((name, _)) = all.iter().find(|(name, _)| to.join(name).exists()) {
+        return Err(vec![format!("{} is already there: remove it, or choose another folder", to.join(name).display())]);
+    }
+    let write = || fs::create_dir_all(to).and_then(|()| all.iter().try_for_each(|(name, file)| fs::write(to.join(name), file)));
+    write().map_err(|e| vec![format!("cannot write {}: {e}", to.display())])?;
+    let size: usize = all.iter().map(|(_, file)| file.len()).sum();
+    say!(
+        out,
+        "exported to {}: {} KB. Any web host can serve this folder; a click on index.html is not enough",
+        to.display(),
+        size >> 10
+    );
+    Ok(())
+}
+
+/// Puts this program and the files that the game uses into one folder, which starts with a click.
+#[cfg(not(target_env = "musl"))]
+fn export(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
+    let (game, files) = finished(folder, out)?;
     let name: String = game.name.chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).collect();
     let name = if name.trim().is_empty() { "Game" } else { name.trim() };
     let mac = cfg!(target_os = "macos");
@@ -240,14 +285,16 @@ fn export(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
         return Err(vec![format!("{} is already there: remove it, or choose another folder", place.display())]);
     }
     let write = || -> std::io::Result<()> {
-        for path in used.borrow().iter() {
+        for (path, file) in &files {
             let copy = inside.join(path);
             fs::create_dir_all(copy.parent().unwrap_or(&inside))?;
-            fs::copy(Path::new(folder).join(path), copy)?;
+            fs::write(copy, file)?;
         }
         fs::create_dir_all(program.parent().unwrap_or(&place))?;
         fs::copy(std::env::current_exe()?, &program)?;
         if mac {
+            // Rust's own strip step fails on some Mac toolchains. Without this the program works, but is twice as large.
+            let _ = std::process::Command::new("/usr/bin/strip").arg(&program).output();
             let id: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
             // Names in other letters would all look the same.
             let id = format!("{id}{:x}", smolengine::sim::hash(name.as_bytes()) as u32);
@@ -487,8 +534,9 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             _ => Err(vec!["write: smolengine join <address>, or smolengine join <address> \"hold right 2s\"".into()]),
         },
         Some("export") => match &args[1..] {
-            [folder, to] => export(folder, to, out).map(|()| true),
-            _ => Err(vec!["write: smolengine export <folder> <where>".into()]),
+            [folder, to, web] if web == "--web" => export_web(folder, to, out).map(|()| true),
+            [folder, to] if to != "--web" => export(folder, to, out).map(|()| true),
+            _ => Err(vec!["write: smolengine export <folder> <where>, and --web at the end for a web page".into()]),
         },
         Some("mcp") => {
             mcp::serve(command);

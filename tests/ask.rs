@@ -15,7 +15,7 @@ fn program(args: &[&str]) -> Command {
 /// What it says, and whether it was content.
 fn run(args: &[&str]) -> (String, bool) {
     let out = program(args).output().unwrap();
-    (String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap(), out.status.success())
+    (String::from_utf8(out.stdout).unwrap() + String::from_utf8(out.stderr).unwrap().as_str(), out.status.success())
 }
 
 #[test]
@@ -220,6 +220,22 @@ fn links_do_not_lead_out_of_the_folder() {
     link("../outside.json", "game.rhai");
     let (said, good) = run(&["check", folder]);
     assert!(!good && said.contains("outside the game's folder"), "{said}");
+}
+
+/// For the browser, the folder has the player and the packed game.
+#[test]
+fn exports_a_page_for_the_browser() {
+    let to = concat!(env!("CARGO_TARGET_TMPDIR"), "/page");
+    let _ = std::fs::remove_dir_all(to);
+    let (said, good) = run(&["export", "games/last-light", to, "--web"]);
+    if !good {
+        assert!(said.contains("run once: sh "), "{said}");
+        return;
+    }
+    let files = smolengine::pack::unpack(&std::fs::read(format!("{to}/game.bin")).unwrap()).unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["game.json", "game.rhai"]);
+    let (said, good) = run(&["export", "games/last-light", to, "--web"]);
+    assert!(!good && said.contains("is already there"), "{said}");
 }
 
 /// The exported folder holds only what the game uses, and nothing that was there is replaced.

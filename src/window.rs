@@ -37,6 +37,7 @@ pub fn run(live: Live, load: Option<Load>) -> Result<(), Vec<String>> {
         before: now,
         rest: now,
         labels: false,
+        drawn: None,
         screen: None,
         failed: None,
         mixer,
@@ -56,6 +57,9 @@ struct Screen {
     renderer: Renderer,
 }
 
+/// The moment of the game, the size, whether there are labels, and whether the other computer is silent.
+type Drawn = (u32, (u32, u32), bool, bool);
+
 struct App {
     live: Live,
     load: Option<Load>,
@@ -65,6 +69,8 @@ struct App {
     /// No picture before this. Without it, a window that is covered would run flat out.
     rest: Instant,
     labels: bool,
+    /// What the last picture was made of. Fast screens ask for more pictures than there are ticks.
+    drawn: Option<Drawn>,
     screen: Option<Screen>,
     failed: Option<String>,
     mixer: Arc<Mutex<Mixer>>,
@@ -116,20 +122,23 @@ impl Screen {
         }
     }
 
-    /// Whether the picture could be shown.
-    fn draw(&mut self, live: &Live, labels: bool) -> bool {
+    /// Whether the picture could be shown. Without anything new, the last one is shown again: that waits for the screen too.
+    fn draw(&mut self, live: &Live, labels: bool, new: bool) -> bool {
         let frame = match self.surface.get_current_texture() {
             Success(frame) | Suboptimal(frame) => frame,
             Outdated | Lost => {
                 self.resize();
-                return true;
+                return false;
             }
             Timeout | Occluded | Validation => return false,
         };
-        let silent = live.link.as_ref().is_some_and(|l| l.silent()) && live.mistake.is_empty();
-        let alarm = if silent { "waiting for the other computer; F5 starts again alone".into() } else { live.mistake.clone() };
-        let extra = Extra { labels, alarm, banner: true, after: live.after, ..Extra::default() };
-        self.renderer.draw(&live.game, &live.sim.world(), (self.config.width, self.config.height), &extra);
+        if new {
+            let silent = live.link.as_ref().is_some_and(|l| l.silent()) && live.mistake.is_empty();
+            let alarm =
+                if silent { "waiting for the other computer; F5 starts again alone".into() } else { live.mistake.clone() };
+            let extra = Extra { labels, alarm, banner: live.banner(), after: live.after, ..Extra::default() };
+            self.renderer.draw(&live.game, &live.sim.world(), (self.config.width, self.config.height), &extra);
+        }
         self.renderer.show(&frame.texture.create_view(&Default::default()));
         self.window.pre_present_notify();
         self.renderer.queue.present(frame);
@@ -185,7 +194,7 @@ impl App {
                 What::Print(text) => println!("tick {}: {}", e.tick, plain(&text)),
                 What::Sound(name) => {
                     let which = self.live.game.sounds.iter().position(|s| s.0 == name);
-                    if let (Some(which), Ok(mut m)) = (which, self.mixer.lock()) {
+                    if let (Some(which), Ok(mut m), false) = (which, self.mixer.lock(), self.live.muted) {
                         m.play(which);
                     }
                 }
@@ -200,7 +209,11 @@ impl App {
     fn frame(&mut self, events: &ActiveEventLoop) {
         self.look();
         self.pass();
-        let shown = self.screen.as_mut().is_some_and(|s| s.draw(&self.live, self.labels));
+        let silent = self.live.link.as_ref().is_some_and(|l| l.silent());
+        let now = self.screen.as_ref().map(|s| (self.live.moment(), (s.config.width, s.config.height), self.labels, silent));
+        let new = now != self.drawn;
+        let shown = self.screen.as_mut().is_some_and(|s| s.draw(&self.live, self.labels, new));
+        self.drawn = now.filter(|_| shown);
         // Showing a picture waits for the screen. When nothing is shown, `rest` waits instead.
         if shown {
             events.set_control_flow(ControlFlow::Poll);
@@ -247,7 +260,9 @@ impl ApplicationHandler for App {
                 match code {
                     KeyCode::F1 if down => self.labels = !self.labels,
                     KeyCode::F5 if down => self.live.restart(),
-                    _ => self.live.key(&name(code), down),
+                    _ => {
+                        self.live.key(&name(code), down);
+                    }
                 }
             }
             _ => {}

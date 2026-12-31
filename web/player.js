@@ -1,0 +1,361 @@
+// Runs a game in the browser. The engine works out everything as numbers; this passes keys in and draws what comes out.
+import shaders from './shaders.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('game');
+const SHADOW = 2048, BLOOM = 180, SAMPLES = 4;
+
+// ---- The engine
+
+let engine;
+const u32 = (at, n) => new Uint32Array(engine.memory.buffer, at, n);
+const f32 = (at, n) => new Float32Array(engine.memory.buffer, at, n);
+const list = (at) => u32(at + 4, u32(at, 1)[0]);
+// The room first: it may move the memory.
+const give = (bytes) => { const at = engine.room(bytes.length); new Uint8Array(engine.memory.buffer, at, bytes.length).set(bytes); };
+const text = () => { const [at, n] = list(engine.text()); return new TextDecoder().decode(new Uint8Array(engine.memory.buffer, at, n)); };
+
+const unzip = async (bytes, how) =>
+  new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(how))).arrayBuffer());
+
+async function load(url) {
+  const answer = await fetch(url);
+  if (!answer.ok) throw new Error(`${url} is not there`);
+  return new Uint8Array(await answer.arrayBuffer());
+}
+
+/** The game is in the link itself, or lies beside the page. */
+async function game() {
+  const link = location.hash.slice(1);
+  if (!link) return load('game.bin');
+  try {
+    const bytes = Uint8Array.from(atob(link.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    return await unzip(bytes, 'deflate-raw');
+  } catch {
+    throw new Error('This link is not whole. A part of it may have been cut off.');
+  }
+}
+
+// ---- Drawing
+
+const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'low-power' });
+
+function program(vs, fs) {
+  const p = gl.createProgram();
+  const nothing = '#version 300 es\nprecision highp float;\nvoid main() {}';
+  for (const [kind, code] of [[gl.VERTEX_SHADER, shaders[vs].code], [gl.FRAGMENT_SHADER, fs ? shaders[fs].code : nothing]]) {
+    const s = gl.createShader(kind);
+    gl.shaderSource(s, code);
+    gl.compileShader(s);
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`the shader ${fs ?? vs} does not work here: ${gl.getProgramInfoLog(p)}`);
+  gl.useProgram(p);
+  for (const part of [shaders[vs], shaders[fs]]) {
+    for (const block of part?.blocks ?? []) gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, block), 0);
+    for (const [name, place] of Object.entries(part?.textures ?? {})) gl.uniform1i(gl.getUniformLocation(p, name), place);
+  }
+  return p;
+}
+
+function texture(format, wide, high, filter) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, format, wide, high);
+  for (const [k, v] of [['MIN_FILTER', filter], ['MAG_FILTER', filter], ['WRAP_S', gl.CLAMP_TO_EDGE], ['WRAP_T', gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, gl[`TEXTURE_${k}`], v);
+  return t;
+}
+
+function frame(color, depth) {
+  const f = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  if (color) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
+  if (depth) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
+  return f;
+}
+
+let pipes, buffers, shadow, shadowFrame, half, size;
+
+function prepare() {
+  // Light brighter than white needs these; without them it is cut off at white, which is still a picture.
+  half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? gl.RGBA16F : gl.RGBA8;
+  pipes = Object.fromEntries(Object.entries({
+    shadow: ['shadow_vs'], thing: ['thing_vs', 'thing_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
+    blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], rect: ['rect_vs', 'rect_fs'],
+  }).map(([name, parts]) => [name, program(...parts)]));
+  buffers = Object.fromEntries(['corners', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
+  shadow = texture(gl.DEPTH_COMPONENT32F, SHADOW, SHADOW, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  shadowFrame = frame(null, shadow);
+  size = [0, 0];
+
+  const [corners, cornerCount, indices, indexCount] = list(engine.shapes());
+  buffers.solid = gl.createVertexArray();
+  gl.bindVertexArray(buffers.solid);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffers.corners);
+  gl.bufferData(gl.ARRAY_BUFFER, f32(corners, cornerCount), gl.STATIC_DRAW);
+  [0, 1, 6].forEach((place, i) => { gl.enableVertexAttribArray(place); gl.vertexAttribPointer(place, 3, gl.FLOAT, false, 36, i * 12); });
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.indices);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, u32(indices, indexCount), gl.STATIC_DRAW);
+  [2, 3, 4, 5].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); });
+  buffers.flat = gl.createVertexArray();
+  gl.bindVertexArray(buffers.flat);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffers.rects);
+  [0, 1].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 32, place * 16); });
+  buffers.none = gl.createVertexArray();
+}
+
+let many, light, bright, bloom, picture;
+
+function resize(wide, high) {
+  if (size[0] === wide && size[1] === high) return;
+  size = [canvas.width, canvas.height] = [wide, high];
+  for (const f of [light, bright, bloom, picture]) if (f) { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.frame); }
+  if (many) { gl.deleteFramebuffer(many.frame); many.parts.forEach((p) => gl.deleteRenderbuffer(p)); }
+  const make = (format, w, h) => { const t = texture(format, w, h, gl.LINEAR); return { texture: t, frame: frame(t), w, h }; };
+  const small = Math.max(1, Math.floor(BLOOM * wide / high));
+  [light, bright, bloom, picture] = [make(half, wide, high), make(half, small, BLOOM), make(half, small, BLOOM), make(gl.RGBA8, wide, high)];
+  many = { frame: gl.createFramebuffer(), parts: [] };
+  gl.bindFramebuffer(gl.FRAMEBUFFER, many.frame);
+  for (const [place, format] of [[gl.COLOR_ATTACHMENT0, half], [gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24]]) {
+    const r = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, r);
+    const most = gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES)[0] ?? 0;
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, Math.min(SAMPLES, most), format, wide, high);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, place, gl.RENDERBUFFER, r);
+    many.parts.push(r);
+  }
+}
+
+function fill(kind, name, at, n) {
+  gl.bindBuffer(kind, buffers[name]);
+  gl.bufferData(kind, f32(at, n), gl.DYNAMIC_DRAW);
+}
+
+/** One pass that fills all of `to`. The textures go to the places that they have in the shader. */
+function full(pipe, to, ...from) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, to.frame);
+  gl.viewport(0, 0, to.w, to.h);
+  gl.useProgram(pipe);
+  from.forEach((f, i) => { gl.activeTexture(gl.TEXTURE0 + i * 2); gl.bindTexture(gl.TEXTURE_2D, f.texture); });
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+/** The same steps as in src/render.rs. */
+function draw() {
+  const box = canvas.getBoundingClientRect(), dots = Math.min(2, devicePixelRatio || 1);
+  const [wide, high] = [box.width, box.height].map((n) => Math.max(1, Math.round(n * dots)));
+  resize(wide, high);
+  const [globals, globalCount, things, thingCount, rects, rectCount, ...draws] = list(engine.draw(wide, high));
+  fill(gl.UNIFORM_BUFFER, 'globals', globals, globalCount);
+  gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffers.globals);
+  fill(gl.ARRAY_BUFFER, 'rects', rects, rectCount * 8);
+  fill(gl.ARRAY_BUFFER, 'things', things, thingCount);
+
+  const all = () => {
+    for (let i = 0; i < draws.length; i += 4) {
+      const [from, to, first, last] = draws.slice(i, i + 4);
+      if (last === first) continue;
+      [2, 3, 4, 5].forEach((place, n) => gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 64, first * 64 + n * 16));
+      gl.drawElementsInstanced(gl.TRIANGLES, to - from, gl.UNSIGNED_INT, from * 4, last - first);
+    }
+  };
+  gl.disable(gl.BLEND);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthMask(true);
+  gl.depthFunc(gl.LESS);
+  // The shaders turn the picture upside down, as other graphics systems have it, so the front is the other way round.
+  gl.frontFace(gl.CW);
+  gl.bindVertexArray(buffers.solid);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFrame);
+  gl.viewport(0, 0, SHADOW, SHADOW);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.POLYGON_OFFSET_FILL);
+  gl.polygonOffset(2, 0);
+  gl.useProgram(pipes.shadow);
+  all();
+  gl.disable(gl.POLYGON_OFFSET_FILL);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, many.frame);
+  gl.viewport(0, 0, wide, high);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.bindTexture(gl.TEXTURE_2D, shadow);
+  gl.useProgram(pipes.thing);
+  all();
+  gl.bindVertexArray(buffers.none);
+  gl.depthMask(false);
+  gl.depthFunc(gl.LEQUAL);
+  gl.useProgram(pipes.sky);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.disable(gl.DEPTH_TEST);
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, many.frame);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, light.frame);
+  gl.blitFramebuffer(0, 0, wide, high, 0, 0, wide, high, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
+
+  full(pipes.bright, bright, light);
+  full(pipes.blur, bloom, bright);
+  full(pipes.final, picture, light, bloom);
+  if (rectCount) {
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindVertexArray(buffers.flat);
+    gl.useProgram(pipes.rect);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, rectCount);
+  }
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, picture.frame);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+  gl.blitFramebuffer(0, 0, wide, high, 0, high, wide, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+}
+
+// ---- Sound
+
+let speaker, loud, sounds = [];
+
+/** Browsers allow sound only after a key or a touch. */
+function wake() {
+  if (!speaker) {
+    speaker = new AudioContext();
+    loud = speaker.createGain();
+    loud.gain.value = 0.5;
+    // Loud moments are pressed together instead of cut off.
+    loud.connect(speaker.createDynamicsCompressor()).connect(speaker.destination);
+  }
+  if (speaker.state === 'suspended') speaker.resume();
+}
+
+function play(which) {
+  if (speaker?.state !== 'running') return;
+  if (!sounds[which]) {
+    const [at, n] = list(engine.sound(which));
+    if (!n) return;
+    sounds[which] = speaker.createBuffer(1, n, 48000);
+    sounds[which].copyToChannel(f32(at, n), 0);
+  }
+  const s = speaker.createBufferSource();
+  s.buffer = sounds[which];
+  s.connect(loud);
+  s.start();
+}
+
+// ---- Keys and fingers
+
+/** The names of `controls` in game.json, as in src/window.rs. */
+const named = (code) => code.replace(/^(Key|Digit|Arrow)/, '').replace(/^(Shift|Control|Alt)(Left|Right)$/, '$1');
+function key(name, down) {
+  wake();
+  give(new TextEncoder().encode(name));
+  return engine.key(down);
+}
+
+const WAYS = { left: ['A', 'Left'], right: ['D', 'Right'], up: ['W', 'Up'], down: ['S', 'Down'] };
+
+/** A stick for the four ways, and a button for every other control that has none on the screen. */
+function fingers({ controls, buttons }) {
+  const pad = $('pad'), ways = {};
+  for (const [control, keys] of controls) {
+    const way = Object.keys(WAYS).find((w) => WAYS[w].some((k) => keys.includes(k)));
+    if (way) { ways[way] ??= keys[0]; continue; }
+    if (buttons.includes(control) || !keys.length) continue;
+    const b = pad.appendChild(document.createElement('button'));
+    b.textContent = control;
+    const press = (down) => (e) => { e.preventDefault(); b.classList.toggle('down', down); key(keys[0], down); };
+    b.addEventListener('pointerdown', press(true));
+    for (const end of ['pointerup', 'pointercancel']) b.addEventListener(end, press(false));
+  }
+  const stick = $('stick');
+  if (!Object.keys(ways).length) return;
+  stick.hidden = false;
+  const now = new Set();
+  const move = (e) => {
+    e.preventDefault();
+    const box = stick.getBoundingClientRect(), up = e.type === 'pointerup' || e.type === 'pointercancel';
+    const [x, y] = up ? [0, 0] : [(e.clientX - box.left) / box.width * 2 - 1, (e.clientY - box.top) / box.height * 2 - 1];
+    const on = { left: x < -0.3, right: x > 0.3, up: y < -0.3, down: y > 0.3 };
+    for (const [way, name] of Object.entries(ways)) if (on[way] !== now.has(way)) { on[way] ? now.add(way) : now.delete(way); key(name, on[way]); }
+    stick.firstElementChild.style.transform = `translate(${Math.max(-1, Math.min(1, x)) * 35}px, ${Math.max(-1, Math.min(1, y)) * 35}px)`;
+  };
+  stick.addEventListener('pointerdown', (e) => { stick.setPointerCapture(e.pointerId); move(e); });
+  for (const kind of ['pointermove', 'pointerup', 'pointercancel']) stick.addEventListener(kind, (e) => { if (kind !== 'pointermove' || stick.hasPointerCapture(e.pointerId)) move(e); });
+}
+
+function listen({ controls }) {
+  const uses = (k) => controls.some(([, keys]) => keys.includes(k));
+  addEventListener('keydown', (e) => {
+    // What the browser does with these keys, such as copying, stays, unless the game needs them.
+    if (e.metaKey || (e.ctrlKey && !uses('Control'))) return;
+    const name = named(e.code);
+    if (e.repeat ? uses(name) : key(name, true)) e.preventDefault();
+  });
+  addEventListener('keyup', (e) => key(named(e.code), false));
+  addEventListener('blur', () => engine.leave());
+  document.addEventListener('visibilitychange', () => document.hidden && engine.leave());
+  const tap = (down) => (e) => {
+    wake();
+    const box = canvas.getBoundingClientRect(), dots = canvas.width / box.width;
+    const hit = engine.click(down, (e.clientX - box.left) * dots, (e.clientY - box.top) * dots, canvas.width, canvas.height);
+    if (!down || hit) return;
+    // A tap beside every button goes on after a pause, and plays again after the end.
+    const state = engine.state();
+    if (state & 1) engine.pause(); else if (state & 4) engine.again();
+  };
+  canvas.addEventListener('pointerdown', tap(true));
+  for (const end of ['pointerup', 'pointercancel']) addEventListener(end, tap(false));
+  $('pause').addEventListener('click', (e) => { wake(); engine.pause(); e.target.blur(); });
+  $('mute').addEventListener('click', (e) => { wake(); engine.mute(); e.target.blur(); });
+}
+
+// ---- Going
+
+function fail(why) {
+  $('note').textContent = why;
+  $('note').hidden = false;
+}
+
+let before, seen, shape;
+function go(now) {
+  try {
+    const starts = [...list(engine.advance((now - (before ?? now)) / 1000))];
+    before = now;
+    const muted = engine.state() & 2;
+    $('mute').classList.toggle('off', muted);
+    if (!muted) starts.forEach(play);
+    const box = `${innerWidth} ${innerHeight} ${devicePixelRatio}`, moment = engine.moment();
+    // Fast screens ask for more pictures than there are ticks.
+    if (moment !== seen || box !== shape) draw();
+    [seen, shape] = [moment, box];
+  } catch (e) {
+    fail(`The game stopped: ${e.message}`);
+    throw e;
+  }
+  requestAnimationFrame(go);
+}
+
+try {
+  if (!gl) throw new Error('This browser cannot draw 3D pictures (it has no WebGL 2).');
+  const [zipped, packed] = await Promise.all([load('engine.bin'), game()]);
+  engine = (await WebAssembly.instantiate(await unzip(zipped, 'gzip'))).instance.exports;
+  give(packed);
+  const ok = engine.start(crypto.getRandomValues(new Uint32Array(1))[0] >>> 12);
+  if (!ok) throw new Error(text());
+  const about = JSON.parse(text());
+  document.title = about.name;
+  prepare();
+  fingers(about);
+  listen(about);
+  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); seen = undefined; });
+  canvas.addEventListener('webglcontextrestored', () => { [many, light, bright, bloom, picture] = []; prepare(); seen = undefined; });
+  // A new link in the same tab is another game.
+  addEventListener('hashchange', () => location.reload());
+  $('note').hidden = true;
+  // For tests.
+  globalThis.smol = { engine, give, draw };
+  requestAnimationFrame(go);
+} catch (e) {
+  fail(e.message);
+}
