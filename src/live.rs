@@ -17,6 +17,8 @@ pub type Files = Rc<dyn Fn(&str) -> Result<Vec<u8>, String>>;
 pub struct Live {
     pub game: Rc<Game>,
     pub sim: Sim,
+    /// For `random()`. Each new start takes the next one.
+    pub seed: u64,
     /// What is wrong with the files or the rules. The game stands still until an edit repairs it.
     pub mistake: String,
     /// The mistake is in the files, so starting again does not help.
@@ -53,6 +55,7 @@ impl Live {
         };
         Ok(Self {
             sim: Sim::new(&game, 1, level)?,
+            seed: 1,
             game,
             mistake: String::new(),
             wrong_files: false,
@@ -155,8 +158,7 @@ impl Live {
         match link.next(held, &controls, || self.sim.world().hash()) {
             Ok(Next::Wait) => return false,
             Ok(Next::Again) => {
-                let level = self.sim.world().level;
-                self.start(self.game.clone(), level);
+                self.new_game(self.seed + 1);
             }
             Ok(Next::Step(keys)) => {
                 self.after = if self.sim.world().over.is_some() { self.after + 1 } else { 0 };
@@ -181,12 +183,18 @@ impl Live {
         if self.wrong_files {
             return;
         }
+        self.new_game(self.seed + 1);
+    }
+
+    /// Starts the level with other random numbers.
+    pub fn new_game(&mut self, seed: u64) {
+        self.seed = seed;
         let level = self.sim.world().level;
         self.start(self.game.clone(), level);
     }
 
     fn start(&mut self, game: Rc<Game>, level: usize) {
-        match Sim::new(&game, 1, level) {
+        match Sim::new(&game, self.seed, level) {
             Ok(sim) => (self.sim, self.game, self.mistake, self.broken) = (sim, game, String::new(), false),
             Err(e) => self.mistake = e.join("\n"),
         }

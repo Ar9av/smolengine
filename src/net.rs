@@ -145,7 +145,14 @@ fn address() -> Option<String> {
 }
 
 /// Waits for another computer, and gives it the game: it does not need the files.
-pub fn host(json: &str, rules: &str, level: Option<&str>, files: Files, say: impl Fn(String)) -> Result<Live, Vec<String>> {
+pub fn host(
+    json: &str,
+    rules: &str,
+    level: Option<&str>,
+    seed: u64,
+    files: Files,
+    say: impl Fn(String),
+) -> Result<Live, Vec<String>> {
     let one = |e: String| vec![e];
     // The models and sounds are known once the game has asked for them.
     let used = Rc::new(RefCell::new(BTreeMap::new()));
@@ -158,11 +165,12 @@ pub fn host(json: &str, rules: &str, level: Option<&str>, files: Files, say: imp
         })
     };
     let mut live = Live::open(json, rules, level, noted)?;
+    live.new_game(seed);
     let listener = TcpListener::bind(("0.0.0.0", PORT)).map_err(|e| one(format!("cannot wait on port {PORT}: {e}")))?;
     let here = address().unwrap_or_else(|| "<address of this computer>".into());
     say(format!("waiting for the other computer; write there: smolengine join {here}"));
     let game = json!({
-        "version": env!("CARGO_PKG_VERSION"), "game": json, "rules": rules, "level": level, "files": *used.borrow()
+        "version": env!("CARGO_PKG_VERSION"), "game": json, "rules": rules, "level": level, "seed": seed, "files": *used.borrow()
     });
     let (mut stream, from) = listener.accept().map_err(|e| one(e.to_string()))?;
     let mut greet = || -> std::io::Result<usize> {
@@ -213,6 +221,7 @@ pub fn join(address: &str) -> Result<Live, Vec<String>> {
         hex.chunks(2).map(byte).collect::<Option<_>>().ok_or_else(|| "it was damaged on the way".into())
     };
     let mut live = Live::open(&text("game"), &text("rules"), j["level"].as_str(), Rc::new(unpack))?;
+    live.new_game(j["seed"].as_u64().unwrap_or(1).min(u64::MAX / 2));
     let mut greet = || -> std::io::Result<usize> {
         let mut asked = [0];
         stream.set_nodelay(true)?;

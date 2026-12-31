@@ -19,6 +19,12 @@ struct Run {
     count: usize,
 }
 
+/// Other texts than fractions stay as they are.
+fn rounded(value: &str, by: f64) -> String {
+    let number = value.parse::<f64>().ok().filter(|n| value.contains('.') && n.abs() < 1e7);
+    number.map_or_else(|| value.to_string(), |n| ((n * by).round() / by).to_string())
+}
+
 /// Plays again for `ticks` ticks and looks at `text`, such as `score` or `player.x`, after every rule and every move.
 pub fn why(game: &Rc<Game>, play: &Play, ticks: u32, text: &str) -> Result<Vec<String>, Vec<String>> {
     let fail = |e: String| vec![format!("why: {e}")];
@@ -27,7 +33,7 @@ pub fn why(game: &Rc<Game>, play: &Play, ticks: u32, text: &str) -> Result<Vec<S
     let sim = Sim::new(game, play.seed, level(game, play.level.as_deref())?)?;
     let question = question(&sim, text).map_err(fail)?;
     let start = sim.rules.watch(question).map_err(fail)?;
-    let mut out = vec![format!("why {text}: {start} at the start")];
+    let mut out = vec![format!("why {text}: {} at the start", rounded(&start, 100.0))];
     while sim.world().tick < ticks && sim.world().over.is_none() {
         let keys = input.keys(sim.world().tick);
         if let Err(e) = sim.step(keys) {
@@ -49,6 +55,9 @@ pub fn why(game: &Rc<Game>, play: &Play, ticks: u32, text: &str) -> Result<Vec<S
         .map(|Run { who, ticks: (from, to), values: (old, new), count }| {
             let when = if from == to { format!("tick {from}") } else { format!("tick {from} to {to}") };
             let often = if count == 1 { String::new() } else { format!(", in {count} changes") };
+            // As short as shows the difference.
+            let digits = [1e2, 1e4, 1e8].into_iter().find(|d| old == new || rounded(&old, *d) != rounded(&new, *d));
+            let [old, new] = [old, new].map(|v| digits.map_or(v.clone(), |d| rounded(&v, d)));
             if old == new {
                 return format!("why {text}: {when}: {who}: away from {old} and back{often}");
             }

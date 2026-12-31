@@ -26,11 +26,19 @@ pub fn parse(text: &str) -> Result<Change, String> {
     if values.is_empty() || name.trim().is_empty() { Err(form()) } else { Ok((name.trim().into(), values)) }
 }
 
+/// A field that holds a fraction still does with the value 5, or its rules would begin to round.
+fn like(old: &Json, value: &Json) -> Json {
+    value.as_i64().filter(|_| old.is_f64()).map_or_else(|| value.clone(), |n| Json::from(n as f64))
+}
+
 /// Changes one setting: `gravity`, `need` or `game.need`, `look.fog`, `player.speed`, `coin.shape`, `seed`.
 fn set(root: &mut Map<String, Json>, seed: &mut u64, name: &str, value: &Json) -> Result<(), String> {
     let object = |root: &mut Map<String, Json>, key: &str, name: &str| {
         let inner = root.entry(key).or_insert_with(|| Json::Object(Map::new()));
-        inner.as_object_mut().map(|o| o.insert(name.into(), value.clone()));
+        inner.as_object_mut().map(|o| {
+            let value = o.get(name).map_or(value.clone(), |old| like(old, value));
+            o.insert(name.into(), value)
+        });
     };
     let Some((first, rest)) = name.split_once('.') else {
         if name == "seed" {
@@ -48,7 +56,7 @@ fn set(root: &mut Map<String, Json>, seed: &mut u64, name: &str, value: &Json) -
             kind.insert(rest.into(), value.clone());
             return Ok(());
         };
-        *field = value.clone();
+        *field = like(field, value);
         // A level can give one thing its own value, which would hide the change.
         let levels = root.get_mut("levels").and_then(Json::as_object_mut);
         for thing in levels.into_iter().flat_map(Map::values_mut).filter_map(Json::as_array_mut).flatten() {
@@ -81,6 +89,9 @@ pub fn vary(
     let all = changes.iter().map(|c| c.1.len()).try_fold(1usize, |a, n| a.checked_mul(n)).unwrap_or(usize::MAX);
     if all > MOST {
         return Err(vec![format!("vary: these are {all} games, and the limit is {MOST}")]);
+    }
+    if let Some(twice) = changes.iter().enumerate().find(|(i, c)| changes[..*i].iter().any(|b| b.0 == c.0)) {
+        return Err(vec![format!("vary: {} is there twice: write all its values in one list", twice.1.0)]);
     }
     let root: Json = serde_json::from_str(json).map_err(|e| vec![format!("game.json: {e}")])?;
     // The last one changes fastest, as when counting.

@@ -25,6 +25,12 @@ impl Value {
         }
     }
 
+    /// This value for a field that holds `old`. One that was declared as 0.0 stays a fraction, or `me.time / 2` would
+    /// sometimes round.
+    pub fn like(self, old: &Self) -> Self {
+        if let (Self::Float(_), Self::Int(n)) = (old, &self) { Self::Float(*n as f64) } else { self }
+    }
+
     /// A field keeps the type it was declared with. Whole numbers and fractions count as one type.
     pub fn accepts(&self, new: &Self) -> Result<(), String> {
         if self.type_name() == new.type_name() {
@@ -613,7 +619,7 @@ impl Reader {
                     if let Err(e) = old.accepts(&new) {
                         self.say(&at, e);
                     }
-                    new
+                    new.like(old)
                 }
             });
         }

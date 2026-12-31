@@ -59,10 +59,52 @@ fn vary_compares_every_combination() {
     }
 }
 
+/// A game with these fields and rules for one thing, in a folder of its own.
+fn tiny(name: &str, fields: &str, rules: &str) -> String {
+    let folder = format!("{}/{name}", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let json = r#"{ "smolengine": 1, "name": "T", "controls": { "left": "A", "right": "D" }, "game": { "score": 0, "tiny": 0.0 },
+      "kinds": { "one": { "body": "moving", "shape": "box 1 1 1", "fields": { FIELDS } } },
+      "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] } }"#;
+    std::fs::write(format!("{folder}/game.json"), json.replace("FIELDS", fields)).unwrap();
+    std::fs::write(format!("{folder}/game.rhai"), rules).unwrap();
+    folder
+}
+
+#[test]
+fn small_changes_and_fractions_are_kept() {
+    // Rounded to what the report shows, this change would be none.
+    let g = tiny("small", "\"speed\": 5.0", "fn one_tick(g, me) { if tick() == 9 { g.tiny += 0.004; } me.x = me.speed / 2; }");
+    let (said, _) = run(&["play", &g, "", "--ticks", "20", "--why", "tiny"]);
+    assert!(said.contains("why tiny: tick 9: one_tick: from 0 to 0.004"), "{said}");
+    // 5 in place of 5.0 would divide as whole numbers do.
+    let (said, _) = run(&["play", &g, "", "--ticks", "20", "--vary", "one.speed=5,5.0,6", "--expect", "one.x == 2.5"]);
+    let good: Vec<bool> = said.lines().skip(1).map(|l| !l.contains("FAILED")).collect();
+    assert_eq!(good, [true, true, false], "{said}");
+    let (said, good) = run(&["play", &g, "", "--vary", "one.speed=5", "--vary", "one.speed=6"]);
+    assert!(!good && said.contains("is there twice"), "{said}");
+}
+
+#[test]
+fn find_does_not_take_a_loss_for_a_step() {
+    // Left is nearer, but that point also ends the game.
+    let rules = "fn one_tick(g, me) { me.vx = (held(\"right\") - held(\"left\")) * 5; if g.score == 1 && me.x > 6 { win(); }
+      if g.score == 0 && me.x < -1 { g.score = 1; lose(\"trap\"); } if g.score == 0 && me.x > 4 { g.score = 1; } }";
+    let g = tiny("trap", "\"n\": 0", rules);
+    let (said, good) = run(&["find", &g, "score == 1", "won"]);
+    assert!(good && said.contains("found: won"), "{said}");
+    let (said, good) = run(&["find", &g, "score == 1", "lost == \"trap\""]);
+    assert!(good && said.contains("found: lost"), "{said}");
+}
+
 /// Sends these lines and gives back all answers.
 fn talk(lines: &[String]) -> Vec<Json> {
+    talk_bytes((lines.join("\n") + "\n").as_bytes())
+}
+
+fn talk_bytes(lines: &[u8]) -> Vec<Json> {
     let mut child = program(&["mcp"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all((lines.join("\n") + "\n").as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(lines).unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).expect("only messages on stdout")).collect()
@@ -95,6 +137,14 @@ fn the_server_speaks_the_protocol() {
     assert!(answers[1].to_string().len() < 4000, "{} letters", answers[1].to_string().len());
     assert_eq!((&answers[2]["error"]["code"], &answers[3]["error"]["code"]), (&json!(-32700), &json!(-32601)));
     assert_eq!(answers[4]["result"], json!({}));
+    // Bytes that are not text, too many letters, a batch, and a tool that is not there: the server goes on after each.
+    let ping = b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n";
+    let wrong = br#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"paly"}}"#;
+    let long = [b"\"".to_vec(), vec![b'a'; 1_100_000], b"\"\n".to_vec()].concat();
+    let answers = talk_bytes(&[b"\xff\xfe{}\n[{}]\n", &wrong[..], b"\n", &long, ping].concat());
+    let codes: Vec<i64> = answers.iter().filter_map(|a| a["error"]["code"].as_i64()).collect();
+    assert_eq!(codes, [-32700, -32600, -32602, -32700, -32700]);
+    assert_eq!(answers.last().unwrap()["id"], 3);
 }
 
 #[test]
@@ -107,7 +157,8 @@ fn the_server_plays_like_the_command_line() {
     let (said, good, _) =
         ask("play", json!({ "folder": STARTER, "input": "win", "why": ["score"], "feel": true, "labels": false }));
     assert!(good && said.contains("why score: tick") && said.contains("feel: "), "{said}");
-    let (said, good, _) = ask("play", json!({ "folder": STARTER, "input": "win", "vary": { "player.jump": [0.2, 1.6] } }));
+    let (said, good, _) =
+        ask("play", json!({ "folder": STARTER, "input": "win", "ticks": 600.0, "vary": { "player.jump": [0.2, 1.6] } }));
     assert!(good && said.lines().count() == 3, "{said}");
     let (said, good, _) = ask("play", json!({ "folder": STARTER, "find": "score == 1", "while": "score < 2" }));
     assert!(good && said.contains("keys: "), "{said}");
@@ -157,7 +208,18 @@ fn links_do_not_lead_out_of_the_folder() {
     link("../../outside.json", "plays/win.txt");
     std::fs::rename(format!("{folder}/plays/win.txt"), format!("{folder}/plays/win.json")).unwrap();
     let (said, good) = run(&["find", folder, "score == 1", "--save", "win"]);
-    assert!(!good && said.contains("is a link, so it is not replaced"), "{said}");
+    assert!(!good && said.contains("outside the game's folder"), "{said}");
+    // The folder of the plays can be a link too, and so can the rules.
+    std::fs::rename(format!("{folder}/plays"), format!("{folder}/old")).unwrap();
+    let away = concat!(env!("CARGO_TARGET_TMPDIR"), "/away");
+    std::fs::create_dir_all(away).unwrap();
+    link("../away", "plays");
+    let (said, good) = run(&["find", folder, "score == 1", "--save", "win"]);
+    assert!(!good && said.contains("is a link, so nothing is written there"), "{said}");
+    assert!(!std::path::Path::new(away).join("win.json").exists());
+    link("../outside.json", "game.rhai");
+    let (said, good) = run(&["check", folder]);
+    assert!(!good && said.contains("outside the game's folder"), "{said}");
 }
 
 /// The exported folder holds only what the game uses, and nothing that was there is replaced.
@@ -172,7 +234,7 @@ fn exports_what_the_game_uses() {
     }
     assert!(good, "{said}");
     let mac = cfg!(target_os = "macos");
-    let inside = if mac { "Last Light.app/Contents/Resources/game" } else { "Last Light/game" };
+    let inside = if mac { "Last Light.app/Contents/Resources/game.data" } else { "Last Light/game.data" };
     let mut files: Vec<_> = std::fs::read_dir(format!("{to}/{inside}")).unwrap().map(|f| f.unwrap().file_name()).collect();
     files.sort();
     assert_eq!(files, ["game.json", "game.rhai"]);
@@ -181,6 +243,10 @@ fn exports_what_the_game_uses() {
     // With words after it, it is still the whole engine.
     let checked = std::process::Command::new(program).args(["check", &format!("{to}/{inside}")]).output().unwrap();
     assert!(checked.status.success(), "{checked:?}");
+    if mac {
+        let app = format!("{to}/Last Light.app");
+        assert!(Command::new("/usr/bin/codesign").args(["--verify", "--strict", &app]).status().unwrap().success());
+    }
     let (said, good) = run(&["export", "games/last-light", to]);
     assert!(!good && said.contains("is already there"), "{said}");
 }

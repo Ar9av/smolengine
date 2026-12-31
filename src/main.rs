@@ -97,7 +97,11 @@ struct Files {
 fn read(folder: &str) -> Result<Files, Vec<String>> {
     let folder = Path::new(folder);
     let text = |path: &Path| {
-        let text = bytes(path).and_then(|b| String::from_utf8(b).map_err(|_| "it is not text".into()));
+        let text = path
+            .strip_prefix(folder)
+            .map_err(|e| e.to_string())
+            .and_then(|p| asset(folder, p))
+            .and_then(|b| String::from_utf8(b).map_err(|_| "it is not text".into()));
         text.map_err(|e| vec![format!("cannot read {}: {e}", path.display())])
     };
     let mut plays = Vec::new();
@@ -125,9 +129,9 @@ fn bytes(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Reads a file of the game in this folder, and nothing outside it.
-fn asset(folder: &str, path: &str) -> Result<Vec<u8>, String> {
+fn asset(folder: impl AsRef<Path>, path: impl AsRef<Path>) -> Result<Vec<u8>, String> {
     let real = |p: &Path| fs::canonicalize(p).map_err(|e| e.to_string());
-    let (folder, path) = (real(Path::new(folder))?, real(&Path::new(folder).join(path))?);
+    let (folder, path) = (real(folder.as_ref())?, real(&folder.as_ref().join(path))?);
     if path.starts_with(folder) { bytes(&path) } else { Err("it is a link to a file outside the game's folder".into()) }
 }
 
@@ -168,11 +172,16 @@ fn run_window(folder: &str, level: Option<&str>, host: bool) -> Result<bool, Vec
     };
     let first = read(folder)?;
     // Both computers would have to change the game in the same tick, so it stays as it is.
-    let live = if host {
-        net::host(&first.game, &first.rules, level, files, |s| println!("{s}"))?
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |t| t.as_secs() % 100_000);
+    println!("seed {seed}, and one more after each F5");
+    let mut live = if host {
+        net::host(&first.game, &first.rules, level, seed, files, |s| println!("{s}"))?
     } else {
         Live::open(&first.game, &first.rules, level, files)?
     };
+    if !host {
+        live.new_game(seed);
+    }
     let load: Load = Box::new(load);
     window::run(live, Some(load).filter(|_| !host)).map(|()| true)
 }
@@ -192,12 +201,16 @@ fn join_window(address: &str) -> Result<bool, Vec<String>> {
     Err(vec![format!("this build has no graphics; write the keys too: smolengine join {address} \"hold right 2s\"")])
 }
 
+/// The folder of the game in an export. No program can have this name, because a point is left out of those.
+#[cfg(not(target_env = "musl"))]
+const PACKED: &str = "game.data";
+
 /// The game of an exported program lies beside it, and in an app of a Mac in its own folder.
 #[cfg(not(target_env = "musl"))]
 fn packed() -> Option<String> {
     let me = std::env::current_exe().ok()?;
     let folder = me.parent()?;
-    let games = [folder.join("game"), folder.join("../Resources/game")];
+    let games = [folder.join(PACKED), folder.join("../Resources").join(PACKED)];
     games.iter().find(|g| g.join("game.json").is_file()).map(|g| g.to_string_lossy().into_owned())
 }
 
@@ -217,9 +230,9 @@ fn export(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
     let mac = cfg!(target_os = "macos");
     let place = Path::new(to).join(if mac { format!("{name}.app") } else { name.to_string() });
     let (program, inside) = if mac {
-        (place.join("Contents/MacOS").join(name), place.join("Contents/Resources/game"))
+        (place.join("Contents/MacOS").join(name), place.join("Contents/Resources").join(PACKED))
     } else {
-        (place.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)), place.join("game"))
+        (place.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)), place.join(PACKED))
     };
     // Something of an older export could stay behind, and it is not for us to remove what is there.
     if place.exists() {
@@ -235,6 +248,8 @@ fn export(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
         fs::copy(std::env::current_exe()?, &program)?;
         if mac {
             let id: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
+            // Names in other letters would all look the same.
+            let id = format!("{id}{:x}", smolengine::sim::hash(name.as_bytes()) as u32);
             let list = include_str!("Info.plist").replace("@id@", &id).replace("@name@", name);
             fs::write(place.join("Contents/Info.plist"), list)?;
         }
@@ -243,6 +258,11 @@ fn export(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
     write().map_err(|e| vec![format!("cannot write {}: {e}", place.display())])?;
     say!(out, "exported to {}", place.display());
     if mac {
+        // The program was signed alone, and now belongs to an app. Without this, other Macs would call it damaged.
+        let signed = std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&place).output();
+        if !signed.is_ok_and(|s| s.status.success()) {
+            say!(out, "note: codesign failed, so other Macs may call this app damaged");
+        }
         say!(out, "to give it to others, sign it with your Apple certificate, or their Mac will warn about it");
     }
     Ok(())
@@ -320,12 +340,12 @@ fn run_find(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
     if let Some(name) = save {
         let (plays, old) = (Path::new(folder).join("plays"), files.plays.iter().any(|p| p.0 == name));
         let path = plays.join(format!("{name}.json"));
-        if path.is_symlink() {
-            return Err(vec![format!("{} is a link, so it is not replaced", path.display())]);
+        fs::create_dir_all(&plays).map_err(|e| vec![format!("cannot make {}: {e}", plays.display())])?;
+        let real = |p: &Path| fs::canonicalize(p).ok();
+        if path.is_symlink() || !real(&plays).zip(real(Path::new(folder))).is_some_and(|(p, f)| p.starts_with(f)) {
+            return Err(vec![format!("{} is a link, so nothing is written there", path.display())]);
         }
-        fs::create_dir_all(&plays)
-            .and_then(|()| fs::write(&path, found.play.json()))
-            .map_err(|e| vec![format!("cannot write {}: {e}", path.display())])?;
+        fs::write(&path, found.play.json()).map_err(|e| vec![format!("cannot write {}: {e}", path.display())])?;
         say!(out, "{} {}", if old { "replaced" } else { "saved as" }, path.display());
     }
     Ok(true)
@@ -469,7 +489,7 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             _ => Err(vec!["write: smolengine export <folder> <where>".into()]),
         },
         Some("mcp") => {
-            mcp::serve(&command);
+            mcp::serve(command);
             Ok(true)
         }
         None | Some("help" | "--help" | "-h") => {

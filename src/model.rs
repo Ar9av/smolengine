@@ -74,7 +74,7 @@ impl File<'_> {
         Ok(out)
     }
 
-    fn primitive(&self, p: &Json, place: Mat4, out: &mut Mesh) -> Result<(), String> {
+    fn primitive(&self, p: &Json, place: Mat4, out: &mut Mesh, read: &mut usize) -> Result<(), String> {
         if p["mode"].as_u64().unwrap_or(4) != 4 {
             return Err("it has lines, points or strips, and only triangles can be drawn".into());
         }
@@ -82,6 +82,10 @@ impl File<'_> {
             return Err("a part of it has no corners".into());
         }
         let at = self.numbers::<3>(&p["attributes"]["POSITION"])?;
+        *read += at.len();
+        if *read > MOST_CORNERS * 50 {
+            return Err("its parts together have too many corners".into());
+        }
         let order: Vec<u32> = if p["indices"].is_null() {
             (0..at.len() as u32).collect()
         } else {
@@ -158,7 +162,7 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, String> {
     let nodes = |v: &Json| v.as_array().into_iter().flatten().map(whole).collect::<Vec<_>>();
     let mut left: Vec<(usize, Mat4)> =
         nodes(&j["scenes"][whole(&j["scene"])]["nodes"]).into_iter().map(|n| (n, Mat4::IDENTITY)).collect();
-    let mut seen = 0;
+    let (mut seen, mut read) = (0, 0);
     while let Some((n, above)) = left.pop() {
         let node = &j["nodes"][n];
         let parts = j["meshes"][node["mesh"].as_u64().map_or(usize::MAX, |m| m as usize)]["primitives"].as_array();
@@ -179,7 +183,7 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, String> {
         let place = above * own;
         left.extend(nodes(&node["children"]).into_iter().map(|c| (c, place)));
         for p in parts.into_iter().flatten() {
-            file.primitive(p, place, &mut out)?;
+            file.primitive(p, place, &mut out, &mut read)?;
         }
     }
     if out.indices.is_empty() {

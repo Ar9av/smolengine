@@ -7,7 +7,7 @@
   "sounds": {"gem": "sine 880>1760 .15", "bump": "noise .08 + square 180>90 .1", "fall": "saw 300>50 .5", "goal": "sine 440>880 .5"},
   "look": {"camera": [0, 9, 8], "follow": "marble", "sun": [-2, 4, 1], "sky": "#c7e3dc", "fog": 80},
   "kinds": {
-    "marble": {"shape": "sphere .5", "color": "#3f7cff", "metal": 0.3, "rough": 0.08, "body": "dynamic", "friction": 0.6, "bounce": 0.2, "fields": {"push": 14.0, "top": 7}},
+    "marble": {"shape": "sphere .5", "color": "#3f7cff", "metal": 0.3, "rough": 0.08, "body": "dynamic", "friction": 0.6, "bounce": 0.2, "fields": {"push": 14.0, "top": 7, "bumped": -99}},
     "gem": {"shape": "cone .3 .6", "color": "#ff5fa2", "glow": 2, "body": "trigger"},
     "sweeper": {"shape": "box 2.4 .8 .5", "color": "#e8574a", "body": "moving", "fields": {"speed": 2.5, "home": 0.0}},
     "goal": {"shape": "cylinder 1 .1", "color": "#7dff9a", "glow": 2, "light": 4, "body": "trigger"},

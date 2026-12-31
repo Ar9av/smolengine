@@ -147,9 +147,7 @@ fn set(slot: &mut Value, name: &str, v: &Dynamic, longest: usize) -> Res<()> {
         }
         _ => Ok(new),
     });
-    // A field declared as 0.0 stays a fraction, or `me.time / 2` would sometimes round.
-    let new = new.map(|new| if let (Value::Float(_), Value::Int(n)) = (&*slot, &new) { Value::Float(*n as f64) } else { new });
-    *slot = new.map_err(|e| format!("cannot set \"{name}\": {e}"))?;
+    *slot = new.map_err(|e| format!("cannot set \"{name}\": {e}"))?.like(slot);
     Ok(())
 }
 
@@ -537,8 +535,11 @@ impl Rules {
         Ok(now)
     }
 
+    /// Fractions are not rounded here: a small change is a change too.
     fn value(&self, question: &AST) -> Result<String, String> {
         match self.answer(question) {
+            // Adding 0 makes -0 the same as 0.
+            Ok(v) if v.is_float() => Ok(format!("{:?}", v.as_float().unwrap_or(0.0) + 0.0)),
             Ok(v) => Ok(shown(&v)),
             Err(e) if e == GONE => Ok("nothing".into()),
             Err(e) => Err(e),

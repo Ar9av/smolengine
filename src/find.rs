@@ -79,6 +79,7 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
         began: Instant::now(),
         time: Duration::from_secs(search.seconds.unwrap_or(MOST_TIME)),
         careful: false,
+        then: None,
         speeds: false,
         broken: None,
         before: search.from.clone(),
@@ -127,7 +128,7 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
         if let Some(last) = at.last() {
             let keys = write(&search.from, &s.from);
             said.push(format!(
-                "`{}` was reached at {} with: {keys}\nThe search went on from there only. If that is a dead end, ask for more in that goal.",
+                "`{}` was reached at {} with: {keys}\nThe search went on from there, and then from calmer ways to get there. If all are dead ends, ask for more in that goal.",
                 search.goals[at.len() - 1],
                 seconds(*last)
             ));
@@ -155,6 +156,7 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
             )));
         }
         s.tried = 0;
+        s.then = goals.get(n + 1).cloned();
         // Everything before the goal that failed is done again with care.
         s.careful = said.as_ref().is_some_and(|(last, _)| n < *last);
         let named: Vec<usize> = words(text).filter_map(|w| game.kind(w)).collect();
@@ -402,6 +404,8 @@ struct Searcher {
     tried: u32,
     began: Instant,
     time: Duration,
+    /// What must come after this goal.
+    then: Option<AST>,
     /// The goal counts only where doing nothing does not lose at once.
     careful: bool,
     /// Slow and fast are different places, because it matters whether one can stop.
@@ -429,6 +433,11 @@ impl Searcher {
         }
         // A thing that is gone makes a question false: it may come back.
         let is = |q: &AST| self.sim.rules.is_true(q).unwrap_or(false);
+        let lost = matches!(self.sim.world().over, Some(Over::Lost(_)));
+        // The end of the game is no way to the next goal.
+        if lost && is(goal) && self.then.as_ref().is_some_and(|q| !is(q)) {
+            return After::Dead;
+        }
         if self.careful && is(goal) && self.stay.as_ref().is_none_or(is) && self.sim.world().over.is_none() {
             let now = self.sim.snapshot();
             let calm = (0..CALM)

@@ -12,8 +12,9 @@ fn marble_touch(g, me, other) {
   if other.kind == "gem" { g.gems += 1; sound("gem"); burst(other); flash(me); remove(other); }
   if other.kind == "goal" && g.gems >= g.need { sound("goal"); burst(other); win(); }
   if other.kind == "sweeper" {
-    me.vx += if me.x > other.x { 3 } else { -3 };
-    sound("bump"); shake(0.15);
+    if tick() - me.bumped > 20 { sound("bump"); shake(0.15); }
+    me.bumped = tick();
+    me.vx = if me.x > other.x { 4.0 } else { -4.0 };
   }
 }
 

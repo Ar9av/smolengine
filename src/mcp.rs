@@ -2,13 +2,20 @@
 
 use crate::Out;
 use serde_json::{Value as Json, json};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
+use std::sync::mpsc;
+use std::time::Duration;
 
 /// Runs what would be typed on the command line.
-pub type Run<'a> = &'a dyn Fn(&[String], &mut Out) -> Result<bool, Vec<String>>;
+pub type Run = fn(&[String], &mut Out) -> Result<bool, Vec<String>>;
 
 /// The newest is offered to a client that asks for one we do not know.
-const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
+
+/// The longest message.
+const LONGEST: u64 = 1 << 20;
+/// Many clients give up after a minute, and then do not learn why.
+const PATIENCE: Duration = Duration::from_secs(55);
 
 const START: &str = "Smolengine makes small 3D games from a folder of text. Call guide first: it is one page and all you need. \
 Then write the files yourself, use check to find mistakes, and play to see what happens.";
@@ -80,7 +87,11 @@ fn typed(tool: &str, a: &Json) -> Result<Vec<String>, String> {
     if a["find"].is_null() {
         word("input", false)?;
     }
-    let plain = |v: &Json| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    // For JSON, 60.0 is a whole number too.
+    let plain = |v: &Json| match v.as_f64().filter(|n| n.fract() == 0.0 && n.abs() < 1e15) {
+        Some(n) => format!("{n:.0}"),
+        None => v.as_str().map_or_else(|| v.to_string(), str::to_string),
+    };
     // One value where a list belongs is clear enough.
     let list = |v: &Json| v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]).iter().map(plain).collect::<Vec<_>>();
     for (name, v) in given.iter().filter(|(_, v)| !v.is_null()) {
@@ -131,38 +142,73 @@ fn call(run: Run, params: &Json) -> Json {
     json!({ "content": content, "isError": !good })
 }
 
+/// Does the work aside, so that a game that takes too long does not silence the server. It ends by itself some time later.
+fn in_time(run: Run, params: &Json, busy: &mut Option<mpsc::Receiver<Json>>) -> Json {
+    let wrong = |text: &str| json!({ "content": [{ "type": "text", "text": text }], "isError": true });
+    if busy.take_if(|b| !matches!(b.try_recv(), Err(mpsc::TryRecvError::Empty))).is_none() && busy.is_some() {
+        return wrong("the call before this one is still at work: wait a little, then ask again");
+    }
+    let (done, answer) = mpsc::channel();
+    let params = params.clone();
+    // As much room as the main thread has.
+    let work = std::thread::Builder::new().stack_size(8 << 20).spawn(move || drop(done.send(call(run, &params))));
+    if work.is_err() {
+        return wrong("this computer cannot start another thread");
+    }
+    answer.recv_timeout(PATIENCE).unwrap_or_else(|_| {
+        *busy = Some(answer);
+        wrong("this takes longer than 55 s: ask for fewer ticks, or for fewer values in vary")
+    })
+}
+
+/// The answer to one line, or nothing when none is wanted.
+fn reply(run: Run, line: &[u8], busy: &mut Option<mpsc::Receiver<Json>>) -> Option<Json> {
+    let error = |id: &Json, code: i32, message: &str| json!({ "id": id, "error": { "code": code, "message": message } });
+    let Ok(m) = serde_json::from_slice::<Json>(line) else {
+        return Some(error(&Json::Null, -32700, "this line is not JSON, or longer than 1 MB"));
+    };
+    let Some(method) = m["method"].as_str() else {
+        // An answer to something that we asked. We never ask, but it is not wrong.
+        let answer = m.get("result").or(m.get("error")).is_some();
+        return (!answer).then(|| error(&Json::Null, -32600, "this is not a request: it needs a method, and one request a line"));
+    };
+    // Without an id it is news, not a question.
+    let id = m.get("id")?;
+    let params = &m["params"];
+    let result = match method {
+        "initialize" => {
+            let version = VERSIONS.iter().find(|v| params["protocolVersion"] == **v).unwrap_or(&VERSIONS[0]);
+            json!({ "protocolVersion": version, "capabilities": { "tools": {} }, "instructions": START,
+                "serverInfo": { "name": "smolengine", "version": env!("CARGO_PKG_VERSION") } })
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": tools() }),
+        "tools/call" if !tools().as_array().is_some_and(|t| t.iter().any(|t| t["name"] == params["name"])) => {
+            return Some(error(id, -32602, &format!("there is no tool {}", params["name"])));
+        }
+        "tools/call" => in_time(run, params, busy),
+        _ => return Some(error(id, -32601, &format!("there is no method {method}"))),
+    };
+    Some(json!({ "id": id, "result": result }))
+}
+
 /// Answers until the client closes the line.
 pub fn serve(run: Run) {
-    let mut to = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
-        let answer = match serde_json::from_str::<Json>(&line) {
-            Err(_) => json!({ "id": null, "error": { "code": -32700, "message": "this line is not JSON" } }),
-            Ok(m) => {
-                // Without an id it is news, not a question, and an answer to one of ours has no method.
-                let (Some(id), Some(method)) = (m.get("id"), m["method"].as_str()) else { continue };
-                let params = &m["params"];
-                let result = match method {
-                    "initialize" => {
-                        let version = VERSIONS.iter().find(|v| params["protocolVersion"] == **v).unwrap_or(&VERSIONS[0]);
-                        json!({ "protocolVersion": version, "capabilities": { "tools": {} }, "instructions": START,
-                            "serverInfo": { "name": "smolengine", "version": env!("CARGO_PKG_VERSION") } })
-                    }
-                    "ping" => json!({}),
-                    "tools/list" => json!({ "tools": tools() }),
-                    "tools/call" => call(run, params),
-                    _ => Json::Null,
-                };
-                if result.is_null() {
-                    json!({ "id": id, "error": { "code": -32601, "message": format!("there is no method {method}") } })
-                } else {
-                    json!({ "id": id, "result": result })
-                }
-            }
-        };
-        let mut answer = answer;
-        answer["jsonrpc"] = "2.0".into();
-        if writeln!(to, "{answer}").and_then(|()| to.flush()).is_err() {
+    let (mut from, mut to) = (std::io::stdin().lock(), std::io::stdout().lock());
+    let (mut line, mut busy) = (Vec::new(), None);
+    loop {
+        line.clear();
+        if !matches!(from.by_ref().take(LONGEST).read_until(b'\n', &mut line), Ok(1..)) {
             return;
+        }
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        if let Some(mut answer) = reply(run, &line, &mut busy) {
+            answer["jsonrpc"] = "2.0".into();
+            if writeln!(to, "{answer}").and_then(|()| to.flush()).is_err() {
+                return;
+            }
         }
     }
 }
