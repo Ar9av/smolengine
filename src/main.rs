@@ -76,7 +76,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
   smolengine run <folder>                 play it in a window; --level cave starts there
       It reloads when you save. F1 shows names, F5 starts again, P pauses, M turns the sound off.
 
-  smolengine run <folder> --host          wait for a second computer in the same game
+  smolengine run <folder> --host          wait for a second player: a browser, a phone, or the next line
   smolengine join <address>               be the second player there; the game comes from the other computer
   smolengine join <address> \"hold right 2s\"
                                           the same without a window
@@ -181,7 +181,13 @@ fn run_window(folder: &str, level: Option<&str>, host: bool) -> Result<bool, Vec
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |t| t.as_secs() % 100_000);
     println!("seed {seed}, and one more after each F5");
     let mut live = if host {
-        net::host(&first.game, &first.rules, level, seed, files, |s| println!("{s}"))?
+        {
+            let pages = player().unwrap_or_else(|e| {
+                println!("no browser can join: {}", e.join("\n"));
+                Vec::new()
+            });
+            net::host(&first.game, &first.rules, level, seed, files, pages, |s| println!("{s}"))?
+        }
     } else {
         Live::open(&first.game, &first.rules, level, files)?
     };

@@ -57,8 +57,8 @@ struct Screen {
     renderer: Renderer,
 }
 
-/// The moment of the game, the size, whether there are labels, and whether the other computer is silent.
-type Drawn = (u32, (u32, u32), bool, bool);
+/// The moment of the game, the size, whether there are labels, and how long the alarm is: it comes without a tick.
+type Drawn = (u32, (u32, u32), bool, usize);
 
 struct App {
     live: Live,
@@ -133,10 +133,7 @@ impl Screen {
             Timeout | Occluded | Validation => return false,
         };
         if new {
-            let silent = live.link.as_ref().is_some_and(|l| l.silent()) && live.mistake.is_empty();
-            let alarm =
-                if silent { "waiting for the other computer; F5 starts again alone".into() } else { live.mistake.clone() };
-            let extra = Extra { labels, alarm, banner: live.banner(), after: live.after, ..Extra::default() };
+            let extra = Extra { labels, alarm: live.alarm(), banner: live.banner(), after: live.after, ..Extra::default() };
             self.renderer.draw(&live.game, &live.sim.world(), (self.config.width, self.config.height), &extra);
         }
         self.renderer.show(&frame.texture.create_view(&Default::default()));
@@ -209,8 +206,8 @@ impl App {
     fn frame(&mut self, events: &ActiveEventLoop) {
         self.look();
         self.pass();
-        let silent = self.live.link.as_ref().is_some_and(|l| l.silent());
-        let now = self.screen.as_ref().map(|s| (self.live.moment(), (s.config.width, s.config.height), self.labels, silent));
+        let alarm = self.live.alarm().len();
+        let now = self.screen.as_ref().map(|s| (self.live.moment(), (s.config.width, s.config.height), self.labels, alarm));
         let new = now != self.drawn;
         let shown = self.screen.as_mut().is_some_and(|s| s.draw(&self.live, self.labels, new));
         self.drawn = now.filter(|_| shown);

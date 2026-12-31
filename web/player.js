@@ -267,7 +267,10 @@ const WAYS = { left: ['A', 'Left'], right: ['D', 'Right'], up: ['W', 'Up'], down
 /** A stick for the four ways, and a button for every other control that has none on the screen. */
 function fingers({ controls, buttons }) {
   const pad = $('pad'), ways = {};
+  // Where the second player has controls of their own, these are for one player only.
+  const second = (c) => c.endsWith('2') && controls.some(([o]) => o === c.slice(0, -1));
   for (const [control, keys] of controls) {
+    if (second(control)) continue;
     const way = Object.keys(WAYS).find((w) => WAYS[w].some((k) => keys.includes(k)));
     if (way) { ways[way] ??= keys[0]; continue; }
     if (buttons.includes(control) || !keys.length) continue;
@@ -319,6 +322,51 @@ function listen({ controls }) {
   $('mute').addEventListener('click', (e) => { wake(); engine.mute(); e.target.blur(); });
 }
 
+// ---- A second player
+
+let wire;
+const send = () => { const [at, n] = list(engine.say()); if (n) wire.send(new Uint8Array(engine.memory.buffer, at, n).slice()); };
+
+/** Goes to the computer that this page came from, as `join` in src/net.rs does. */
+const meet = () => new Promise((done, refused) => {
+  const s = new WebSocket(`${location.protocol.replace('http', 'ws')}//${location.host}/play`);
+  s.binaryType = 'arraybuffer';
+  let step = 0;
+  const answer = (letter) => s.send(new TextEncoder().encode(letter));
+  s.onclose = () => { if (wire === s) { give([]); engine.hear(true); } else refused(new Error('That computer does not answer any more.')); };
+  s.onmessage = ({ data }) => {
+    const bytes = new Uint8Array(data);
+    if (step > 4) {
+      give(bytes);
+      engine.hear(false);
+      // A page that is not in front gets no pictures, but the other player goes on.
+      if (document.hidden) pass(performance.now());
+    } else if (step === 0) {
+      give(bytes);
+      const ok = engine.join();
+      if (!ok) refused(new Error(text()));
+      answer(ok ? '!' : 'v');
+    } else if (step < 4) answer('!');
+    else {
+      engine.meet(bytes[0]);
+      wire = s;
+      done();
+    }
+    step++;
+  };
+});
+
+/** The place may still be taken by this same page before it was loaded again. */
+async function come() {
+  for (let left = 5; ; left--) {
+    try { return await meet(); } catch (e) {
+      if (!left) throw e;
+      fail(e.message);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+}
+
 // ---- Going
 
 function fail(why) {
@@ -327,10 +375,16 @@ function fail(why) {
 }
 
 let before, seen, shape;
+function pass(now) {
+  const starts = [...list(engine.advance(Math.max(0, now - (before ?? now)) / 1000))];
+  before = now;
+  if (wire?.readyState === 1) send();
+  return starts;
+}
+
 function go(now) {
   try {
-    const starts = [...list(engine.advance((now - (before ?? now)) / 1000))];
-    before = now;
+    const starts = pass(now);
     const muted = engine.state() & 2;
     $('mute').classList.toggle('off', muted);
     if (!muted) starts.forEach(play);
@@ -355,6 +409,7 @@ try {
   const about = JSON.parse(text());
   document.title = about.name;
   prepare();
+  if (about.together) await come();
   fingers(about);
   listen(about);
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); seen = undefined; });

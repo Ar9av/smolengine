@@ -1,7 +1,6 @@
 //! A game that a person plays while its files change. It knows nothing about windows, so all of it can be tested.
 
-#[cfg(not(target_family = "wasm"))]
-use crate::net::Next;
+use crate::link::Next;
 use crate::play::{Keys, TICKS_PER_SECOND};
 use crate::sim::{Event, Over, Sim};
 use crate::world::{Game, unknown};
@@ -13,6 +12,9 @@ const LONGEST_PAUSE: f64 = 0.1;
 
 /// Ticks after the end before Enter starts again, so that a key of the game that was still down does not do it.
 const REST: u32 = 30;
+
+/// A browser reloads the page with F5.
+const ALONE: &str = if cfg!(target_family = "wasm") { "Enter starts again alone" } else { "F5 starts again alone" };
 
 /// Gives the content of a file in the game's folder.
 pub type Files = Rc<dyn Fn(&str) -> Result<Vec<u8>, String>>;
@@ -44,8 +46,10 @@ pub struct Live {
     moment: u32,
     files: Files,
     /// Another computer in the same game.
+    pub link: Option<crate::link::Link>,
+    /// Where another computer comes in.
     #[cfg(not(target_family = "wasm"))]
-    pub link: Option<crate::net::Link>,
+    pub door: Option<crate::net::Door>,
 }
 
 impl Live {
@@ -77,8 +81,9 @@ impl Live {
             muted: false,
             moment: 0,
             files,
-            #[cfg(not(target_family = "wasm"))]
             link: None,
+            #[cfg(not(target_family = "wasm"))]
+            door: None,
         })
     }
 
@@ -105,17 +110,33 @@ impl Live {
         }
     }
 
-    /// Whether time passes together with another computer.
-    fn linked(&self) -> bool {
+    /// Another computer begins to play here, from the start of a level.
+    pub fn welcome(&mut self, link: crate::link::Link, level: usize, seed: u64) {
+        (self.link, self.seed) = (Some(link), seed);
+        self.start(self.game.clone(), level);
+    }
+
+    /// Goes on without the other computer.
+    fn part(&mut self) {
+        self.link = None;
         #[cfg(not(target_family = "wasm"))]
-        return self.link.is_some();
-        #[cfg(target_family = "wasm")]
-        false
+        if let Some(door) = &self.door {
+            door.free();
+        }
+    }
+
+    fn silent(&self) -> bool {
+        self.mistake.is_empty() && self.link.as_ref().is_some_and(|l| l.silent())
+    }
+
+    /// What is wrong, in red over the game.
+    pub fn alarm(&self) -> String {
+        if self.silent() { format!("waiting for the other computer; {ALONE}") } else { self.mistake.clone() }
     }
 
     /// Stops the time until a key goes down. Two computers cannot, because the other one plays on.
     pub fn pause(&mut self) {
-        self.paused = !self.linked() && self.sim.world().over.is_none() && self.mistake.is_empty();
+        self.paused = self.link.is_none() && self.sim.world().over.is_none() && self.mistake.is_empty();
         self.moment += 1;
     }
 
@@ -128,9 +149,13 @@ impl Live {
         }
     }
 
-    /// Plays again after the end.
+    /// Whether Enter starts again now: after the end, or when the game cannot go on.
+    pub fn can_again(&self) -> bool {
+        self.after >= REST || !self.mistake.is_empty() || self.silent()
+    }
+
     pub fn again(&mut self) {
-        if self.after >= REST {
+        if self.can_again() {
             self.restart();
         }
     }
@@ -190,6 +215,10 @@ impl Live {
     /// Lets time pass, and gives what happened in it.
     pub fn advance(&mut self, seconds: f64) -> Vec<Event> {
         let ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some((link, level, seed)) = self.door.as_ref().filter(|_| self.link.is_none()).and_then(|d| d.guest()) {
+            self.welcome(link, level, seed);
+        }
         if self.paused {
             return Vec::new();
         }
@@ -199,7 +228,6 @@ impl Live {
         while self.due >= 1.0 {
             self.due -= 1.0;
             self.moment += 1;
-            #[cfg(not(target_family = "wasm"))]
             if self.link.is_some() {
                 let (mut held, pressed) = (self.held(), self.pressed.clone());
                 held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
@@ -232,7 +260,6 @@ impl Live {
     }
 
     /// One tick together with the other computer. False when its keys are not here yet.
-    #[cfg(not(target_family = "wasm"))]
     pub fn tick(&mut self, keys: impl FnOnce() -> Keys) -> bool {
         let Some(link) = self.link.as_mut().filter(|_| self.mistake.is_empty()) else { return true };
         let controls: Vec<&str> = self.game.controls.iter().map(|c| c.0.as_str()).collect();
@@ -249,9 +276,9 @@ impl Live {
             }
             Err(e) => {
                 // Whoever stays can start again alone. After the end, nothing is lost.
-                self.link = None;
+                self.part();
                 if self.sim.world().over.is_none() {
-                    self.mistake = format!("{e}; F5 starts again alone");
+                    self.mistake = format!("{e}; {ALONE}");
                 }
             }
         }
@@ -260,14 +287,13 @@ impl Live {
 
     /// Starts the level again, unless the files need a repair first.
     pub fn restart(&mut self) {
-        #[cfg(not(target_family = "wasm"))]
         if let Some(link) = &mut self.link {
             // Both start again together, unless the rules failed or the other computer is not there.
             if self.mistake.is_empty() && !link.silent() {
                 link.again = true;
                 return;
             }
-            self.link = None;
+            self.part();
         }
         if self.wrong_files {
             return;

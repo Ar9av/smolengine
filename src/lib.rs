@@ -9,6 +9,7 @@ pub mod film;
 /// Needs a clock, which a web build does not have.
 #[cfg(not(target_family = "wasm"))]
 pub mod find;
+pub mod link;
 pub mod live;
 pub mod mesh;
 pub mod model;

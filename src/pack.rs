@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 
 pub type Files = BTreeMap<String, Vec<u8>>;
 
+/// A file with this name says that the page comes from a computer that waits for a second player.
+pub const TOGETHER: &str = "together";
+
 pub fn pack(files: &Files) -> Vec<u8> {
     let part = |b: &[u8]| [&(b.len() as u32).to_le_bytes(), b].concat();
     files.iter().flat_map(|(name, file)| [part(name.as_bytes()), part(file)].concat()).collect()

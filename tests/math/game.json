@@ -1,0 +1,8 @@
+{
+  "smolengine": 1,
+  "name": "Math",
+  "game": { "sum": 0.0, "whole": 0 },
+  "budget": { "script": 20000 },
+  "kinds": { "one": { "body": "none" } },
+  "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] }
+}

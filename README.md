@@ -58,14 +58,14 @@ smolengine share games/last-light --at https://example.com/page/
 
 Small games need 1,000 to 3,000 characters. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer.
 
-Play with somebody on another computer. The first line waits, the second goes there, and the game itself comes over the network:
+Play with somebody on another computer in the same network. The first line waits. The other one opens the address that it prints in a browser, also on a phone, and needs nothing else; or it goes there with the second line:
 
 ```
 smolengine run games/two-friends --host
 smolengine join 192.168.1.20
 ```
 
-Only keys travel, because worlds with the same keys end the same everywhere. Any game works: without controls for a second player, both move the same thing. An agent or a server joins without a window: `smolengine join 192.168.1.20 "hold right 5s"`. Port 7777 has no password and no encryption, so use it in a network that you trust. For an SSH tunnel, also close the port in the firewall: the host listens to every network.
+Only keys travel, because worlds with the same keys end the same everywhere. Any game works: without controls for a second player, both move the same thing. Who loses the page or closes the lid can come back, and the level starts again. An agent or a server joins without a window: `smolengine join 192.168.1.20 "hold right 5s"`. Port 7777 has no password and no encryption, so use it in a network that you trust. For an SSH tunnel, also close the port in the firewall: the host listens to every network.
 
 For a small server, build one file on your own computer and copy it over. Nothing needs to be installed or compiled there:
 

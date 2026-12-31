@@ -47,7 +47,7 @@ fn two_computers_play_in_the_same_world() {
             }
         }
     };
-    let start = || host(&json, &rules, None, 7, Rc::new(files), |s| println!("host: {s}")).unwrap();
+    let start = || host(&json, &rules, None, 7, Rc::new(files), Vec::new(), |s| println!("host: {s}")).unwrap();
 
     // The second player presses `right` and moves the second friend. It has no files of the game.
     let guest = std::thread::spawn(move || {
@@ -73,6 +73,20 @@ fn two_computers_play_in_the_same_world() {
     live.advance(0.02);
     assert!(live.sim.world().over.is_none() && live.mistake.is_empty(), "{}", live.mistake);
 
+    // The door is still open, so somebody else can come, and both begin anew.
+    let guest = std::thread::spawn(move || {
+        let mut live = connect(&|| join("127.0.0.1"));
+        // Nobody else fits in.
+        let said = join("127.0.0.1").err().unwrap().join("\n");
+        assert!(said.contains("somebody else plays there"), "{said}");
+        wait(&mut live, "some time", |l| l.sim.world().tick > 30);
+    });
+    wait(&mut live, "the next guest", |l| l.link.is_some());
+    assert!(live.sim.world().tick < 10 && live.seed >= 1007, "{}", live.seed);
+    wait(&mut live, "it to leave", |l| l.link.is_none());
+    guest.join().unwrap();
+    drop(live);
+
     // Starting again happens on both, and leaving in the middle is said.
     let guest = std::thread::spawn(move || {
         let mut live = connect(&|| join("127.0.0.1"));
@@ -91,6 +105,7 @@ fn two_computers_play_in_the_same_world() {
     live.restart();
     live.advance(0.02);
     assert!(live.mistake.is_empty() && live.sim.world().tick < 5, "{}", live.mistake);
+    drop(live);
 
     // A network that fails without a word: the other one is there, but silent.
     let (go, wait_here) = std::sync::mpsc::channel::<()>();
@@ -104,6 +119,7 @@ fn two_computers_play_in_the_same_world() {
     assert!(live.mistake.contains("nothing was heard"), "{}", live.mistake);
     go.send(()).unwrap();
     guest.join().unwrap();
+    drop(live);
 
     // Letting go and pressing again between two ticks is a new press for both, also over the network. And when a rule fails,
     // this one can start again alone.
@@ -121,7 +137,7 @@ fn two_computers_play_in_the_same_world() {
         let _ = play_along(&mut live, "tap jump 0; tap jump 40; tap jump 60");
         live.sim.world().game.clone()
     });
-    let mut live = host(game, rules, None, 7, Rc::new(files), |_| {}).unwrap();
+    let mut live = host(game, rules, None, 7, Rc::new(files), Vec::new(), |_| {}).unwrap();
     let count = |l: &Live, i: usize| l.sim.world().game[i].to_string();
     for n in 1..=6 {
         live.key("Space", false);
@@ -138,6 +154,7 @@ fn two_computers_play_in_the_same_world() {
     live.advance(0.02);
     assert!(live.mistake.is_empty() && live.link.is_none() && count(&live, 0) == "0", "{}", live.mistake);
     assert_eq!(knock.join().unwrap()[1].to_string(), "3");
+    drop(live);
 
     // A computer that knows the greeting and then sends anything else is refused.
     let other = std::thread::spawn(|| {
@@ -166,6 +183,51 @@ fn two_computers_play_in_the_same_world() {
     };
     let said = fake(b"220 mail ready\n");
     assert!(said.contains("is not smolengine"), "{said}");
-    let said = fake(concat!("{\"version\":\"", env!("CARGO_PKG_VERSION"), "\",\"game\":9000000000}\n").as_bytes());
+    let said = fake(format!("{{\"version\":\"{}\",\"game\":9000000000}}\n", smolengine::link::version()).leak().as_bytes());
     assert!(said.contains("sends too much"), "{said}");
+}
+
+/// Waits for a browser, for a test by hand: `cargo test --test net browser -- --ignored --nocapture`, and then open the address.
+/// It runs for 65 s without a window, and says how the world ends here.
+#[test]
+#[ignore]
+fn a_browser_plays_along() {
+    let read = |f: &str| std::fs::read(f).unwrap();
+    let pages = ["index.html", "player.js", "shaders.js", "engine.bin"].map(|f| (f, read(&format!("target/web/player/{f}"))));
+    // Longer than the game of the folder, and random() decides something in every tick.
+    let json = r##"{ "smolengine": 1, "name": "Two boxes", "controls": { "left": "A", "right": "D", "jump": "Space", "left2": "Left",
+        "right2": "Right", "jump2": "Up" }, "game": { "sum": 0.0 }, "look": { "camera": [0, 6, 16] }, "kinds": {
+        "floor": { "shape": "box 30 1 10", "body": "fixed", "color": "#446644" }, "ball": { "shape": "sphere 0.4", "body": "dynamic" },
+        "one": { "shape": "capsule 0.4 1.6", "body": "character", "color": "#ff8844" },
+        "two": { "shape": "capsule 0.4 1.6", "body": "character", "color": "#4488ff" } }, "levels": { "a": [
+        { "kind": "floor", "at": [0, -0.5, 0] }, { "kind": "one", "at": [-3, 1, 0] }, { "kind": "two", "at": [3, 1, 0] } ] },
+        "hud": [{ "at": "top left", "text": "{sum}" }] }"##;
+    let rules = r#"fn one_tick(g, me) { me.vx = 5 * (held("right") - held("left")); jump(me, "jump", 1.5); g.sum += sin(me.x) * random();
+        if tick() % 60 == 0 && count("ball") < 40 { create("ball", random() * 8 - 4, 8, random() * 4 - 2); }
+        if tick() >= 3900 { win(); } }
+    fn two_tick(g, me) { me.vx = 5 * (held("right2") - held("left2")); jump(me, "jump2", 1.5); g.sum += cos(me.x) * random(); }"#;
+    let mut live = host(json, rules, None, 7, Rc::new(files), pages.into(), |s| println!("host: {s}")).unwrap();
+    let (mut before, mut alone, mut said) = (Instant::now(), Instant::now(), false);
+    loop {
+        let now = Instant::now();
+        live.advance((now - before).as_secs_f64());
+        before = now;
+        let tick = live.sim.world().tick;
+        live.key("D", tick / 90 % 2 == 0);
+        live.key("Space", tick % 70 < 5);
+        let w = live.sim.world();
+        if w.over.is_some() && !said {
+            println!("END tick {} hash {:016x}", w.tick, w.hash());
+            said = true;
+        }
+        if live.link.is_some() {
+            alone = now;
+        }
+        // Whoever loads the page again comes back.
+        if alone.elapsed() > Duration::from_secs(5) {
+            println!("GONE tick {} {}", w.tick, live.mistake);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
 }

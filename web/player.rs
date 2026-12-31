@@ -1,11 +1,15 @@
 //! The engine for a browser, as plain functions that web/player.js calls. No package stands between the two:
 //! texts and files go in through `room`, and everything that comes out is an address and a length.
+#![cfg(target_family = "wasm")]
 
 use smolengine::audio::Mixer;
+use smolengine::link::{DELAY, Link, NOW, Wire, version};
 use smolengine::live::Live;
 use smolengine::picture::{Extra, Globals, Picture, Shapes, button_at};
 use smolengine::{pack, sim::What};
 use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::io::{ErrorKind, Read, Write};
 use std::rc::Rc;
 
 /// Samples for each second of sound.
@@ -19,12 +23,15 @@ struct Player {
     picture: Option<Picture>,
     mixer: Mixer,
     labels: bool,
+    mail: Rc<RefCell<Mail>>,
+    said: Vec<u8>,
 }
 
 thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUTPUT: RefCell<String> = const { RefCell::new(String::new()) };
     static LISTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static SEED: RefCell<(u64, Option<String>)> = const { RefCell::new((1, None)) };
     static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
 }
 
@@ -48,6 +55,86 @@ fn at<T>(all: &[T]) -> [usize; 2] {
     [all.as_ptr() as usize, all.len()]
 }
 
+/// The way to the other computer. The page takes what is written, and brings what comes.
+#[derive(Default)]
+struct Mail {
+    come: VecDeque<u8>,
+    go: Vec<u8>,
+    shut: bool,
+}
+
+struct Post(Rc<RefCell<Mail>>);
+
+impl Read for Post {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        let mut mail = self.0.borrow_mut();
+        if mail.come.is_empty() && !mail.shut { Err(ErrorKind::WouldBlock.into()) } else { mail.come.read(to) }
+    }
+}
+
+impl Write for Post {
+    fn write(&mut self, from: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().go.write(from)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Wire for Post {}
+
+/// Reads what a host says first, which is in the room, and starts its level. The text then says what is wrong, if anything.
+#[unsafe(no_mangle)]
+pub extern "C" fn join() -> bool {
+    let list: serde_json::Value = serde_json::from_slice(&input()).unwrap_or_default();
+    let wrong = match (list["error"].as_str(), list["version"].as_str()) {
+        (Some(why), _) => why.to_string(),
+        (_, Some(v)) if v == version() => String::new(),
+        _ => "The player for browsers is older than the game there: run web/build.sh on that computer again.".into(),
+    };
+    let ok = wrong.is_empty();
+    if ok {
+        SEED.set((list["seed"].as_u64().unwrap_or(1), list["level"].as_str().map(str::to_string)));
+    }
+    OUTPUT.set(wrong);
+    ok
+}
+
+/// The first tick with the other computer comes next. Keys count after `delay` ticks.
+#[unsafe(no_mangle)]
+pub extern "C" fn meet(delay: usize) {
+    let mail = Rc::new(RefCell::new(Mail::default()));
+    let (seed, level) = SEED.take();
+    with(|p| {
+        let link = Link::new(Box::new(Post(mail.clone())), true, delay.clamp(*DELAY.start(), *DELAY.end()));
+        let named = |name: String| p.live.game.levels.iter().position(|l| l.0 == name);
+        let level = level.and_then(named).unwrap_or(p.live.game.first);
+        p.live.welcome(link, level, seed);
+        p.mail = mail;
+    });
+}
+
+/// The bytes in the room came from the other computer. With `last`, it is gone.
+#[unsafe(no_mangle)]
+pub extern "C" fn hear(last: bool) {
+    let bytes = input();
+    with(|p| {
+        let mut mail = p.mail.borrow_mut();
+        mail.come.extend(bytes);
+        mail.shut |= last;
+    });
+}
+
+/// What has to go to the other computer. It stays there until the next call.
+#[unsafe(no_mangle)]
+pub extern "C" fn say() -> *const usize {
+    list(with(|p| {
+        p.said = std::mem::take(&mut p.mail.borrow_mut().go);
+        at(&p.said).to_vec()
+    }))
+}
+
 /// Room for what the next call reads.
 #[unsafe(no_mangle)]
 pub extern "C" fn room(bytes: usize) -> *mut u8 {
@@ -65,22 +152,24 @@ pub extern "C" fn start(seed: u32) -> bool {
             let file = files.get(name).filter(|f| f.len() <= LARGEST_TEXT).ok_or(format!("{name} is missing or too large"))?;
             String::from_utf8(file.clone()).map_err(|_| format!("{name} is not text"))
         };
+        let together = files.contains_key(pack::TOGETHER);
         let (json, rules) = (text("game.json")?, text("game.rhai")?);
         let load = move |path: &str| files.get(path).cloned().ok_or(format!("there is no {path}"));
         let mut live = Live::open(&json, &rules, None, Rc::new(load)).map_err(|e| e.join("\n"))?;
         live.new_game(u64::from(seed));
-        Ok(live)
+        Ok((live, together))
     });
     let (ok, text) = match opened {
         Err(e) => (false, e),
-        Ok(live) => {
+        Ok((live, together)) => {
             let g = &live.game;
             let buttons: Vec<_> = g.hud.iter().filter_map(|h| h.button).map(|b| &g.controls[b].0).collect();
-            let text = serde_json::json!({ "name": g.name, "controls": g.controls, "buttons": buttons }).to_string();
+            let text = serde_json::json!({ "name": g.name, "controls": g.controls, "buttons": buttons, "together": together })
+                .to_string();
             let mut mixer = Mixer::default();
             mixer.load(g, RATE);
             let shapes = Shapes::new(g);
-            PLAYER.set(Some(Player { live, shapes, picture: None, mixer, labels: false }));
+            PLAYER.set(Some(Player { live, shapes, picture: None, mixer, labels: false, mail: Rc::default(), said: Vec::new() }));
             (true, text)
         }
     };
@@ -109,6 +198,7 @@ pub extern "C" fn sound(which: usize) -> *const usize {
 /// Lets time pass, and gives the sounds that begin in it.
 #[unsafe(no_mangle)]
 pub extern "C" fn advance(seconds: f64) -> *const usize {
+    NOW.set(NOW.get() + seconds);
     list(with(|p| {
         let events = p.live.advance(seconds);
         let named = |n: &str| p.live.game.sounds.iter().position(|s| s.0 == n);
@@ -122,7 +212,7 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
 pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
     list(with(|p| {
         let l = &p.live;
-        let extra = Extra { labels: p.labels, alarm: l.mistake.clone(), banner: l.banner(), after: l.after, ..Extra::default() };
+        let extra = Extra { labels: p.labels, alarm: l.alarm(), banner: l.banner(), after: l.after, ..Extra::default() };
         let new = Picture::new(&l.game, &p.shapes, &l.sim.world(), (wide, high), &extra);
         let picture = p.picture.insert(new);
         let globals = [&raw const picture.globals as usize, size_of::<Globals>() / 4];
@@ -184,13 +274,14 @@ pub extern "C" fn leave() {
 /// Changes whenever there is something new to draw.
 #[unsafe(no_mangle)]
 pub extern "C" fn moment() -> u32 {
-    with(|p| p.live.moment())
+    // The alarm comes without a tick.
+    with(|p| p.live.moment().wrapping_add((p.live.alarm().len() as u32) << 20))
 }
 
-/// 1 when paused, 2 when muted, 4 when the game is over: their sum.
+/// 1 when paused, 2 when muted, 4 when the game can start again: their sum.
 #[unsafe(no_mangle)]
 pub extern "C" fn state() -> u32 {
-    with(|p| u32::from(p.live.paused) + 2 * u32::from(p.live.muted) + 4 * u32::from(p.live.sim.world().over.is_some()))
+    with(|p| u32::from(p.live.paused) + 2 * u32::from(p.live.muted) + 4 * u32::from(p.live.can_again()))
 }
 
 /// Plays the play in the room, and gives the hash of the world at its end. For tests: every system must agree.
@@ -198,4 +289,15 @@ pub extern "C" fn state() -> u32 {
 pub extern "C" fn replay() -> u64 {
     let play = smolengine::run::Play::parse("test", &String::from_utf8(input()).unwrap_or_default());
     with(|p| play.ok().and_then(|play| smolengine::run::play(&p.live.game, &play).ok()).map_or(0, |r| r.hash))
+}
+
+/// The hash of the world as it is now, and its tick. For tests too.
+#[unsafe(no_mangle)]
+pub extern "C" fn hash() -> u64 {
+    with(|p| p.live.sim.world().hash())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tick() -> u32 {
+    with(|p| p.live.sim.world().tick)
 }

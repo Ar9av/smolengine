@@ -31,7 +31,8 @@ limit "memory with 500 things, bytes" "$(awk '/maximum resident/ {print $1}' "$w
 limit "one tick of 500 things, microseconds" "$(awk '/ user / {print int($3 * 1000000 / 600)}' "$work/time")" 4000
 
 "$work/smolengine" play games/starter win > "$work/starter"
-mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" | tr '\n' ' ')
-theirs=$(node tests/web.mjs tests/busy long games/starter win)
-if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end both plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
+"$work/smolengine" play tests/math all > "$work/math"
+mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" "$work/math" | tr '\n' ' ')
+theirs=$(node tests/web.mjs tests/busy long games/starter win tests/math all)
+if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end three plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
 exit $failed
