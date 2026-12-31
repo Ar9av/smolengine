@@ -10,6 +10,8 @@ use std::rc::Rc;
 
 /// Samples for each second of sound.
 const RATE: u32 = 48_000;
+/// The same as in src/net.rs: a game may come from a stranger.
+const LARGEST_TEXT: usize = 1 << 20;
 
 struct Player {
     live: Live,
@@ -60,7 +62,7 @@ pub extern "C" fn room(bytes: usize) -> *mut u8 {
 pub extern "C" fn start(seed: u32) -> bool {
     let opened = pack::unpack(&input()).and_then(|files| {
         let text = |name: &str| {
-            let file = files.get(name).ok_or(format!("there is no {name}"))?;
+            let file = files.get(name).filter(|f| f.len() <= LARGEST_TEXT).ok_or(format!("{name} is missing or too large"))?;
             String::from_utf8(file.clone()).map_err(|_| format!("{name} is not text"))
         };
         let (json, rules) = (text("game.json")?, text("game.rhai")?);

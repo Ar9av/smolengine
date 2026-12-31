@@ -15,8 +15,14 @@ const list = (at) => u32(at + 4, u32(at, 1)[0]);
 const give = (bytes) => { const at = engine.room(bytes.length); new Uint8Array(engine.memory.buffer, at, bytes.length).set(bytes); };
 const text = () => { const [at, n] = list(engine.text()); return new TextDecoder().decode(new Uint8Array(engine.memory.buffer, at, n)); };
 
-const unzip = async (bytes, how) =>
-  new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(how))).arrayBuffer());
+/** A few bytes can unzip to more than a computer holds, so it stops at `most`. */
+async function unzip(bytes, how, most) {
+  const parts = [];
+  let size = 0;
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(how)).getReader();
+  for (let part; !(part = await reader.read()).done; parts.push(part.value)) if ((size += part.value.length) > most) throw new Error('too large');
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
 
 async function load(url) {
   const answer = await fetch(url);
@@ -27,10 +33,13 @@ async function load(url) {
 /** The game is in the link itself, or lies beside the page. */
 async function game() {
   const link = location.hash.slice(1);
-  if (!link) return load('game.bin');
+  if (!link) return load('game.bin').catch(() => { throw new Error('This page needs a link that holds a game.'); });
+  // The first and the last letter, as in src/pack.rs.
+  if (link[0] !== '1') throw new Error('This link is not for this version of the player.');
   try {
-    const bytes = Uint8Array.from(atob(link.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-    return await unzip(bytes, 'deflate-raw');
+    if (!link.endsWith('e')) throw new Error();
+    const bytes = Uint8Array.from(atob(link.slice(1, -1).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    return await unzip(bytes, 'deflate-raw', 4 << 20);
   } catch {
     throw new Error('This link is not whole. A part of it may have been cut off.');
   }
@@ -339,7 +348,7 @@ function go(now) {
 try {
   if (!gl) throw new Error('This browser cannot draw 3D pictures (it has no WebGL 2).');
   const [zipped, packed] = await Promise.all([load('engine.bin'), game()]);
-  engine = (await WebAssembly.instantiate(await unzip(zipped, 'gzip'))).instance.exports;
+  engine = (await WebAssembly.instantiate(await unzip(zipped, 'gzip', 64 << 20))).instance.exports;
   give(packed);
   const ok = engine.start(crypto.getRandomValues(new Uint32Array(1))[0] >>> 12);
   if (!ok) throw new Error(text());

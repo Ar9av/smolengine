@@ -50,6 +50,14 @@ sh web/build.sh
 smolengine export games/last-light page --web
 ```
 
+Or put the whole game into a link. It comes after the `#`, so it never reaches a server, and one such page plays every game:
+
+```
+smolengine share games/last-light --at https://example.com/page/
+```
+
+Small games need 1,000 to 3,000 characters. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer.
+
 Play with somebody on another computer. The first line waits, the second goes there, and the game itself comes over the network:
 
 ```

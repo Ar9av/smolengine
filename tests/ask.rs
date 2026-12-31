@@ -1,6 +1,7 @@
 //! `why`, `vary`, and the agent server, through the program itself.
 
 use serde_json::{Value as Json, json};
+use smolengine::pack;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -222,6 +223,32 @@ fn links_do_not_lead_out_of_the_folder() {
     assert!(!good && said.contains("outside the game's folder"), "{said}");
 }
 
+/// The link holds the game, without what only people need, and it ends every play as before.
+#[test]
+fn a_link_holds_the_whole_game() {
+    let (said, good) = run(&["share", "games/last-light", "--at", "https://example.com/"]);
+    assert!(good, "{said}");
+    let link = said.lines().find_map(|l| l.strip_prefix("https://example.com/#1")).unwrap();
+    assert!(link.len() < 3000 && link.ends_with('e') && !link.contains(['+', '/', '=']), "{said}");
+    let (said, good) = run(&["share", "games/last-light", "--at", "example.com"]);
+    assert!(!good && said.contains("--at needs"), "{said}");
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/games")).unwrap() {
+        let folder = entry.unwrap().path();
+        let text = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap();
+        let (json, rules) = (text("game.json"), text("game.rhai"));
+        let (small, few) = (pack::shorter(&json, true), pack::shorter(&rules, false));
+        assert!(small.len() < json.len() && few.len() <= rules.len());
+        for name in ["win", "lose"] {
+            let ends = |json: &str, rules: &str| {
+                let game = std::rc::Rc::new(smolengine::world::Game::parse(json, rules).unwrap());
+                let play = smolengine::run::Play::parse(name, &text(&format!("plays/{name}.json"))).unwrap();
+                smolengine::run::play(&game, &play).unwrap().hash
+            };
+            assert_eq!(ends(&json, &rules), ends(&small, &few), "{folder:?} {name}");
+        }
+    }
+}
+
 /// For the browser, the folder has the player and the packed game.
 #[test]
 fn exports_a_page_for_the_browser() {
@@ -232,7 +259,7 @@ fn exports_a_page_for_the_browser() {
         assert!(said.contains("run once: sh "), "{said}");
         return;
     }
-    let files = smolengine::pack::unpack(&std::fs::read(format!("{to}/game.bin")).unwrap()).unwrap();
+    let files = pack::unpack(&std::fs::read(format!("{to}/game.bin")).unwrap()).unwrap();
     assert_eq!(files.keys().collect::<Vec<_>>(), ["game.json", "game.rhai"]);
     let (said, good) = run(&["export", "games/last-light", to, "--web"]);
     assert!(!good && said.contains("is already there"), "{said}");

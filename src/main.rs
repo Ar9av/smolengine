@@ -84,6 +84,8 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
   smolengine export <folder> <where>      a program to give to people, for the system this runs on
   smolengine export <folder> <where> --web
                                           a folder for any web host, which plays the game in a browser
+  smolengine share <folder> --at https://example.com/play/
+                                          a link that holds the whole game; at that address is such a folder, of any game
 
   smolengine mcp                          the same for agents, as MCP tools: guide, check and play
 
@@ -243,6 +245,45 @@ fn player() -> Result<Vec<(&'static str, Vec<u8>)>, Vec<String>> {
     beside.iter().chain([&built]).find_map(|folder| read(folder).ok()).ok_or_else(|| {
         vec![format!("the player for the browser is not built yet; run once: sh {}/web/build.sh", env!("CARGO_MANIFEST_DIR"))]
     })
+}
+
+/// Longer ones are cut by too many of the programs that a link goes through.
+const LONGEST_LINK: usize = 32_000;
+
+/// Says a link that holds the whole game.
+fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
+    if !at.starts_with("http://") && !at.starts_with("https://") {
+        return Err(vec![format!(
+            "--at needs the address of a page with the player, like https://example.com/play/, not \"{at}\""
+        )]);
+    }
+    let (_, mut files) = finished(folder, out)?;
+    for (name, json) in [("game.json", true), ("game.rhai", false)] {
+        if let Some(file) = files.get_mut(name) {
+            *file = pack::shorter(&String::from_utf8_lossy(file), json).into_bytes();
+        }
+    }
+    // What the player gets is played here once more, exactly as it travels.
+    let text = |name: &str| String::from_utf8_lossy(&files[name]).into_owned();
+    let load = |path: &str| files.get(path).cloned().ok_or_else(|| "it is missing".to_string());
+    let game = Rc::new(Game::open(&text("game.json"), &text("game.rhai"), &load)?);
+    check_game(&game, &read(folder)?.plays)?;
+    let link = format!("{}#{}", at.trim_end_matches('#'), pack::link(&files));
+    if link.len() > LONGEST_LINK {
+        let why = format!("as a link this game has {} characters, and {LONGEST_LINK} are the limit", link.len());
+        return Err(vec![format!("{why}: use `smolengine export {folder} <where> --web`, or fewer models and sounds")]);
+    }
+    say!(
+        out,
+        "{link}\n{} characters{}",
+        link.len(),
+        match link.len() {
+            0..=2000 => "",
+            2001..=4096 => ": more than Discord takes in one message without Nitro (2000)",
+            _ => ": more than one message holds on Discord (2000, or 4000 with Nitro) and Telegram (4096)",
+        }
+    );
+    Ok(())
 }
 
 /// Writes a folder with a web page that plays the game.
@@ -533,6 +574,13 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             }
             _ => Err(vec!["write: smolengine join <address>, or smolengine join <address> \"hold right 2s\"".into()]),
         },
+        Some("share") => match &args[1..] {
+            [folder, flag, at] if flag == "--at" => share(folder, at, out).map(|()| true),
+            _ => Err(vec![
+                "write: smolengine share <folder> --at <address of a page from `smolengine export <folder> <where> --web`>"
+                    .into(),
+            ]),
+        },
         Some("export") => match &args[1..] {
             [folder, to, web] if web == "--web" => export_web(folder, to, out).map(|()| true),
             [folder, to] if to != "--web" => export(folder, to, out).map(|()| true),
@@ -547,7 +595,9 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             Ok(true)
         }
         Some("check") => Err(vec!["write: smolengine check <folder>".into()]),
-        Some(other) => Err(vec![unknown("command", other, ["guide", "check", "play", "find", "run", "join", "export", "mcp"])]),
+        Some(other) => {
+            Err(vec![unknown("command", other, ["guide", "check", "play", "find", "run", "join", "export", "share", "mcp"])])
+        }
     }
 }
 
