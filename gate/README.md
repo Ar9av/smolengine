@@ -63,3 +63,5 @@ Both agents listed what the guide left unclear, and the guide now answers it. Th
 | Guide | under 300 words | 1,000 words |
 
 The room above today's numbers is for sound, model loading and text. [tests/limits.sh](../tests/limits.sh) and [tests/limits.rs](../tests/limits.rs) enforce the limits. The current numbers are in the [README](../README.md).
+
+Raised since then: the Mac program to 6 MB, and the web build to 2 MB on 2027-01-01, to make room for more features at the price of a slower first load.
