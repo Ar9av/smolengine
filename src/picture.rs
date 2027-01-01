@@ -211,11 +211,13 @@ impl Shapes {
         let mean = |c: &[u8]| Vec3::from(linear(u32::from_be_bytes([0, c[0], c[1], c[2]])));
         let mut s = Self { half: sizes(game), means: last.chunks(4).map(mean).collect(), layers, ..Self::default() };
         let figures = || game.kinds.iter().filter_map(|k| k.figure.as_ref());
-        s.bones = figures().map(|f| f.bones()).max().map_or([0; 2], |wide| [wide, MOST_FIGURES + MOST_KINDS]);
-        let all = game.kinds.iter().map(|k| (k.mesh(), k.figure.as_ref()));
+        let soft = game.kinds.iter().filter_map(|k| Some(k.soft.as_ref()?.points()));
+        s.bones = figures().map(|f| f.bones()).chain(soft).max().map_or([0; 2], |wide| [wide, MOST_FIGURES + MOST_KINDS]);
+        let holds = |k: &'_ Kind| k.figure.as_ref().map(|f| f.holds.to_vec()).or_else(|| Some(k.soft.as_ref()?.holds.clone()));
+        let all = game.kinds.iter().map(|k| (k.mesh(), holds(k)));
         let small = [mesh::shape("box 1 1 1"), mesh::shape("plane 1 1"), Ok(puffs::tuft())];
-        for (m, figure) in all.chain(small.into_iter().flatten().map(|m| (Cow::Owned(m), None))) {
-            s.holds.extend(figure.iter().flat_map(|f| f.holds.iter()));
+        for (m, holds) in all.chain(small.into_iter().flatten().map(|m| (Cow::Owned(m), None))) {
+            s.holds.extend(holds.into_iter().flatten());
             s.holds.resize(s.corners.len() / 16 + m.vertices.len(), [0; 8]);
             let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 16);
             s.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
@@ -365,17 +367,23 @@ impl Picture {
             // Squashed toward its feet.
             let ([x, y, z], low) = (t.at, shapes.half[t.kind].y * (1.0 - high) * size);
             let (mut last, mut turn) = (arc, t.pose().rotation);
-            if let Some(figure) = &game.kinds[t.kind].figure {
+            let (figure, points) = (&game.kinds[t.kind].figure, w.points(t));
+            if figure.is_some() || points.is_some() {
                 // More than 1 is the line of its bones.
                 let full = bones.len() / line >= MOST_FIGURES;
                 let own = first[t.kind].filter(|_| full).unwrap_or(bones.len() / line);
                 first[t.kind].get_or_insert(own);
                 if own * line == bones.len() {
-                    figure.pose(&t.motion, now, extra.after, &mut bones);
+                    if let Some(figure) = figure {
+                        figure.pose(&t.motion, now, extra.after, &mut bones);
+                    }
+                    if let (Some(soft), Some(points)) = (&game.kinds[t.kind].soft, points) {
+                        soft.pose(&points, t.at.into(), &mut bones);
+                    }
                     bones.resize((own + 1) * line, 0.0);
                 }
                 last = own as f32 + 2.0;
-                if t.rot.is_none() {
+                if t.rot.is_none() && figure.is_some() {
                     turn = Rotation::from_rotation_y(t.motion.face.to_radians());
                 }
             }
@@ -889,7 +897,7 @@ fn labels(game: &Game, w: &World, target: Vec3, view: Mat4, (wide, high): (f32, 
             Body::None => [0.8, 0.8, 0.8, 1.0],
             Body::Trigger => [1.0, 0.85, 0.2, 1.0],
             Body::Fixed => [0.45, 0.75, 1.0, 1.0],
-            Body::Moving | Body::Dynamic => [1.0, 0.55, 0.9, 1.0],
+            Body::Moving | Body::Dynamic | Body::Soft => [1.0, 0.55, 0.9, 1.0],
             Body::Character => [0.4, 1.0, 0.5, 1.0],
         };
         flat.frame([left, top, right - left, bottom - top], 0.0, color);

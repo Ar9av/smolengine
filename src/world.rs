@@ -7,6 +7,7 @@ use crate::mesh::{self, Mesh};
 use crate::puffs::{self, Emits, Weather};
 use crate::rules::{LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{MOST_THINGS, Rng};
+use crate::soft::{self, Soft};
 use crate::texture::{self, Texture};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
@@ -81,14 +82,16 @@ pub enum Body {
     Moving,
     Dynamic,
     Character,
+    Soft,
 }
 
-const BODIES: [(&str, Body); 6] = [
+const BODIES: [(&str, Body); 7] = [
     ("none", Body::None),
     ("trigger", Body::Trigger),
     ("fixed", Body::Fixed),
     ("moving", Body::Moving),
     ("dynamic", Body::Dynamic),
+    ("soft", Body::Soft),
     ("character", Body::Character),
 ];
 
@@ -119,6 +122,8 @@ pub struct Kind {
     /// Whether its light throws shadows.
     pub shadows: bool,
     pub wheels: Option<Wheels>,
+    /// The points that it is made of, if it is soft.
+    pub soft: Option<Arc<Soft>>,
     /// The movements of its model.
     pub figure: Option<Figure>,
     /// What `check` says about its model.
@@ -133,6 +138,9 @@ pub struct Kind {
 impl Kind {
     /// What is drawn.
     pub fn mesh(&self) -> Cow<'_, Mesh> {
+        if let Some(soft) = &self.soft {
+            return Cow::Owned(soft.mesh.clone().skin(self.skin));
+        }
         let shape = || self.shape.as_ref().and_then(|s| mesh::shape(s).ok()).unwrap_or_default().skin(self.skin);
         self.model.as_ref().map_or_else(|| Cow::Owned(shape()), Cow::Borrowed)
     }
@@ -141,7 +149,7 @@ impl Kind {
     pub fn rough(&self) -> Option<Mesh> {
         let round = |s: &&String| ["sphere", "capsule", "cylinder", "cone", "dome"].iter().any(|r| s.starts_with(r));
         let shape = || Some(mesh::rough(self.shape.as_ref().filter(round)?).ok()?.skin(self.skin));
-        if self.model.is_some() { self.far.clone() } else { shape() }
+        if self.model.is_some() { self.far.clone() } else { shape().filter(|_| self.soft.is_none()) }
     }
 
     /// From its middle down to what it stands on, and half its width and depth there.
@@ -274,6 +282,8 @@ pub type Load<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
 pub struct Game {
     pub name: String,
     pub gravity: f32,
+    /// In units per second. It only moves cloth.
+    pub wind: [f32; 3],
     pub controls: Vec<(String, Vec<String>)>,
     pub fields: Fields,
     /// Those of the fields that stay when the game is closed.
@@ -724,10 +734,11 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 14] = [
+        const KNOWN: [&str; 15] = [
             "smolengine",
             "name",
             "gravity",
+            "wind",
             "controls",
             "game",
             "saved",
@@ -912,6 +923,7 @@ impl Reader {
         Game {
             name,
             gravity,
+            wind: self.numbers("wind", get("wind"), [0.0; 3], "[x, y, z], how fast the wind blows each way, like [6, 0, 2]"),
             controls,
             fields,
             saved,
@@ -1012,10 +1024,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 25] = [
+        const KNOWN: [&str; 27] = [
             "shape", "parts", "model", "moves", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough",
             "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows",
+            "shadows", "pins", "stiff",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1126,15 +1138,43 @@ impl Reader {
         if v.get("grass").is_some() && !(ground && body == Some(Body::Fixed)) {
             self.say(&format!("{at}.grass"), "grows on hills, a box or a plane with the body \"fixed\"");
         }
-        for (key, needs) in [("mass", Body::Dynamic), ("wheels", Body::Dynamic), ("liquid", Body::Trigger)] {
-            if v.get(key).is_some() && body != Some(needs) {
+        if let Some(name) = shape.as_ref().and_then(|s| s.split_whitespace().next()).filter(|_| body == Some(Body::Soft)) {
+            if mesh::SHAPES.iter().any(|s| s.0 == name) && !soft::SHAPES.contains(&name) {
+                self.say(&at, format!("a {name} cannot be soft, only: {}", soft::SHAPES.join(", ")));
+            }
+            if v.get("parts").or(v.get("model")).is_some() {
+                self.say(&at, "something soft is drawn as it is bent: leave out \"parts\" and \"model\"");
+            }
+        }
+        self.one_of(&format!("{at}.pins"), "place for pins", v.get("pins"), &soft::PINS);
+        let stiff = self.number(&format!("{at}.stiff"), v.get("stiff"), 0.5, 0.0, 1.0);
+        let pins = v.get("pins").and_then(Json::as_str);
+        if pins.is_some_and(|p| p == "corners" || p == "edges")
+            && shape.as_ref().is_some_and(|s| !s.contains("cloth") && !s.contains("sheet"))
+        {
+            self.say(&format!("{at}.pins"), "only a cloth or a sheet has pins at its corners or edges");
+        }
+        for (key, needs) in [
+            ("pins", Body::Soft),
+            ("stiff", Body::Soft),
+            ("mass", Body::Dynamic),
+            ("wheels", Body::Dynamic),
+            ("liquid", Body::Trigger),
+        ] {
+            if v.get(key).is_some() && body != Some(needs) && !(key == "mass" && body == Some(Body::Soft)) {
                 let name = BODIES.iter().find(|b| b.1 == needs).map_or("", |b| b.0);
                 self.say(&format!("{at}.{key}"), format!("needs the body \"{name}\""));
             }
         }
+        let mass = v.get("mass").map(|m| self.number(&format!("{at}.mass"), Some(m), 1.0, 0.001, 1e6));
+        let bounce = self.number(&format!("{at}.bounce"), v.get("bounce"), 0.0, 0.0, 1.0);
+        let friction = self.number(&format!("{at}.friction"), v.get("friction"), 0.5, 0.0, 10.0);
+        let soft = shape.as_ref().filter(|_| body == Some(Body::Soft) && model.is_none());
+        let soft = soft.and_then(|s| Soft::new(s, pins, stiff, mass, bounce, friction)).map(Arc::new);
         Kind {
             name: name.to_string(),
-            mass: v.get("mass").map(|m| self.number(&format!("{at}.mass"), Some(m), 1.0, 0.001, 1e6)),
+            mass,
+            soft,
             liquid: self.number(&format!("{at}.liquid"), v.get("liquid"), 0.0, 0.0, 100.0),
             emits: self.emits(&format!("{at}.emits"), v.get("emits")),
             grass: self.number(&format!("{at}.grass"), v.get("grass"), 0.0, 0.0, 5.0),
@@ -1155,8 +1195,8 @@ impl Reader {
             lamp,
             skin,
             body: body.unwrap_or(Body::None),
-            bounce: self.number(&format!("{at}.bounce"), v.get("bounce"), 0.0, 0.0, 1.0),
-            friction: self.number(&format!("{at}.friction"), v.get("friction"), 0.5, 0.0, 10.0),
+            bounce,
+            friction,
             paint,
             fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
         }

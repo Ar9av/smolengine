@@ -284,6 +284,9 @@ fn engine(s: &Rc<Shared>) -> Engine {
             } else if i < 6 {
                 t.vel[i - 3] = n;
             } else {
+                if t.soft.is_some() {
+                    return Err(format!("{} cannot be turned: something soft has no direction of its own", kind.name).into());
+                }
                 t.turn = n;
                 t.rot = None;
             }

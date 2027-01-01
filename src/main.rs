@@ -51,7 +51,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
   smolengine guide move                   jumps, enemies, lifts, and what the report says about them
   smolengine guide look                   camera, light, colors, models, text and film
   smolengine guide world                  hills, forests, and a camera that follows
-  smolengine guide physics                cars, joints, water, blasts, breaking things
+  smolengine guide physics                cars, joints, water, blasts, cloth, jelly
   smolengine guide feel                   sounds, effects, and how to test them
   smolengine check <folder>               find mistakes without playing
   smolengine play <folder>                run every play in <folder>/plays

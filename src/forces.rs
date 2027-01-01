@@ -114,6 +114,9 @@ impl World {
         cars.retain(|c| self.find(c.id).is_some());
         self.cars = cars;
         self.float(game, shapes);
+        if game.kinds.iter().any(|k| k.soft.is_some()) {
+            self.push_soft(game, shapes);
+        }
     }
 
     /// After each physics step: where the wheels are now.
@@ -137,7 +140,7 @@ impl World {
     }
 
     /// The top of the water over or under a place, if that is in water.
-    fn surface(&self, game: &Game, shapes: &Shapes, water: usize, at: Vector) -> Option<f32> {
+    pub(crate) fn surface(&self, game: &Game, shapes: &Shapes, water: usize, at: Vector) -> Option<f32> {
         let t = &self.things[water];
         let area = shapes[t.kind].as_ref()?.compute_local_aabb();
         let p = t.pose().inverse_transform_point(at);
@@ -147,7 +150,7 @@ impl World {
         (!beside && (flat || p.y > area.mins.y)).then_some(t.at[1] + area.maxs.y)
     }
 
-    fn waters(&self, game: &Game) -> Vec<usize> {
+    pub(crate) fn waters(&self, game: &Game) -> Vec<usize> {
         let wet = |k: usize| game.kinds[k].liquid > 0.0;
         if !(0..game.kinds.len()).any(wet) {
             return Vec::new();
@@ -195,6 +198,15 @@ impl World {
 
     /// Ties `a` to `b`, at a place or else where `a` is.
     pub fn join(&mut self, game: &Game, a: usize, b: usize, how: &str, at: Option<[f32; 3]>) -> Result<(), String> {
+        // Either of the two can be the soft one.
+        for (a, b) in [(a, b), (b, a)] {
+            if self.things[a].soft.is_some() {
+                if how.trim() != "weld" {
+                    return Err("something soft can only be joined with \"weld\"".into());
+                }
+                return self.hang(game, a, b, at);
+            }
+        }
         let [ta, tb] = [a, b].map(|i| &self.things[i]);
         let name = |i: usize| &game.kinds[self.things[i].kind].name;
         let dynamic = |i: usize| game.kinds[self.things[i].kind].body == Body::Dynamic;
@@ -279,6 +291,7 @@ impl World {
 
     /// Takes a thing off everything it was joined to.
     pub fn cut(&mut self, i: usize) {
+        self.let_go(i);
         let Some(body) = self.things[i].body else { return };
         let joints = &mut self.physics.0.impulse_joints;
         let all: Vec<_> = joints.attached_joints(body).map(|j| j.2).collect();
@@ -307,7 +320,7 @@ impl World {
             (0..self.things.len()).filter(|n| *n != i && solid(&self.things[*n]) && near(&self.things[*n])).collect();
         for n in &all {
             let t = &mut self.things[*n];
-            if game.kinds[t.kind].body != Body::Dynamic {
+            if !matches!(game.kinds[t.kind].body, Body::Dynamic | Body::Soft) {
                 continue;
             }
             let way = Vector::from(t.at) - from;

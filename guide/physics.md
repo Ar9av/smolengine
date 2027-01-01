@@ -1,6 +1,6 @@
 # Physics
 
-Cars, joints, water, blasts. All of it replays exactly, on every computer.
+Cars, joints, water, blasts, cloth and jelly. All of it replays exactly, on every computer.
 
 ```json
 "car": { "shape": "box 1.8 .6 4", "color": "#d8402a", "body": "dynamic", "wheels": { "kind": "tire", "at": [0.9, -0.3, 1.3] } },
@@ -47,3 +47,23 @@ fn bomb_tick(g, me) {
 - `liquid` on a `trigger` is water, 1 to 3 times as heavy as things usually are: at 2 they float half under. A `plane` is deep all the way down. `depth(me)` is how far the middle of something is under water, or 0, so a character can swim: `if depth(me) > 0 { me.vy = 1; }`.
 - `blast(me, 8, 20)` throws what is loose within 8 units, with a speed of up to 20, and gives a list of all that was hit.
 - `shatter(me, "brick")` puts as many bricks in its place as fit, up to 200, and gives the list.
+
+## Cloth and jelly
+
+```json
+"wind": [6, 0, 2],
+"kinds": {
+  "flag": { "shape": "cloth 2.4 1.5", "color": "#c03028", "body": "soft", "pins": "left" },
+  "trampoline": { "shape": "sheet 3 3", "color": "#40a060", "body": "soft", "pins": "edges", "stiff": 0.2 },
+  "jelly": { "shape": "box 1.4 1.4 1.4", "color": "#40c080", "body": "soft", "stiff": 0.1 }
+}
+```
+
+- `"body": "soft"` bends. A `cloth` stands up, width and height; a `sheet` lies, width and depth; a `box` and a `sphere` are jelly. Both sides of cloth are drawn.
+- `pins` stay where they are: `top`, `bottom`, `left`, `right`, and for cloth also `corners` and `edges`. Without them it falls.
+- `stiff` from 0, like rubber, to 1. Default 0.5. `mass`, `bounce` and `friction` work as for others.
+- `join(flag, ship, "weld")` lets the pins go with a thing that has a solid body, and `cut(flag)` lets go of it. Without pins, add the place where it hangs: `x, y, z`.
+- Characters walk through cloth and push it aside. They stand on jelly, and on a sheet with pins. Loose things push and rest on all of it.
+- `me.x`, `me.y`, `me.z` are its middle, and `me.vy = 8` throws all of it. It has no `turn` of its own. Touch rules, `ray`, `blast` and water work.
+- `wind` at the top of game.json blows on cloth, in units a second and in gusts.
+- It takes time: about 25 of them in a level, and a few moving at once.

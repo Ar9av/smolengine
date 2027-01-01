@@ -1,0 +1,47 @@
+{
+  "smolengine": 1,
+  "name": "Cloth",
+  "controls": { "left": "A", "right": "D", "up": "W", "down": "S" },
+  "wind": [7, 0, 2],
+  "look": { "camera": [0, 6, 11], "sky": "#8fb6d8", "style": "real" },
+  "game": { "touched": 0 },
+  "kinds": {
+    "player": { "shape": "capsule .4 1.7", "color": "#d8553a", "body": "character" },
+    "pole": { "shape": "cylinder .08 5", "color": "#555555", "body": "fixed" },
+    "flag": { "shape": "cloth 2.4 1.5", "color": "#c03028", "pattern": "stripes", "body": "soft", "pins": "left" },
+    "curtain": { "shape": "cloth 2.5 3", "color": "#3060a0", "body": "soft", "pins": "top" },
+    "bed": { "shape": "sheet 3 3", "color": "#40a060", "body": "soft", "pins": "edges", "stiff": 0.2 },
+    "rag": { "shape": "sheet 2 2", "color": "#e0d0a0", "pattern": "checks", "body": "soft" },
+    "jelly": { "shape": "box 1.4 1.4 1.4", "color": "#40c080", "body": "soft", "stiff": 0.1 },
+    "ball": { "shape": "sphere .6", "color": "#e08030", "body": "soft", "stiff": 0.3, "bounce": 0.5 },
+    "crate": { "shape": "box .8 .8 .8", "color": "#8a6a48", "pattern": "planks", "body": "dynamic" },
+    "lift": { "shape": "box 1 .2 1", "color": "#777777", "body": "moving" },
+    "banner": { "shape": "cloth 1 1.4", "color": "#d0b040", "body": "soft", "pins": "top" },
+    "lake": { "shape": "box 3 1 3", "color": "#2f6f8f", "pattern": "water", "body": "trigger", "liquid": 2 },
+    "land": { "shape": "hills 30 2 16 3", "color": "#6f9a58", "body": "fixed" },
+    "floor": { "shape": "box 24 1 12", "color": "#9a9088", "pattern": "tiles", "body": "fixed" }
+  },
+  "levels": {
+    "yard": [
+      { "kind": "floor", "at": [0, -0.5, 0] },
+      { "kind": "land", "at": [0, -1, -14] },
+      { "kind": "player", "at": [-1, 0.86, 3] },
+      { "kind": "pole", "at": [-6, 2.5, -2] },
+      { "kind": "flag", "at": [-4.72, 4.1, -2] },
+      { "kind": "curtain", "at": [-1, 1.7, 0.5] },
+      { "kind": "bed", "at": [5, 1.2, 1] },
+      { "kind": "crate", "at": [5, 3, 1] },
+      { "kind": "jelly", "at": [2, 2, -2] },
+      { "kind": "crate", "at": [2, 4.5, -2] },
+      { "kind": "ball", "at": [-3.5, 3, 2] },
+      { "kind": "crate", "at": [-3.6, 0.4, -4] },
+      { "kind": "rag", "at": [-3.6, 2, -4] },
+      { "kind": "lift", "at": [-9, 4, 2] },
+      { "kind": "banner", "at": [-9, 3.1, 2] },
+      { "kind": "lake", "at": [9, 0.5, -3] },
+      { "kind": "ball", "at": [9, 3, -3] },
+      { "kind": "jelly", "at": [3, 4, -11] },
+      { "kind": "rag", "at": [-3, 4, -11] }
+    ]
+  }
+}

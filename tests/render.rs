@@ -134,6 +134,35 @@ fn lamps_throw_shadows_to_all_sides() {
     }
 }
 
+/// Seen from the front and from behind, before and after it was moved.
+#[test]
+fn cloth_and_jelly_are_drawn_where_their_points_are() {
+    let kinds = r##""it": { "shape": "cloth 3 3", "color": "#ff0000", "body": "soft", "pins": "top" }, "jelly": { "shape": "box 2 2 2", "color": "#00ff00", "body": "soft" },
+        "ball": { "shape": "sphere 1", "color": "#00ff00", "body": "soft" }, "floor": { "shape": "box 20 1 20", "color": "#0000ff", "body": "fixed" }"##;
+    for (from, kind) in [(10.0, "it"), (-10.0, "it"), (10.0, "jelly"), (10.0, "ball")] {
+        let things = format!(r#"{{ "kind": "{kind}", "at": [-3, 1, 0] }}, {{ "kind": "floor", "at": [0, -2.5, 0] }}"#);
+        let mut g = (*game(r##", "sky": "#0000ff""##, kinds, &things, "")).clone();
+        g.look.camera = Some([0.0, 0.0, from]);
+        let game = Rc::new(g);
+        let Ok(mut r) = pollster::block_on(Renderer::offscreen(&game)) else { return };
+        let sim = Sim::new(&game, 1, 0).unwrap();
+        let mut see = |x: f32, y: f32| {
+            r.draw(&game, &sim.world(), SIZE, &Extra::default());
+            let [r, g, b] = Picture(r.pixels().unwrap()).at(0.5 + x * from.signum() / 14.7, 0.5 - y / 8.3);
+            let (own, other) = if kind == "it" { (r, g) } else { (g, r) };
+            own > other + 60 && own > b
+        };
+        assert!(see(-3.0, 1.0) && !see(3.0, 1.0), "{kind} from {from} at the start");
+        sim.shared.world.borrow_mut().things[1].at[0] = 3.0;
+        for _ in 0..200 {
+            sim.step(Keys::default()).unwrap();
+        }
+        // The cloth hangs on its pins, and the others lie on the floor.
+        let y = if kind == "it" { 1.0 } else { -1.2 };
+        assert!(see(3.0, y) && !see(-3.0, y) && !see(1.0, y), "{kind} from {from} at the end");
+    }
+}
+
 #[test]
 fn glow_light_and_fog_do_what_they_say() {
     let wall = |color: &str, extra: &str| {

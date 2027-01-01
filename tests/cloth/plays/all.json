@@ -1,0 +1,1 @@
+{ "input": "hold up 30-110; hold right 130-200", "ticks": 480, "expect": ["touched > 10", "player.z < -1", "banner.y < 1"] }

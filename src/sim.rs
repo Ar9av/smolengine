@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 pub(crate) const DT: f32 = 1.0 / crate::play::TICKS_PER_SECOND as f32;
 /// Things this close count as touching. It must be larger than the gap a character keeps.
-const TOUCH: f32 = 0.03;
+pub(crate) const TOUCH: f32 = 0.03;
 const GAP: f32 = 0.01;
 /// More than this means a rule creates things without end.
 pub(crate) const MOST_THINGS: usize = 10_000;
@@ -183,6 +183,8 @@ fn shape(text: &str) -> Option<SharedShape> {
             let (x, z) = (n[0] / 2.0, n[1] / 2.0);
             points(&[0.0, -0.1].map(|y| [[-x, y, -z], [x, y, -z], [x, y, z], [-x, y, z]]).concat())
         }
+        "cloth" => Some(SharedShape::cuboid(n[0] / 2.0, n[1] / 2.0, 0.02)),
+        "sheet" => Some(SharedShape::cuboid(n[0] / 2.0, 0.02, n[1] / 2.0)),
         "ring" => Some(SharedShape::cylinder(0.1, n[0] + n[1] / 2.0)),
         "hills" => Some(Land::new(&n).shape()),
         _ => points(&mesh::shape(text).ok()?.vertices.iter().map(|v| v.at).collect::<Vec<_>>()),
@@ -288,6 +290,7 @@ pub struct Thing {
     /// It flies where `shoot` sent it, so nobody points at it.
     pub(crate) shot: bool,
     pub(crate) body: Option<RigidBodyHandle>,
+    pub(crate) soft: Option<SoftBodyHandle>,
     /// Where something fixed was when the physics engine last heard of it.
     told: Option<([f32; 3], f32)>,
 }
@@ -455,6 +458,7 @@ impl World {
             drive: None,
             shot: false,
             body: None,
+            soft: None,
             told: None,
         };
         let k = &game.kinds[kind];
@@ -462,7 +466,7 @@ impl World {
             self.lands.push(id);
         }
         let builder = match k.body {
-            Body::None | Body::Trigger => None,
+            Body::None | Body::Trigger | Body::Soft => None,
             Body::Fixed => Some(RigidBodyBuilder::fixed()),
             Body::Moving | Body::Character => Some(RigidBodyBuilder::kinematic_position_based()),
             Body::Dynamic => Some(RigidBodyBuilder::dynamic()),
@@ -477,6 +481,7 @@ impl World {
         }
         self.things.push(t);
         let i = self.things.len() - 1;
+        self.add_soft(game, i)?;
         if k.wheels.is_some() {
             self.add_wheels(game, shapes, i)?;
         }
@@ -488,6 +493,9 @@ impl World {
         let t = &mut self.things[i];
         if let Some(body) = t.body.take() {
             self.physics.0.remove_body(body);
+        }
+        if let Some(soft) = t.soft.take() {
+            self.physics.0.remove_soft_body(soft);
         }
         let (id, kind) = (t.id, t.kind);
         let was = std::mem::replace(&mut t.alive, false);
@@ -550,6 +558,7 @@ impl World {
         self.push(game, shapes);
         self.physics.0.step();
         self.place_wheels();
+        self.place_soft(game);
         for i in 0..if self.lands.is_empty() { 0 } else { self.things.len() } {
             self.above_ground(i, game);
         }
@@ -678,7 +687,10 @@ impl World {
         let ray = Ray::new(self.things[i].at.into(), way.into());
         let solid = |t: &Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger);
         let others = self.things.iter().enumerate().filter(|(n, t)| *n != i && solid(t));
-        let hits = others.filter_map(|(n, t)| Some((n, shapes[t.kind].as_ref()?.cast_ray(&t.pose(), &ray, 1.0, true)?)));
+        let hits = others.filter_map(|(n, t)| {
+            let (pose, shape) = self.outside(shapes, n).filter(|_| shapes[t.kind].is_some())?;
+            Some((n, shape.cast_ray(&pose, &ray, 1.0, true)?))
+        });
         hits.min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
     }
 
@@ -711,7 +723,9 @@ impl World {
         // The others must meet it where it is now, not where it was in the last tick.
         self.physics.place(body, t.pose());
         let physics = &self.physics.0;
-        let space = Space { physics, filter: QueryFilter::default().exclude_rigid_body(body), shape: &**shape };
+        let solid = |_: ColliderHandle, c: &Collider| c.user_data & crate::soft::PARTS == 0;
+        let filter = QueryFilter::default().exclude_rigid_body(body).predicate(&solid);
+        let space = Space { physics, filter, shape: &**shape };
         let (was_grounded, tick) = (t.grounded, self.tick);
         if t.stood.is_none() {
             // It just jumped. The ground may still push it, but no longer carries it up or down.
@@ -761,6 +775,7 @@ impl World {
         t.motion.speed = libm::hypotf(own.x, own.z);
         let id = ground.map(|c| physics.colliders[c].user_data as u32);
         let lift = id.and_then(|id| self.find(id)).map_or(0.0, |n| self.things[n].vel[1].max(0.0));
+        let mut presses = None;
         let t = &mut self.things[i];
         // Faster upward than what it touches: it is leaving, and must not be carried or jump again.
         t.ride = id.filter(|_| t.vel[1] <= lift);
@@ -768,6 +783,12 @@ impl World {
         if t.grounded {
             t.stood = Some(tick);
             t.vel[1] = 0.0;
+            let soft = id.and_then(|id| self.find(id)).filter(|n| self.things[*n].soft.is_some());
+            if let Some(n) = soft {
+                let low = shape.compute_aabb(&pose).mins.y;
+                let feet = Vector::new(pose.translation.x, low, pose.translation.z);
+                presses = Some((n, feet, if was_grounded { 0.0 } else { -velocity.y }));
+            }
         } else if hits.iter().any(|h| h.away.y < -WALKABLE) {
             t.vel[1] = t.vel[1].min(0.0);
         }
@@ -785,6 +806,9 @@ impl World {
             }
         }
         self.physics.place(body, pose);
+        if let Some((n, feet, fell)) = presses {
+            self.press(n, feet, fell, game.gravity);
+        }
     }
 
     /// Pairs of things that touch, in the order they were created. Only pairs that a touch rule wants.
@@ -798,40 +822,47 @@ impl World {
         wants: impl Fn(usize) -> bool,
         first: bool,
     ) -> Vec<(usize, usize)> {
-        struct Solid<'a> {
+        struct Solid {
             i: usize,
             pose: Pose,
             moved: Vector,
-            shape: &'a SharedShape,
+            shape: SharedShape,
             area: Aabb,
             wants: bool,
             body: Body,
             land: bool,
+            soft: bool,
         }
         let start = |pose: &Pose, moved: Vector| Pose::from_parts(pose.translation - moved, pose.rotation);
         let solid = |i: usize| {
             let (t, k) = (&self.things[i], &game.kinds[self.things[i].kind]);
-            let shape = shapes[t.kind].as_ref().filter(|_| t.alive && k.body != Body::None)?;
-            let pose = t.pose();
-            let moved = pose.translation - Vector::from(was[i]);
+            if !t.alive || k.body == Body::None {
+                return None;
+            }
+            let (pose, shape) = self.outside(shapes, i)?;
+            let soft = t.soft.is_some();
+            let moved = if soft { Vector::ZERO } else { pose.translation - Vector::from(was[i]) };
             let area = shape.compute_swept_aabb(&start(&pose, moved), &pose).loosened(TOUCH);
-            Some(Solid { i, pose, moved, shape, area, wants: wants(t.kind), body: k.body, land: k.land.is_some() })
+            Some(Solid { i, pose, moved, shape, area, wants: wants(t.kind), body: k.body, land: k.land.is_some(), soft })
         };
         let meet = |a: &Solid, b: &Solid| {
+            if a.soft || b.soft {
+                return self.soft_meets((a.i, &a.pose, &a.shape), (b.i, &b.pose, &b.shape));
+            }
             // Leaving something is not touching it again, or a ball that bounces off a wall would stick to it.
             let options = ShapeCastOptions { stop_at_penetration: false, ..ShapeCastOptions::with_max_time_of_impact(1.0) };
-            distance(&a.pose, &**a.shape, &b.pose, &**b.shape).map_or_else(
+            distance(&a.pose, &*a.shape.0, &b.pose, &*b.shape.0).map_or_else(
                 // Hills do not know how far away something is, only whether it is close.
-                |_| contact(&a.pose, &**a.shape, &b.pose, &**b.shape, TOUCH).is_ok_and(|c| c.is_some()),
+                |_| contact(&a.pose, &*a.shape.0, &b.pose, &*b.shape.0, TOUCH).is_ok_and(|c| c.is_some()),
                 |d| d.distance <= TOUCH,
             ) || a.moved != b.moved
                 && cast_shapes(
                     &start(&a.pose, a.moved),
                     a.moved,
-                    &**a.shape,
+                    &*a.shape.0,
                     &start(&b.pose, b.moved),
                     b.moved,
-                    &**b.shape,
+                    &*b.shape.0,
                     options,
                 )
                 .is_ok_and(|hit| hit.is_some())
@@ -868,7 +899,7 @@ impl World {
     /// Pairs where something starts inside a solid thing, deeper than a touch.
     pub fn stuck_together(&self, game: &Game, shapes: &Shapes) -> Vec<(usize, usize)> {
         let loose = |i: usize| matches!(game.kinds[self.things[i].kind].body, Body::Character | Body::Dynamic);
-        let solid = |i: usize| game.kinds[self.things[i].kind].body != Body::Trigger;
+        let solid = |i: usize| !matches!(game.kinds[self.things[i].kind].body, Body::Trigger | Body::Soft);
         let depth = |i: usize, j: usize| {
             let (a, b) = (&self.things[i], &self.things[j]);
             let (Some(sa), Some(sb)) = (&shapes[a.kind], &shapes[b.kind]) else { return 0.0 };
@@ -908,6 +939,11 @@ impl World {
             b.extend(format!("{} {} {:?} {jump:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
             if let Some(g) = &t.glide {
                 b.extend(format!("{g:?}").bytes());
+            }
+            for p in t.soft.iter().filter_map(|s| self.physics.0.soft_bodies.get(*s)).flat_map(|s| s.particles()) {
+                for n in p.position().to_array().into_iter().chain(p.velocity().to_array()) {
+                    b.extend(n.to_bits().to_le_bytes());
+                }
             }
             if t.shot {
                 b.push(1);

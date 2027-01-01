@@ -103,7 +103,10 @@ impl World {
     pub fn first_on(&self, game: &Game, shapes: &Shapes, from: Vector, way: Vector, not: Option<u32>) -> Option<(usize, f32)> {
         let ray = Ray::new(from, way);
         let others = self.things.iter().enumerate().filter(|(_, t)| Some(t.id) != not && self.shown(game, t));
-        let hits = others.filter_map(|(n, t)| Some((n, shapes[t.kind].as_ref()?.cast_ray(&t.pose(), &ray, 1.0, true)?)));
+        let hits = others.filter_map(|(n, t)| {
+            let (pose, shape) = self.outside(shapes, n).filter(|_| shapes[t.kind].is_some())?;
+            Some((n, shape.cast_ray(&pose, &ray, 1.0, true)?))
+        });
         hits.min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
@@ -123,16 +126,16 @@ impl World {
             return Some(((from + way * far).into(), hit.map(|h| h.0)));
         }
         // What is nearest to the place. Inside of something large, its walls count.
-        let near = |t: &Thing| {
-            let shape = shapes[t.kind].as_ref()?;
+        let near = |n: usize, t: &Thing| {
+            let (pose, shape) = self.outside(shapes, n)?;
             if let Some(land) = &game.kinds[t.kind].land {
                 let high = crate::land::height([(t.pose(), &**land)].into_iter(), to.x, to.z)?;
                 return Some((to.y - high).abs());
             }
-            Some(shape.distance_to_point(&t.pose(), to, false).abs())
+            Some(shape.distance_to_point(&pose, to, false).abs())
         };
         let all = self.things.iter().enumerate().filter(|(_, t)| self.shown(game, t));
-        let close = all.filter_map(|(n, t)| Some((n, near(t)?))).filter(|n| n.1 < CLOSE);
+        let close = all.filter_map(|(n, t)| Some((n, near(n, t)?))).filter(|n| n.1 < CLOSE);
         Some((to.into(), named.or_else(|| close.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| n.0))))
     }
 

@@ -68,7 +68,7 @@ impl Mesh {
 }
 
 /// Every shape with the sizes it takes, in order.
-pub const SHAPES: [(&str, &[&str]); 13] = [
+pub const SHAPES: [(&str, &[&str]); 15] = [
     ("box", &["width", "height", "depth"]),
     ("sphere", &["radius"]),
     ("capsule", &["radius", "height"]),
@@ -76,6 +76,8 @@ pub const SHAPES: [(&str, &[&str]); 13] = [
     ("cone", &["radius", "height"]),
     ("wedge", &["width", "height", "depth"]),
     ("plane", &["width", "depth"]),
+    ("cloth", &["width", "height"]),
+    ("sheet", &["width", "depth"]),
     ("roof", &["width", "height", "depth"]),
     ("dome", &["radius"]),
     ("ring", &["radius", "width"]),
@@ -143,6 +145,12 @@ fn round(text: &str, sides: usize) -> Result<Mesh, String> {
         "plane" => {
             let (x, z) = (n[0] / 2.0, n[1] / 2.0);
             hull(&[[-x, 0.0, z], [x, 0.0, z], [x, 0.0, -z], [-x, 0.0, -z]], &[&[0, 1, 2, 3]])
+        }
+        // Both are seen from both sides. Cloth stands up, and a sheet lies.
+        "cloth" | "sheet" => {
+            let (x, y) = (n[0] / 2.0, n[1] / 2.0);
+            let at = |x, y| if name == "cloth" { [x, y, 0.0] } else { [x, 0.0, -y] };
+            hull(&[at(-x, -y), at(x, -y), at(x, y), at(-x, y)], &[&[0, 1, 2, 3], &[3, 2, 1, 0]])
         }
         // Its ridge goes from left to right.
         "roof" => {

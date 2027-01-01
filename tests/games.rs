@@ -58,3 +58,21 @@ fn every_game_is_won_lost_and_breaks_loudly() {
         }
     });
 }
+
+/// The same numbers on every computer. tests/limits.sh compares a Mac with a browser, and CI runs this on Linux.
+#[test]
+fn recorded_plays_end_in_the_same_worlds_everywhere() {
+    for (game, name, hash) in [
+        ("tests/busy", "long", "9ad7f92c88aa8afa"),
+        ("games/starter", "win", "dbfb67b1058d89fd"),
+        ("tests/math", "all", "5786f3cd464079c1"),
+        ("tests/stones", "fall", "9dd129fc46d168b9"),
+        ("tests/wild", "all", "416fbb7a12b6523f"),
+        ("tests/cloth", "all", "4186e1d65a1693d5"),
+    ] {
+        let read = |file: &str| fs::read_to_string(format!("{}/{game}/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let world = Rc::new(Game::parse(&read("game.json"), &read("game.rhai")).unwrap());
+        let script = Play::parse(name, &read(&format!("plays/{name}.json"))).unwrap();
+        assert_eq!(format!("{:016x}", play(&world, &script).unwrap().hash), hash, "{game} {name}");
+    }
+}

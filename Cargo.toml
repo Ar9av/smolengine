@@ -35,6 +35,10 @@ strip = true
 [profile.release.package.rhai]
 opt-level = "s"
 
+# Cloth and jelly move three times as fast with this as with "z", for 0.4 MB.
+[profile.release.package.rapier3d]
+opt-level = 3
+
 # Physics is too slow to test without optimising it.
 [profile.dev.package."*"]
 opt-level = 2
