@@ -1,7 +1,7 @@
 //! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
 
 use crate::play::{Keys, TICKS_PER_SECOND};
-use crate::sim::{Event, Fade, Over, SCENE, Shapes, What, World, leap};
+use crate::sim::{Event, Fade, Over, SCENE, Shapes, Shot, What, World, leap};
 use crate::world::{BUILT_IN, Body, Game, Kind, LOOKS, Value, hex, linear, unknown};
 use rhai::{
     AST, ASTNode, CallFnOptions, Dynamic, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Scope, Stmt,
@@ -765,6 +765,53 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.log(What::Shake);
         Ok(())
     });
+    let shot = move |c: &Shared, to: Option<[Dynamic; 6]>, seconds: f32, player: usize| -> Res<()> {
+        let at = |v: &[Dynamic]| -> Res<[f32; 3]> { Ok([coordinate(&v[0])?, coordinate(&v[1])?, coordinate(&v[2])?]) };
+        let to = to.map(|v| Ok::<_, Box<EvalAltResult>>([at(&v[..3])?, at(&v[3..])?])).transpose()?;
+        if to.is_some_and(|[a, b]| (0..3).all(|i| (a[i] - b[i]).abs() < 0.1)) {
+            return Err("a shot needs two places: where the camera is, and what it looks at".into());
+        }
+        let mut w = c.world.borrow_mut();
+        let now = w.show.shot(player, w.tick);
+        // It is on its way already, or there: a rule may say so on every tick.
+        if to == now.and_then(|s| s.to) {
+            return Ok(());
+        }
+        let from = match now {
+            None => None,
+            // Of two shots at once, the last one counts, but it can begin where the first one cuts to.
+            Some(s) if s.start == w.tick => {
+                if s.ticks == 0 {
+                    s.to
+                } else {
+                    s.from
+                }
+            }
+            Some(s) if s.part(w.tick) >= 1.0 => s.to,
+            Some(_) => {
+                let (eye, target) = crate::picture::camera(&c.game, &w, player, None);
+                Some([eye.into(), target.into()])
+            }
+        };
+        let ticks = (seconds * TICKS_PER_SECOND as f32).round() as u32;
+        w.show.shot[player] = Some(Shot { from, to, start: w.tick, ticks });
+        drop(w);
+        c.log(What::Shot);
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("shot", move || shot(&c, None, 1.0, 0));
+    let c = s.clone();
+    e.register_fn("shot", move |player: i64| -> Res<()> { shot(&c, None, 1.0, second(player)?) });
+    type D = Dynamic;
+    let c = s.clone();
+    e.register_fn("shot", move |x: D, y: D, z: D, tx: D, ty: D, tz: D, seconds: D| -> Res<()> {
+        shot(&c, Some([x, y, z, tx, ty, tz]), within("shot", &seconds, 0.0, 600.0)?, 0)
+    });
+    let c = s.clone();
+    e.register_fn("shot", move |x: D, y: D, z: D, tx: D, ty: D, tz: D, seconds: D, player: i64| -> Res<()> {
+        shot(&c, Some([x, y, z, tx, ty, tz]), within("shot", &seconds, 0.0, 600.0)?, second(player)?)
+    });
     let c = s.clone();
     e.register_fn("glide", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic, seconds: Dynamic| -> Res<bool> {
         let to = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
@@ -1233,7 +1280,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 52] = [
+const CALLS: [(&str, &str, &[Names]); 53] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1265,6 +1312,7 @@ const CALLS: [(&str, &str, &[Names]); 52] = [
     ("carry", "carry(me, \"sword\", false)", &[Any, Names::Kind, Any]),
     ("gaze", "gaze(me, other)", &[Any, Any]),
     ("shake", "shake(0.3)", &[Any]),
+    ("shot", "shot(x, y, z, tx, ty, tz, 2) or shot()", &[Any; 8]),
     ("glide", "glide(me, x, y, z, 1.5)", &[Any, Any, Any, Any, Any]),
     ("seek", "seek(me, other, 3)", &[Any, Any, Any]),
     ("route", "route(me, other, 3) or route(me, x, y, z, 3)", &[Any, Any, Any, Any, Any]),
@@ -1582,6 +1630,7 @@ impl Reading<'_> {
             .contains(&name)
             && given + 1 == args.len()
             || ["join", "route"].contains(&name) && given == 3
+            || name == "shot" && [0, 1, 7].contains(&given)
             || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.
         if args.len() != given && !shorter && !(name == "push" && given == 2) {

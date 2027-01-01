@@ -189,6 +189,41 @@ fn sounds_have_places_and_loops_end_with_their_things() {
     assert_eq!(play(&silent, &one("tap hush 30; tap gone 120", 200)).unwrap().hash, r.hash);
 }
 
+/// Three shots and back: the camera never jumps, except where a shot takes no time, and the world does not notice.
+#[test]
+fn shots_glide_from_one_to_the_next_and_back_to_the_player() {
+    let json = r#"{ "smolengine": 1, "name": "T", "look": { "follow": "hero", "view": "behind" }, "kinds": { "hero": { "body": "none" } },
+        "levels": { "a": [{ "kind": "hero", "at": [0, 1, 0] }] } }"#;
+    let rules = "fn hero_tick(g, me) { me.x += 0.05; let t = tick();
+        if t >= 10 && t < 60 { shot(0, 3, 8, 0, 1, 0, 0.5); } if t == 60 { shot(0, 3, -8, 0, 1, 0, 1); }
+        if t == 90 { shot(20, 30, 0, 20, 0, 0, 1); } if t == 200 { shot(5, 5, 5, 0, 0, 0, 0); shot(5, 5, 9, 0, 0, 0, 1); }
+        if t >= 300 { shot(); } }";
+    let run = |rules: &str| {
+        let sim = Sim::new(&Rc::new(Game::parse(json, rules).unwrap()), 1, 0).unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..400 {
+            sim.step(Keys::default()).unwrap();
+            seen.push(smolengine::picture::camera(&sim.shared.game, &sim.world(), 0, None));
+        }
+        let hash = sim.world().hash();
+        (seen, hash)
+    };
+    let (usual, before) = run("fn hero_tick(g, me) { me.x += 0.05; }");
+    let (seen, after) = run(rules);
+    assert_eq!(before, after);
+    let apart = |a: usize, b: usize| (seen[a].0 - seen[b].0).length();
+    let near = |tick: usize, at: [f32; 3]| (0..3).all(|i| (seen[tick].0.to_array()[i] - at[i]).abs() < 0.01);
+    assert!(seen[..10] == usual[..10] && seen[370..] == usual[370..]);
+    assert!(near(50, [0.0, 3.0, 8.0]), "said on every tick, it still arrives: {:?}", seen[50]);
+    assert!(near(180, [20.0, 30.0, 0.0]) && near(290, [5.0, 5.0, 9.0]), "{:?}", seen[180]);
+    for t in 1..400 {
+        let (eye, target) = seen[t];
+        assert!(eye.is_finite() && (eye - target).length() > 5.0, "{t}: {eye} {target}");
+        assert!(apart(t - 1, t) < 1.5 || t == 200, "{t}: {} to {eye}", seen[t - 1].0);
+    }
+    assert!(apart(199, 200) > 10.0 && near(200, [5.0, 5.0, 5.0]), "{:?}", seen[200]);
+}
+
 #[test]
 fn the_report_finds_late_keys_and_silent_moments() {
     let things = format!(r#"{HERO}, {{ "kind": "coin", "at": [2, 0.8, 0] }}"#);

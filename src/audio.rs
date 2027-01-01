@@ -123,10 +123,11 @@ pub fn load(game: &Game, rate: u32) -> Vec<Vec<f32>> {
 pub struct Ears(Vec3, Vec3);
 
 impl Ears {
-    /// They are at what the camera follows, because the camera itself is often far away, but left and right are those of the picture.
+    /// They are at what the camera follows, or at what a shot looks at, because the camera itself is often far away. But left and right
+    /// are those of the picture.
     pub fn new(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> Self {
         let (eye, target) = picture::camera(game, w, player, look);
-        let at = w.followed(game, player).map_or(target, |t| t.at.into());
+        let at = w.followed(game, player).filter(|_| w.show.shot(player, w.tick).is_none()).map_or(target, |t| t.at.into());
         Self(at, (target - eye).cross(picture::upward(target - eye)).normalize_or(Vec3::X))
     }
 

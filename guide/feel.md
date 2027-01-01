@@ -57,6 +57,31 @@ fn lift_tick(g, me) {
 
 You cannot hear it, but `play` says how it was for the player: `loop "engine" of lift at tick 30, 20% to 80% loud, left to middle, 0.8 to 1.1 times as high`.
 
+## Camera shots
+
+`shot(x, y, z, tx, ty, tz, 2)` glides the camera in 2 seconds to the first place, where it looks at the second. The next `shot` goes on from there, 0 seconds cuts at once, and `shot()` gives the camera back to the player. A cutscene, with `"says": ""` in `game` and `{ "text": "{says}", "at": "bottom" }` in `hud`:
+
+```
+fn player_start(g, me) {
+  shot(me.x + 6, me.y + 2, me.z + 6, me.x, me.y, me.z, 0);
+  g.says = "You wake up.";
+  after(me, 2, "show_door");
+}
+fn player_show_door(g, me) {
+  shot(20, 3, 8, 20, 1, 0, 2);
+  g.says = "That door was never open before.";
+  after(me, 4, "show_all");
+}
+fn player_show_all(g, me) {
+  shot(10, 25, 20, 10, 0, 0, 1.5);
+  g.says = "";
+  after(me, 3, "play_on");
+}
+fn player_play_on(g, me) { shot(); }
+```
+
+Shots are only seen: rules cannot read them, and the game goes on meanwhile, so keep enemies and keys waiting with a field of your own. A new level begins without a shot. `shot(x, y, z, tx, ty, tz, 2, 2)` and `shot(2)` are for player 2 of two computers.
+
 ## Finding numbers and reasons
 
 `smolengine play <folder> win --vary "player.jump=1.2,1.6" --vary "gravity=15,20"` plays every combination at once and compares how each ends. It takes fields and settings of a kind (`player.speed`, `coin.glow`), `game` fields, `look.fog`, `gravity` and `seed`, and changes no file. Try several seeds when the rules use `random()`.

@@ -44,6 +44,7 @@ fn differ(a: &Sim, b: &Sim) -> bool {
         || !(0..p.len()).all(same)
         || hud(&v.game) != hud(&w.game)
         || v.show.loops != w.show.loops
+        || v.show.shot != w.show.shot
         || noticed(a) != noticed(b)
 }
 
@@ -58,6 +59,7 @@ fn effect(game: &Game, what: &What) -> Option<String> {
         What::Squash(kind) => of("squash", *kind),
         What::Act(kind, which) => of(which, *kind),
         What::Shake => Some("shake".into()),
+        What::Shot => Some("shot".into()),
         _ => None,
     }
 }

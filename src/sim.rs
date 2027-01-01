@@ -231,6 +231,25 @@ pub struct Show {
     /// The loops that are on, by the thing they come from and the number of the sound: how high, and how loud. What sounds is always
     /// worked out from this, so nothing goes on after a rewind, a new start or a new level.
     pub loops: BTreeMap<(Option<u32>, usize), [f32; 2]>,
+    /// Where rules want the camera of each player.
+    pub shot: [Option<Shot>; 2],
+}
+
+/// The camera on its way: an eye and what it looks at. `None` is where the game has it, which can move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    pub from: Option<[[f32; 3]; 2]>,
+    pub to: Option<[[f32; 3]; 2]>,
+    pub start: u32,
+    pub ticks: u32,
+}
+
+impl Shot {
+    /// From 0 to 1, slow where it begins and ends.
+    pub fn part(&self, now: u32) -> f32 {
+        let t = (now.saturating_sub(self.start) as f32 / self.ticks.max(1) as f32).min(1.0);
+        if self.ticks == 0 { 1.0 } else { t * t * (3.0 - 2.0 * t) }
+    }
 }
 
 /// A change of the scene that takes some time.
@@ -246,6 +265,11 @@ pub struct Fade {
 pub const SCENE: [&str; 3] = ["sky", "sunlight", "fog"];
 
 impl Show {
+    /// The shot that a player sees, until the camera is back where the game has it.
+    pub fn shot(&self, player: usize, now: u32) -> Option<Shot> {
+        self.shot[player].filter(|s| s.to.is_some() || s.part(now) < 1.0)
+    }
+
     /// The sky, the sunlight or the fog at a tick.
     pub fn scene(&self, game: &Game, which: usize, now: u32) -> [f32; 3] {
         if let Some(f) = &self.scene[which] {
@@ -459,6 +483,7 @@ impl World {
         self.aim.iter_mut().for_each(|a| *a = a.filter(|a| matches!(a, Aim::Kind(_))));
         self.show.bursts.clear();
         self.show.scene = [None; 3];
+        self.show.shot = [None; 2];
         self.physics = Physics(PhysicsWorld { gravity: Vector::new(0.0, -game.gravity, 0.0), ..PhysicsWorld::default() });
         self.physics.0.integration_parameters.dt = DT;
         self.level = level;
@@ -1191,6 +1216,7 @@ pub enum What {
     /// The kind, and the movement.
     Act(usize, String),
     Shake,
+    Shot,
     Created(usize),
     Removed(usize),
     Print(String),

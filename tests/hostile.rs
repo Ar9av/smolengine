@@ -97,6 +97,12 @@ fn sounds_stay_within_their_limits() {
         ("hush(\"hun\");", "did you mean \"hum\""),
         ("hush(\"ping\");", "ends by itself"),
         ("sound();", "write sound("),
+        ("shot(1, 2, 3, 1, 2, 3, 1);", "two places"),
+        ("shot(0.0 / 0.0, 2, 3, 1, 2, 3, 1);", "not finite"),
+        ("shot(1e30, 2, 3, 1, 2, 3, 1);", "too large"),
+        ("shot(1, 2, 3, 0, 0, 0, 601);", "from 0 to 600"),
+        ("shot(1, 2, 3, 0, 0, 0, 1, 3);", "players 1 and 2"),
+        ("shot(1, 2, 3);", "write shot("),
         ("sound(me, \"hum\", 1, 1, 1);", "write sound("),
     ] {
         let said = open(&hum(""), rule).and_then(|g| Sim::new(&g, 1, 0).map_err(|e| e.join("\n"))?.step(Keys::default()));
