@@ -69,7 +69,8 @@ fn still(game: &Game, shapes: &Shapes, level: usize) -> Vec<Triangle> {
             Body::Trigger => half.x.min(half.z) > 2.0,
             _ => false,
         };
-        if !stays || opacity < 1.0 || all.len() + indices.len() / 3 > TRIANGLES {
+        // A figure never stands still.
+        if !stays || kind.figure.is_some() || opacity < 1.0 || all.len() + indices.len() / 3 > TRIANGLES {
             continue;
         }
         let (own, turn) = (Vec3::from(linear(paint.color)), Rotation::from_rotation_y(p.turn.to_radians()));

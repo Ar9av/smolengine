@@ -314,18 +314,22 @@ fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
 
 /// Writes a folder with a web page that plays the game.
 fn export_web(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
-    let (_, mut files) = finished(folder, out)?;
+    let (game, mut files) = finished(folder, out)?;
+    let moves = game.kinds.iter().filter_map(|k| k.figure.as_ref()).flat_map(|f| &f.moves).map(|m| m.1.name.as_str()).collect();
     let mut all = player()?;
     let size = |files: &pack::Files| files.values().map(Vec::len).sum::<usize>() >> 10;
     let before = size(&files);
     for file in files.values_mut() {
-        if let Some(small) = smolengine::texture::smaller(file) {
+        if let Some(small) = smolengine::texture::smaller(file).or_else(|| smolengine::model::lighter(file, &moves)) {
             *file = small;
         }
     }
     let after = size(&files);
     if after < before {
-        say!(out, "pictures made smaller for the web, up to 512 x 512: the game has {after} KB instead of {before}");
+        say!(
+            out,
+            "made smaller for the web, with pictures up to 512 x 512 and only the movements it uses: the game has {after} KB instead of {before}"
+        );
     }
     all.push(("game.bin", pack::pack(&files)));
     let to = Path::new(to);

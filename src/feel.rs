@@ -54,6 +54,7 @@ fn effect(game: &Game, what: &What) -> Option<String> {
         What::Burst(kind) => of("burst", *kind),
         What::Flash(kind) => of("flash", *kind),
         What::Squash(kind) => of("squash", *kind),
+        What::Act(kind, which) => of(which, *kind),
         What::Shake => Some("shake".into()),
         _ => None,
     }

@@ -1,20 +1,41 @@
 //! Reads `.glb` files into plain triangles. What it cannot show, it refuses by name instead of drawing something else.
 
+use crate::figure::{Bones, MOST_BONES, MOST_MOVES, Node};
 use crate::mesh::{Mesh, Vertex};
 use crate::texture::{self, Texture};
 use crate::world::TEXTURES;
 use rapier3d::glamx::{Mat3, Mat4, Quat, Vec3};
 use serde_json::Value as Json;
+use std::collections::BTreeSet;
+use std::rc::Rc;
 
 const MOST_CORNERS: usize = 200_000;
 const MOST_PARTS: usize = 10_000;
 
-struct File<'a> {
-    json: Json,
-    data: &'a [u8],
+pub struct File {
+    pub json: Json,
+    data: Vec<u8>,
 }
 
-fn whole(v: &Json) -> usize {
+/// What is in a file.
+#[derive(Clone)]
+pub struct Model {
+    pub mesh: Mesh,
+    pub textures: Vec<Texture>,
+    /// What bends it. Its corners are then where the bones want them, and not yet where they are seen.
+    pub bones: Option<Rc<Bones>>,
+}
+
+/// What holds the corners of a part.
+enum Hold {
+    /// Nothing ever moves.
+    Nothing,
+    Bone(u8),
+    /// The first bone of its skin, and how many there are.
+    Skin(usize, usize),
+}
+
+pub(crate) fn whole(v: &Json) -> usize {
     v.as_u64().unwrap_or(0) as usize
 }
 
@@ -24,9 +45,9 @@ fn floats<const N: usize>(v: &Json, default: [f32; N]) -> [f32; N] {
     out
 }
 
-impl File<'_> {
+impl File {
     /// The numbers of an accessor, `N` for each corner. Fractions stored as whole numbers become 0 to 1 again.
-    fn numbers<const N: usize>(&self, which: &Json) -> Result<Vec<[f32; N]>, String> {
+    pub fn numbers<const N: usize>(&self, which: &Json) -> Result<Vec<[f32; N]>, String> {
         let a = &self.json["accessors"][whole(which)];
         let view = &self.json["bufferViews"][whole(&a["bufferView"])];
         if !a["sparse"].is_null() || a["bufferView"].is_null() || whole(&view["buffer"]) != 0 {
@@ -37,15 +58,19 @@ impl File<'_> {
             Some("VEC2") => 2,
             Some("VEC3") => 3,
             Some("VEC4") => 4,
+            Some("MAT4") => 16,
             _ => 0,
         };
         let (size, scale) = match a["componentType"].as_u64() {
+            Some(5120) => (1, 127.0),
             Some(5121) => (1, 255.0),
+            Some(5122) => (2, 32767.0),
             Some(5123) => (2, 65535.0),
             Some(5125) => (4, 1.0),
             Some(5126) => (4, 1.0),
             _ => return Err("it has a type of number that is not supported".into()),
         };
+        let signed = matches!(a["componentType"].as_u64(), Some(5120 | 5122));
         let (float, scale) = (a["componentType"] == 5126, if a["normalized"] == true { scale } else { 1.0 });
         if parts < N {
             return Err("a list of numbers in it has the wrong form".into());
@@ -59,6 +84,8 @@ impl File<'_> {
         let one = |at: usize| -> Option<f32> {
             let b = self.data.get(at..at.checked_add(size)?)?;
             Some(match (size, float) {
+                (1, _) if signed => f32::from(b[0] as i8),
+                (2, _) if signed => f32::from(i16::from_le_bytes([b[0], b[1]])),
                 (1, _) => f32::from(b[0]),
                 (2, _) => f32::from(u16::from_le_bytes([b[0], b[1]])),
                 (_, true) => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
@@ -92,7 +119,35 @@ impl File<'_> {
         Ok(Some(bytes.to_vec()))
     }
 
-    fn primitive(&self, p: &Json, place: Mat4, out: &mut Mesh, read: &mut usize, pictures: &mut Pictures) -> Result<(), String> {
+    /// The four bones of each corner, and how much each holds it: 255 in all.
+    fn holds(&self, p: &Json, hold: &Hold, count: usize) -> Result<Vec<[u8; 8]>, String> {
+        let (from, most) = match *hold {
+            Hold::Nothing => return Ok(Vec::new()),
+            Hold::Bone(b) => return Ok(vec![[b, 0, 0, 0, 255, 0, 0, 0]; count]),
+            Hold::Skin(from, most) => (from, most),
+        };
+        let list = |name: &str| self.numbers::<4>(&p["attributes"][name]);
+        let (joints, shares) = (list("JOINTS_0")?, list("WEIGHTS_0")?);
+        if joints.len() != count || shares.len() != count || joints.iter().flatten().any(|j| !(0.0..most as f32).contains(j)) {
+            return Err("its bones are broken".into());
+        }
+        let one = |(joints, shares): (&[f32; 4], &[f32; 4])| {
+            let all = shares.iter().map(|s| s.max(0.0)).sum::<f32>();
+            let mut out = [0; 8];
+            for n in 0..4 {
+                out[n] = (from + joints[n] as usize) as u8;
+                out[n + 4] = if all > 0.0 { (shares[n].max(0.0) / all * 255.0) as u8 } else { 0 };
+            }
+            // What was rounded away goes to the one that holds most.
+            let most = (4..8).max_by_key(|n| out[*n]).unwrap_or(4);
+            out[most] += 255 - out[4..].iter().sum::<u8>();
+            out
+        };
+        Ok(joints.iter().zip(&shares).map(one).collect())
+    }
+
+    /// `mirrored`: it is seen as in a mirror in the end.
+    fn primitive(&self, p: &Json, place: Mat4, mirrored: bool, hold: &Hold, out: &mut Parts) -> Result<(), String> {
         if p["mode"].as_u64().unwrap_or(4) != 4 {
             return Err("it has lines, points or strips, and only triangles can be drawn".into());
         }
@@ -100,8 +155,8 @@ impl File<'_> {
             return Err("a part of it has no corners".into());
         }
         let at = self.numbers::<3>(&p["attributes"]["POSITION"])?;
-        *read += at.len();
-        if *read > MOST_CORNERS * 50 {
+        out.read += at.len();
+        if out.read > MOST_CORNERS * 50 {
             return Err("its parts together have too many corners".into());
         }
         let order: Vec<u32> = if p["indices"].is_null() {
@@ -133,6 +188,7 @@ impl File<'_> {
         let skin = if uvs.is_none() {
             None
         } else {
+            let pictures = &mut out.pictures;
             let at = match pictures.iter().position(|p| p.0 == which) {
                 Some(at) => at,
                 None if pictures.len() >= texture::MOST => return Err(format!("it has more than {} textures", texture::MOST)),
@@ -146,8 +202,9 @@ impl File<'_> {
             Some([-1.0, TEXTURES + at as f32, much("roughnessFactor"), much("metallicFactor")])
         };
         let turn = Mat3::from_mat4(place);
-        // A mirrored part would show its inside.
-        let mirrored = turn.determinant() < 0.0;
+        let holds = self.holds(p, hold, at.len())?;
+        // A mirrored part would show its inside. If only its bone mirrors it, its flat sides look the other way until then.
+        let outward = if mirrored == (turn.determinant() < 0.0) { 1.0 } else { -1.0 };
         let lean = if turn.determinant().abs() > 1e-12 { turn.inverse().transpose() } else { turn };
         let corner = |i: u32| {
             let i = i as usize;
@@ -158,31 +215,34 @@ impl File<'_> {
             let uv = uvs.as_ref().map_or([0.0; 2], |u| [0, 1].map(|c| u[i][c] * scale[c] + by[c]));
             Vertex { skin: skin.unwrap_or(v.skin), uv, ..v }
         };
-        if out.indices.len() + order.len() > MOST_CORNERS * 6 {
+        let mesh = &mut out.mesh;
+        if mesh.indices.len() + order.len() > MOST_CORNERS * 6 {
             return Err(format!("it is too detailed: the limit is {} triangles", MOST_CORNERS * 2));
         }
-        let base = out.vertices.len() as u32;
+        let base = mesh.vertices.len() as u32;
         let added = if normals.is_some() { at.len() } else { order.len() };
-        if out.vertices.len() + added > MOST_CORNERS {
+        if mesh.vertices.len() + added > MOST_CORNERS {
             return Err(format!("it is too detailed: the limit is {MOST_CORNERS} corners"));
         }
         if normals.is_some() {
-            out.vertices.extend((0..at.len() as u32).map(corner));
+            mesh.vertices.extend((0..at.len() as u32).map(corner));
+            out.holds.extend(&holds);
         }
         for t in order.chunks(3) {
             let t = if mirrored { [t[0], t[2], t[1]] } else { [t[0], t[1], t[2]] };
             if normals.is_some() {
-                out.indices.extend(t.map(|i| base + i));
+                mesh.indices.extend(t.map(|i| base + i));
                 continue;
             }
             // Without normals a model has flat sides.
             let mut three = t.map(corner);
             let [a, b, c] = three.map(|v| Vec3::from(v.at));
-            let face = (b - a).cross(c - a).normalize_or_zero().to_array();
+            let face = ((b - a).cross(c - a).normalize_or_zero() * outward).to_array();
             three.iter_mut().for_each(|v| v.normal = face);
-            let next = out.vertices.len() as u32;
-            out.vertices.extend(three);
-            out.indices.extend([next, next + 1, next + 2]);
+            let next = mesh.vertices.len() as u32;
+            mesh.vertices.extend(three);
+            mesh.indices.extend([next, next + 1, next + 2]);
+            out.holds.extend(t.iter().filter_map(|i| holds.get(*i as usize)));
         }
         Ok(())
     }
@@ -191,8 +251,83 @@ impl File<'_> {
 /// The textures so far, each with the number of its material.
 type Pictures = Vec<(usize, Texture)>;
 
-/// All triangles of a `.glb` file, as large as they are in it, and its textures.
-pub fn read(bytes: &[u8]) -> Result<(Mesh, Vec<Texture>), String> {
+/// The same model without the movements that have other names, and without what only they need. None if that changes nothing.
+pub fn lighter(bytes: &[u8], used: &BTreeSet<&str>) -> Option<Vec<u8>> {
+    let word = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize);
+    let text_end = 20 + word(12).filter(|_| bytes.starts_with(b"glTF"))?;
+    let mut j: Json = serde_json::from_slice(bytes.get(20..text_end)?).ok()?;
+    let data = bytes.get(text_end + 8..)?;
+    // Names and numbers stay, so that the same movements are found.
+    for a in j["animations"].as_array_mut()?.iter_mut().filter(|a| !used.contains(a["name"].as_str().unwrap_or_default())) {
+        (a["channels"], a["samplers"]) = (Json::Array(Vec::new()), Json::Array(Vec::new()));
+    }
+    // Every number with one of these names, wherever it is.
+    fn find(j: &Json, names: &[&str], out: &mut BTreeSet<usize>) {
+        match j {
+            Json::Array(all) => all.iter().for_each(|v| find(v, names, out)),
+            Json::Object(all) => all.iter().for_each(|(name, v)| match v.as_u64() {
+                Some(n) if names.is_empty() || names.contains(&name.as_str()) => _ = out.insert(n as usize),
+                _ => find(v, if ["attributes", "targets"].contains(&name.as_str()) { &[] } else { names }, out),
+            }),
+            _ => {}
+        }
+    }
+    let (mut lists, mut views) = (BTreeSet::new(), BTreeSet::new());
+    for part in ["meshes", "skins", "animations", "extensions"] {
+        find(&j[part], &["indices", "inverseBindMatrices", "input", "output"], &mut lists);
+    }
+    for (name, v) in j.as_object()?.iter().filter(|(name, _)| *name != "bufferViews") {
+        match v.as_array().filter(|_| name == "accessors") {
+            Some(all) => lists.iter().filter_map(|i| all.get(*i)).for_each(|a| find(a, &["bufferView"], &mut views)),
+            None => find(v, &["bufferView"], &mut views),
+        }
+    }
+    let nothing = || Json::Object(Default::default());
+    j["accessors"].as_array_mut()?.iter_mut().enumerate().filter(|(i, _)| !lists.contains(i)).for_each(|(_, a)| *a = nothing());
+    j["bufferViews"].as_array_mut()?.iter_mut().enumerate().filter(|(i, _)| !views.contains(i)).for_each(|(_, v)| *v = nothing());
+    let mut kept = Vec::new();
+    for v in j["bufferViews"].as_array_mut()?.iter_mut().filter(|v| v["buffer"] == 0) {
+        let from = whole(&v["byteOffset"]);
+        let part = data.get(from..from.checked_add(whole(&v["byteLength"]))?)?;
+        (v["byteOffset"], v["byteLength"]) = (kept.len().into(), part.len().into());
+        kept.extend(part);
+        kept.resize(kept.len().next_multiple_of(4), 0);
+        // Parts that overlap would make it larger.
+        if kept.len() > data.len() {
+            return None;
+        }
+    }
+    *j["buffers"].get_mut(0)?.get_mut("byteLength")? = kept.len().into();
+    let mut text = j.to_string();
+    text.extend(std::iter::repeat_n(' ', text.len().next_multiple_of(4) - text.len()));
+    let long = |n: usize| (n as u32).to_le_bytes();
+    let all = 28 + text.len() + kept.len();
+    let head = [b"glTF", &long(2)[..], &long(all), &long(text.len()), b"JSON", text.as_bytes(), &long(kept.len()), b"BIN\0"];
+    (all < bytes.len()).then(|| [&head.concat()[..], &kept].concat())
+}
+
+/// What was read so far.
+#[derive(Default)]
+struct Parts {
+    mesh: Mesh,
+    pictures: Pictures,
+    holds: Vec<[u8; 8]>,
+    /// Corners, also those that were left out.
+    read: usize,
+}
+
+/// A part of the file that is still to be read.
+struct Left {
+    node: usize,
+    place: Mat4,
+    /// The part that it hangs on, and the closest one above it that moves. Seen from that one, where it is.
+    parent: usize,
+    bone: usize,
+    from_bone: Mat4,
+}
+
+/// All triangles of a `.glb` file, as large as they are in it, its textures, and its bones if something in it moves or bends.
+pub fn read(bytes: &[u8]) -> Result<Model, String> {
     let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     if !bytes.starts_with(b"glTF") || word(4) != Some(2) {
         return Err("this is not a .glb file (glTF 2, all in one file)".into());
@@ -200,7 +335,7 @@ pub fn read(bytes: &[u8]) -> Result<(Mesh, Vec<Texture>), String> {
     let broken = || "it is cut off or broken".to_string();
     let text_end = word(12).and_then(|n| n.checked_add(20)).ok_or_else(broken)?;
     let json: Json = serde_json::from_slice(bytes.get(20..text_end).ok_or_else(broken)?).map_err(|_| broken())?;
-    let file = File { json, data: bytes.get(text_end + 8..).unwrap_or(&[]) };
+    let file = File { json, data: bytes.get(text_end + 8..).unwrap_or(&[]).to_vec() };
     let j = &file.json;
     let needs = j["extensionsRequired"].as_array().into_iter().flatten().filter_map(Json::as_str);
     if let Some(name) = needs.into_iter().find(|n| !n.starts_with("KHR_materials_") && *n != "KHR_texture_transform") {
@@ -209,13 +344,24 @@ pub fn read(bytes: &[u8]) -> Result<(Mesh, Vec<Texture>), String> {
     if !j["buffers"][0]["uri"].is_null() {
         return Err("its data is in another file: export it as one .glb".into());
     }
-    let (mut out, mut pictures) = (Mesh::default(), Pictures::new());
+    let list = |v: &'_ Json| v.as_array().map_or(0, Vec::len);
+    if list(&j["animations"]) > MOST_MOVES {
+        return Err(format!("it has more than {MOST_MOVES} movements"));
+    }
+    let bends = list(&j["animations"]) + list(&j["skins"]) > 0;
+    let channels = j["animations"].as_array().into_iter().flatten().filter_map(|a| a["channels"].as_array()).flatten();
+    let moving: BTreeSet<usize> = channels.filter_map(|c| c["target"]["node"].as_u64()).map(|n| n as usize).collect();
+    let mut out = Parts::default();
+    // The first part holds all others, and the first bone is that one.
+    let mut all = vec![Node { id: usize::MAX, parent: 0, own: Mat4::IDENTITY }];
+    let (mut bones, mut skins) = (vec![(usize::MAX, Mat4::IDENTITY)], Vec::<(usize, usize, usize)>::new());
+    let more = || format!("it has more than {} bones and parts that move", MOST_BONES - 1);
     let nodes = |v: &Json| v.as_array().into_iter().flatten().map(whole).collect::<Vec<_>>();
-    let mut left: Vec<(usize, Mat4)> =
-        nodes(&j["scenes"][whole(&j["scene"])]["nodes"]).into_iter().map(|n| (n, Mat4::IDENTITY)).collect();
-    let (mut seen, mut read) = (0, 0);
-    while let Some((n, above)) = left.pop() {
-        let node = &j["nodes"][n];
+    let start = |node| Left { node, place: Mat4::IDENTITY, parent: 0, bone: 0, from_bone: Mat4::IDENTITY };
+    let mut left: Vec<Left> = nodes(&j["scenes"][whole(&j["scene"])]["nodes"]).into_iter().map(start).collect();
+    let mut seen = 0;
+    while let Some(part) = left.pop() {
+        let node = &j["nodes"][part.node];
         let parts = j["meshes"][node["mesh"].as_u64().map_or(usize::MAX, |m| m as usize)]["primitives"].as_array();
         // Counted before they are kept, because a part can name itself many times.
         seen += 1 + node["children"].as_array().map_or(0, Vec::len) + parts.map_or(0, Vec::len);
@@ -231,16 +377,56 @@ pub fn read(bytes: &[u8]) -> Result<(Mesh, Vec<Texture>), String> {
         } else {
             Mat4::from_cols_array(&floats(&node["matrix"], [0.0; 16]))
         };
-        let place = above * own;
-        left.extend(nodes(&node["children"]).into_iter().map(|c| (c, place)));
+        let place = part.place * own;
+        let (mut parent, mut bone, mut from_bone) = (0, part.bone, part.from_bone * own);
+        if bends {
+            parent = all.len();
+            all.push(Node { id: part.node, parent: part.parent, own });
+            if moving.contains(&part.node) {
+                (bone, from_bone) = (bones.len(), Mat4::IDENTITY);
+                bones.push((part.node, Mat4::IDENTITY));
+            }
+        }
+        left.extend(nodes(&node["children"]).into_iter().map(|node| Left { node, place, parent, bone, from_bone }));
+        let mut hold = if bends { Hold::Bone(bone as u8) } else { Hold::Nothing };
+        if let (Some(s), Some(_)) = (node["skin"].as_u64(), parts) {
+            let s = s as usize;
+            if !skins.iter().any(|(known, ..)| *known == s) {
+                let joints = nodes(&j["skins"][s]["joints"]);
+                let into = &j["skins"][s]["inverseBindMatrices"];
+                // Also without joints it would be read, and a file can have many skins.
+                let matrices = if into.is_null() { 0 } else { whole(&j["accessors"][whole(into)]["count"]) };
+                if joints.len().max(matrices) >= MOST_BONES {
+                    return Err(more());
+                }
+                let into = if into.is_null() { Vec::new() } else { file.numbers::<16>(into)? };
+                skins.push((s, bones.len(), joints.len()));
+                let matrix = |i: usize| into.get(i).map_or(Mat4::IDENTITY, Mat4::from_cols_array);
+                bones.extend(joints.into_iter().enumerate().map(|(i, n)| (n, matrix(i))));
+            }
+            hold = skins.iter().find(|k| k.0 == s).map_or(hold, |k| Hold::Skin(k.1, k.2));
+        }
+        if bones.len() > MOST_BONES {
+            return Err(more());
+        }
+        let (seen_from, mirrored) = match hold {
+            Hold::Nothing => (place, Mat3::from_mat4(place).determinant() < 0.0),
+            Hold::Bone(_) => (from_bone, Mat3::from_mat4(place).determinant() < 0.0),
+            // Its bones alone say where it is.
+            Hold::Skin(..) => (Mat4::IDENTITY, false),
+        };
         for p in parts.into_iter().flatten() {
-            file.primitive(p, place, &mut out, &mut read, &mut pictures)?;
+            file.primitive(p, seen_from, mirrored, &hold, &mut out)?;
         }
     }
-    if out.indices.is_empty() {
+    if out.mesh.indices.is_empty() {
         return Err("there is nothing to draw in it".into());
     }
-    Ok((out, pictures.into_iter().map(|p| p.1).collect()))
+    let textures = out.pictures.into_iter().map(|p| p.1).collect();
+    let place = |id: usize| all.iter().position(|n| n.id == id).unwrap_or(0);
+    let bones = bones.into_iter().map(|(id, m)| (place(id), m)).collect();
+    let bones = bends.then(|| Rc::new(Bones { file, nodes: all, bones, holds: out.holds.into() }));
+    Ok(Model { mesh: out.mesh, textures, bones })
 }
 
 /// The lowest and highest corner.
@@ -250,7 +436,7 @@ fn bounds(m: &Mesh) -> (Vec3, Vec3) {
 }
 
 /// Makes a model as large as fits into the shape, standing on its bottom. The shape stays what others touch.
-/// Also gives a shape that would fit better, when a side of this one is far from what is seen.
+/// Also says which shape would fit better, when a side of this one is far from what is seen.
 pub fn fit(mut m: Mesh, shape: &Mesh) -> Result<(Mesh, Option<String>), String> {
     let ((low, high), (from, to)) = (bounds(&m), bounds(shape));
     let (size, room) = (high - low, (to - from).max(Vec3::splat(0.001)));
@@ -264,5 +450,6 @@ pub fn fit(mut m: Mesh, shape: &Mesh) -> Result<(Mesh, Option<String>), String> 
     let filled = size * scale;
     let loose = (filled / room).min_element() < 0.7;
     let better = (filled.max(Vec3::splat(0.01)) * 100.0).round() / 100.0;
-    Ok((m, loose.then(|| format!("box {} {} {}", better.x, better.y, better.z))))
+    let better = format!("\"box {} {} {}\" fits it", better.x, better.y, better.z);
+    Ok((m, loose.then(|| format!("note: the model is much smaller than its shape, which is what others touch; {better}"))))
 }

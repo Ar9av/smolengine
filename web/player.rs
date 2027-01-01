@@ -194,12 +194,14 @@ pub extern "C" fn text() -> *const usize {
 }
 
 /// The corners and triangles of all shapes, then the textures: how wide, how many, and where their colors and reliefs are.
+/// Then what holds each corner of a figure, and how large the picture of all bones is.
 #[unsafe(no_mangle)]
 pub extern "C" fn shapes() -> *const usize {
     list(with(|p| {
         let l = &p.shapes.layers;
         let pictures = [l.side, l.count, at(&l.color)[0], at(&l.relief)[0]];
-        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures].concat()
+        let bones = [at(&p.shapes.holds)[0], p.shapes.bones[0], p.shapes.bones[1]];
+        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures, &bones].concat()
     }))
 }
 
@@ -230,7 +232,7 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
     }))
 }
 
-/// Works out the picture: where the globals, things and rectangles are, then the first and the number of the
+/// Works out the picture: where the globals, things, rectangles and bones are, then the first and the number of the
 /// indices and things for each draw. The last draws are see-through: how many is said first, and how much they glow at the end.
 #[unsafe(no_mangle)]
 pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
@@ -248,7 +250,7 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
         let new = Picture::new(&l.game, &mut p.shapes, &l.sim.world(), (wide, high), &extra);
         let picture = p.picture.insert(new);
         let globals = [&raw const picture.globals as usize, size_of::<Globals>() / 4];
-        let mut out = [globals, at(&picture.things), at(&picture.rects)].concat();
+        let mut out = [globals, at(&picture.things), at(&picture.rects), at(&picture.bones)].concat();
         let clear = picture.clear.iter().map(|(mesh, which, _)| (mesh, *which..which + 1));
         out.push(picture.clear.len());
         for (mesh, things) in picture.draws.iter().map(|(mesh, things)| (mesh, things.clone())).chain(clear) {

@@ -4,6 +4,7 @@ pub mod bounce;
 pub mod describe;
 /// Runs a play twice, which a small server can do too.
 pub mod feel;
+pub mod figure;
 /// Waits for the graphics card, which a browser does not allow.
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod film;

@@ -443,6 +443,7 @@ fn events(game: &Game, sim: &Sim) -> Vec<String> {
             What::Burst(kind) => format!("burst of {}", game.kinds[*kind].name),
             What::Flash(kind) => format!("flash of {}", game.kinds[*kind].name),
             What::Squash(kind) => format!("squash of {}", game.kinds[*kind].name),
+            What::Act(kind, which) => format!("{} of {}", which, game.kinds[*kind].name),
             What::Shake => "shake".to_string(),
             What::Level(i) => format!("level \"{}\"", game.levels[*i].0),
             What::Print(text) => {
@@ -478,12 +479,7 @@ pub fn check_game(game: &Rc<Game>, plays: &[(String, String)]) -> Result<String,
     let mut wrong = Vec::new();
     let mut notes = Vec::new();
     for kind in &game.kinds {
-        notes.extend(kind.better.iter().map(|better| {
-            format!(
-                "note: the model of {} is much smaller than its shape, which is what others touch; \"{better}\" fits it",
-                kind.name
-            )
-        }));
+        notes.extend(kind.note.iter().map(|n| n.replacen("the model is", &format!("the model of {} is", kind.name), 1)));
     }
     let mut most = (0, 0, 0);
     for (i, (name, _)) in game.levels.iter().enumerate() {

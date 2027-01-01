@@ -129,7 +129,25 @@ Rules cannot change a pattern. When ice breaks, put another kind in its place: `
 
 `"model": "assets/ship.glb"` in a kind draws that file instead of the shape. The shape is still needed: the model is made as large as fits into it, standing on its bottom, and others touch the shape, not the model. `check` says when the two differ much, and which box would fit.
 
-`color` multiplies the colors of the model. Only what is in the one file counts: triangles, colors, and PNG pictures for color, relief, roughness and metal. Animations are left out; JPEG pictures and compressed files are a mistake. Models count for the triangle budget. No game needs them.
+`color` multiplies the colors of the model. Only what is in the one file counts: triangles, colors, and PNG pictures for color, relief, roughness and metal. JPEG pictures and compressed files are a mistake. Models count for the triangle budget. No game needs them.
+
+## Figures that move
+
+A `.glb` with movements (bones, or parts that move) stands, walks, runs and jumps by itself. `games/stroll` is one to copy, and its `assets/figure.glb` may go into any game:
+
+```json
+"player": { "shape": "capsule .3 1.8", "model": "assets/figure.glb", "moves": { "wave": "Wave", "fall": "Fall" }, "body": "character" }
+```
+
+- The engine picks `idle`, `walk` and `run` by the speed of the thing, and `air` for a `character` without ground, and blends between them. The feet keep step with the ground at any speed. It finds the movements by their names in the file; `check` says which ones it took and lists the others.
+- `moves` names more of them, or better ones: `"moves": { "run": "Sprint_Loop", "hit": "Sword_Attack" }`.
+- `act(me, "wave")` plays one once. `act(me, "fall", true)` stays as it ends, until the next `act`. Like `flash`, it is only to be seen. The thing can still walk meanwhile, which looks wrong: keep it still in your rule.
+- Some files have a movement twice: choose the one that stays in its place, not the one that walks away (often called `RM` or root motion).
+- A figure looks toward `turn`. Set it from the direction it walks, or it walks sideways: `if me.vx != 0 || me.vz != 0 { me.turn = atan(me.vx, me.vz).to_degrees(); }` It turns smoothly by itself.
+- It is made as high as its shape, however far its arms reach: `capsule .3 1.8` is a grown person.
+- `color` also changes skin and hair, so give neighbors light colors, like `#bcd8ff`.
+- `export --web` leaves out the movements that the game does not use.
+- Up to 256 bones. Faces that change their shape (morph targets) stay as they are. Feet do not find steps or slopes.
 
 ## Text on the screen: `hud`
 

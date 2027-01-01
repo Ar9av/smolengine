@@ -15,6 +15,7 @@ The first compares the play with the same one without that press. Everything a p
 | `burst(me)` | sparks in the color of the thing, also when it is removed right after |
 | `flash(me)` | white for a moment: hit, hurt |
 | `squash(me, 0.6)` | that high for a moment, then swings back: landing. `1.3` stretches: jumping |
+| `act(me, "wave")` | a movement of its model, see "Figures that move" in the guide on looks |
 | `shake(0.3)` | the camera shakes that far, in units: for the worst or the best moment |
 
 Effects are only for the eye. Rules cannot read them and they change nothing else. With `"stood": true` in the player's fields:

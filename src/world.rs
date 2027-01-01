@@ -1,5 +1,6 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
+use crate::figure::{self, Bones, Clip, Figure};
 use crate::mesh::{self, Mesh};
 use crate::rules::LONGEST_FIELD;
 use crate::texture::{self, Texture};
@@ -9,6 +10,7 @@ use serde_json::{Map, Value as Json};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::sync::Arc;
 
 /// What a field can hold. Nothing else is allowed in, so a world can always be copied, compared and sent between threads.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,8 +89,10 @@ pub struct Kind {
     pub lamp: [f32; 3],
     /// Rough and metal, and a pattern: 0 is plain, the rest count from the start of `PATTERNS`.
     skin: [f32; 4],
-    /// A shape that would fit the model better, if this one does not.
-    pub better: Option<String>,
+    /// The movements of its model.
+    pub figure: Option<Figure>,
+    /// What `check` says about its model.
+    pub note: Option<String>,
     pub body: Body,
     pub bounce: f32,
     pub friction: f32,
@@ -260,7 +264,12 @@ pub(crate) struct Reader {
     /// What each was called in the game, and what it is.
     textures: Vec<(String, Texture)>,
     /// By their files. None: something was wrong with it.
-    models: BTreeMap<String, Option<Mesh>>,
+    models: BTreeMap<String, Option<model::Model>>,
+    /// The movements that were worked out, by their file, their number, and whether they are steps.
+    clips: BTreeMap<(String, usize, bool), Option<Arc<Clip>>>,
+    /// How many kinds have movements, and how much room is left for all of these.
+    figures: usize,
+    room: usize,
 }
 
 impl Reader {
@@ -270,7 +279,17 @@ impl Reader {
             return Err(vec![format!("{file}:{twice}")]);
         }
         let Json::Object(root) = root else { return Err(vec![format!("{file}: must be one {{ ... }} object")]) };
-        Ok((Self { file: file.to_string(), said: Vec::new(), corners: 0, textures: Vec::new(), models: BTreeMap::new() }, root))
+        let new = Self {
+            file: file.to_string(),
+            said: Vec::new(),
+            corners: 0,
+            textures: Vec::new(),
+            models: BTreeMap::new(),
+            clips: BTreeMap::new(),
+            figures: 0,
+            room: figure::ROOM,
+        };
+        Ok((new, root))
     }
 
     /// The value, if nothing was wrong.
@@ -428,11 +447,11 @@ impl Reader {
     }
 
     /// A model, whose corners know the textures that it brings.
-    fn model(&mut self, at: &str, path: &str, load: Load) -> Option<Mesh> {
+    fn model(&mut self, at: &str, path: &str, load: Load) -> Option<model::Model> {
         let read = model::read(&self.file(at, path, load)?);
-        let (mut mesh, textures) = read.map_err(|e| self.say(at, format!("{path}: {e}"))).ok()?;
+        let mut model = read.map_err(|e| self.say(at, format!("{path}: {e}"))).ok()?;
         let mut places = Vec::new();
-        for (i, t) in textures.into_iter().enumerate() {
+        for (i, t) in std::mem::take(&mut model.textures).into_iter().enumerate() {
             places.push(self.textured(at, format!("{path} {i}"), |r| {
                 for e in t.files.iter().flatten().filter_map(|f| texture::check(f).err()) {
                     r.say(at, format!("{path}: a picture in it: {e}"));
@@ -440,10 +459,53 @@ impl Reader {
                 t
             }));
         }
-        for v in mesh.vertices.iter_mut().filter(|v| v.skin[1] > 0.0) {
+        for v in model.mesh.vertices.iter_mut().filter(|v| v.skin[1] > 0.0) {
             v.skin[1] = places[(v.skin[1] - TEXTURES) as usize];
         }
-        Some(mesh)
+        Some(model)
+    }
+
+    /// Which movements of a model a kind shows, and a line about them: those that `moves` names, and for standing, walking,
+    /// running and being in the air those whose names say so.
+    fn moves(&mut self, at: &str, v: Option<&Json>, path: &str, bones: &Bones) -> (Vec<(String, Arc<Clip>)>, String) {
+        let (names, at) = (bones.names(), format!("{at}.moves"));
+        let plain = figure::PLAIN.map(|p| p.0);
+        let guess = plain.into_iter().zip(figure::guess(&names)).filter_map(|(name, i)| Some((name, i?)));
+        let mut wanted: Vec<(&str, usize)> = guess.collect();
+        for (name, clip) in self.object(&at, v, &[]) {
+            let at = format!("{at}.{name}");
+            self.name(&at, name);
+            let clip = self.text(&at, Some(clip));
+            match names.iter().position(|n| n == clip) {
+                Some(i) => {
+                    wanted.retain(|w| w.0 != name);
+                    wanted.push((name, i));
+                }
+                None if clip.is_empty() => {}
+                None => self.say(&at, unknown("movement", clip, names.iter().take(60).map(String::as_str))),
+            }
+        }
+        // The first is how it stands.
+        wanted.sort_by_key(|w| plain.iter().position(|p| *p == w.0).unwrap_or(plain.len()));
+        let mut moves = Vec::new();
+        for (name, i) in &wanted {
+            let key = (path.to_string(), *i, ["walk", "run"].contains(name));
+            if !self.clips.contains_key(&key) {
+                let new = bones.clip(*i, key.2, &mut self.room);
+                let new = new.map_err(|e| self.say(&at, format!("{path}: the movement \"{}\": {e}", names[*i])));
+                self.clips.insert(key.clone(), new.ok().map(Arc::new));
+            }
+            moves.extend(self.clips[&key].clone().map(|c| (name.to_string(), c)));
+        }
+        let shown: Vec<String> = wanted.iter().map(|(name, i)| format!("{name} is \"{}\"", names[*i])).collect();
+        let rest: Vec<&str> =
+            names.iter().enumerate().filter(|(i, _)| !wanted.iter().any(|w| w.1 == *i)).map(|(_, n)| n.as_str()).collect();
+        let mut said = if shown.is_empty() { "no movement is used".to_string() } else { shown.join(", ") };
+        if !rest.is_empty() {
+            let more = if rest.len() > 60 { ", ..." } else { "" };
+            said += &format!("; \"moves\" can also name {}{more}", rest[..rest.len().min(60)].join(", "));
+        }
+        (moves, said)
     }
 
     /// Many shapes as one, and where its light is: in the first part that glows.
@@ -787,9 +849,9 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 18] = [
-            "shape", "parts", "model", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough", "pattern",
-            "texture", "body", "bounce", "friction", "fields",
+        const KNOWN: [&str; 19] = [
+            "shape", "parts", "model", "moves", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough",
+            "pattern", "texture", "body", "bounce", "friction", "fields",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -805,7 +867,7 @@ impl Reader {
             self.say(&format!("{at}.shape"), e);
         }
         let skin = self.skin(&at, v, [-1.0, 0.0, 0.7, 0.0], load);
-        let (mut model, mut better, mut lamp) = (None, None, [0.0; 3]);
+        let (mut model, mut figure, mut note, mut lamp) = (None, None, None, [0.0; 3]);
         if let Some(parts) = v.get("parts") {
             let (mesh, at_lamp) = self.parts(&format!("{at}.parts"), parts, skin, load);
             (model, lamp) = (Some(mesh), at_lamp);
@@ -814,7 +876,7 @@ impl Reader {
             }
         }
         if let Some(path) = v.get("model") {
-            let at = format!("{at}.model");
+            let (kind, at) = (at.clone(), format!("{at}.model"));
             let path = self.text(&at, Some(path)).to_string();
             match shape.as_ref().and_then(|s| mesh::shape(s).ok()) {
                 None => self.say(&at, "also needs a \"shape\": the model is made as large as it, and others touch it"),
@@ -825,14 +887,29 @@ impl Reader {
                         self.models.insert(path.clone(), new);
                     }
                     let found = self.models[&path].as_ref().filter(|_| self.corners <= MOST_CORNERS).cloned();
-                    match found.map(|m| model::fit(m, &shape)) {
-                        Some(Ok((mut mesh, fits))) => {
+                    let found = found.map(|m| {
+                        let Some(bones) = m.bones else { return model::fit(m.mesh, &shape) };
+                        self.figures += 1;
+                        if self.figures > figure::MOST_KINDS {
+                            return Err(format!("only {} kinds can have a model with bones", figure::MOST_KINDS));
+                        }
+                        let (moves, said) = self.moves(&kind, v.get("moves"), &path, &bones);
+                        if bones.names().is_empty() || moves.is_empty() {
+                            let (mesh, better) = model::fit(bones.still(m.mesh), &shape)?;
+                            return Ok((mesh, better.or((!bones.names().is_empty()).then(|| format!("note: {name}: {said}")))));
+                        }
+                        let mut mesh = m.mesh;
+                        figure = Some(Figure::new(moves, &bones, &mut mesh, &shape)?);
+                        Ok((mesh, Some(format!("note: {name}: {said}"))))
+                    });
+                    match found {
+                        Some(Ok((mut mesh, said))) => {
                             for v in &mut mesh.vertices {
                                 // Its own pictures, unless the kind has another look for all of it.
                                 let own = skin[1] == 0.0 && v.skin[1] > 0.0;
                                 v.skin = if own { [skin[0], v.skin[1], v.skin[2], v.skin[3]] } else { skin };
                             }
-                            (model, better) = (Some(mesh), fits);
+                            (model, note) = (Some(mesh), said);
                         }
                         Some(Err(e)) => self.say(&at, format!("{path}: {e}")),
                         None => {}
@@ -841,9 +918,12 @@ impl Reader {
                 _ => {}
             }
         }
+        if v.get("moves").is_some() && (v.get("model").is_none() || model.is_some() && figure.is_none()) {
+            self.say(&format!("{at}.moves"), "needs a \"model\" with movements, as a .glb file can have them");
+        }
         self.corners += model.as_ref().map_or(0, |m| m.vertices.len());
         if self.corners > MOST_CORNERS {
-            model = None;
+            (model, figure) = (None, None);
             self.say(&at, format!("the models and parts of all kinds together can have up to {MOST_CORNERS} corners"));
         }
         let usual = Paint {
@@ -866,7 +946,8 @@ impl Reader {
             name: name.to_string(),
             shape,
             model,
-            better,
+            figure,
+            note,
             lamp,
             skin,
             body: body.unwrap_or(Body::None),

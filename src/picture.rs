@@ -2,11 +2,12 @@
 //! It only reads the world, so looking at a game cannot change how it goes.
 
 use crate::bounce::Bounce;
+use crate::figure::MOST_KINDS;
 use crate::mesh;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
 use crate::text::{Flat, HIGH, wrap};
 use crate::texture::{Layers, MOST};
-use crate::world::{Body, Game, Hud, Paint, Value, fill, linear};
+use crate::world::{Body, Game, Hud, Kind, Paint, Value, fill, linear};
 use rapier3d::glamx::camera::rh::{proj::directx, view::look_at_mat4};
 use rapier3d::glamx::{Mat4, Quat, Vec3, Vec4};
 use rapier3d::math::Rotation;
@@ -21,6 +22,8 @@ const MOST_LABELS: usize = 300;
 /// Half the view, from its middle to its top: 22.5 degrees.
 const HALF_VIEW: f32 = std::f32::consts::FRAC_PI_8;
 const SPARKS_EACH: u32 = 18;
+/// Figures with a line of their own in the picture of all bones. Others of the same kind then move like the first one.
+const MOST_FIGURES: usize = 512;
 const WHITE: [f32; 4] = [1.0; 4];
 /// Behind texts.
 const DARK: [f32; 4] = [0.02, 0.02, 0.06, 0.66];
@@ -104,7 +107,9 @@ pub fn camera(game: &Game, w: &World) -> (Vec3, Vec3) {
 /// Half the width, height and depth of each kind. Things without a look get a small box.
 fn sizes(game: &Game) -> Vec<Vec3> {
     let size = |m: &mesh::Mesh| m.vertices.iter().fold(Vec3::ZERO, |s, v| s.max(Vec3::from(v.at).abs()));
-    game.kinds.iter().map(|k| size(&k.mesh()).max(Vec3::splat(0.1))).collect()
+    // The corners of a figure are only in their place once its bones hold them.
+    let shape = |k: &Kind| k.shape.as_ref().filter(|_| k.figure.is_some()).and_then(|s| mesh::shape(s).ok());
+    game.kinds.iter().map(|k| shape(k).map_or_else(|| size(&k.mesh()), |s| size(&s)).max(Vec3::splat(0.1))).collect()
 }
 
 /// A direction that is safely "up" for something that looks along `way`.
@@ -127,6 +132,10 @@ fn view(eye: Vec3, target: Vec3, size: (u32, u32)) -> Mat4 {
 pub struct Shapes {
     /// Place, normal, color, skin and picture of each corner: 16 numbers.
     pub corners: Vec<f32>,
+    /// The bones of each corner, as in `Figure::holds`.
+    pub holds: Vec<[u8; 8]>,
+    /// How many bones the picture of them is wide, and how many figures it is high. 0: no kind has any.
+    pub bones: [usize; 2],
     /// Three for each triangle.
     pub indices: Vec<u32>,
     /// The part of `indices` for each kind, and then that of a spark.
@@ -147,7 +156,12 @@ impl Shapes {
         let last = &layers.color[layers.color.len() - layers.count * 4..];
         let mean = |c: &[u8]| Vec3::from(linear(u32::from_be_bytes([0, c[0], c[1], c[2]])));
         let mut s = Self { half: sizes(game), means: last.chunks(4).map(mean).collect(), layers, ..Self::default() };
-        for m in game.kinds.iter().map(|k| k.mesh()).chain(mesh::shape("box 1 1 1").map(Cow::Owned)) {
+        let figures = || game.kinds.iter().filter_map(|k| k.figure.as_ref());
+        s.bones = figures().map(|f| f.bones()).max().map_or([0; 2], |wide| [wide, MOST_FIGURES + MOST_KINDS]);
+        let all = game.kinds.iter().map(|k| (k.mesh(), k.figure.as_ref()));
+        for (m, figure) in all.chain(mesh::shape("box 1 1 1").map(|m| (Cow::Owned(m), None))) {
+            s.holds.extend(figure.iter().flat_map(|f| f.holds.iter()));
+            s.holds.resize(s.corners.len() / 16 + m.vertices.len(), [0; 8]);
             let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 16);
             s.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
             s.indices.extend(m.indices.iter().map(|i| i + base));
@@ -162,6 +176,8 @@ pub struct Picture {
     pub globals: Globals,
     /// Sixteen numbers for each thing, as in shader.wgsl.
     pub things: Vec<f32>,
+    /// Three times four numbers for each bone, in lines as wide as `Shapes::bones` says: one for each figure.
+    pub bones: Vec<f32>,
     /// Which mesh to draw, and for which of the things.
     pub draws: Vec<(usize, Range<u32>)>,
     /// What one can see through: which mesh, which thing, and how much it glows. The furthest comes first.
@@ -184,7 +200,10 @@ impl Picture {
         let mut things: Vec<f32> = Vec::new();
         let mut draws: Vec<(usize, Range<u32>)> = Vec::new();
         let mut seen_through: Vec<&Thing> = Vec::new();
-        let add = |things: &mut Vec<f32>, t: &Thing| {
+        let mut bones: Vec<f32> = Vec::new();
+        let line = shapes.bones[0] * 12;
+        let mut first = vec![None; game.kinds.len()];
+        let mut add = |things: &mut Vec<f32>, t: &Thing| {
             let p = paint(game, t);
             let [glow, _, _, size, opacity, arc] = p.looks;
             let [wide, high] = squashed(t, now);
@@ -192,8 +211,23 @@ impl Picture {
             let [r, g, b] = linear(p.color);
             // Squashed toward its feet.
             let ([x, y, z], low) = (t.at, shapes.half[t.kind].y * (1.0 - high) * size);
-            things.extend([x, y - low, z, arc]);
-            things.extend(t.pose().rotation.to_array());
+            let (mut last, mut turn) = (arc, t.pose().rotation);
+            if let Some(figure) = &game.kinds[t.kind].figure {
+                // More than 1 is the line of its bones.
+                let full = bones.len() / line >= MOST_FIGURES;
+                let own = first[t.kind].filter(|_| full).unwrap_or(bones.len() / line);
+                first[t.kind].get_or_insert(own);
+                if own * line == bones.len() {
+                    figure.pose(&t.motion, now, extra.after, &mut bones);
+                    bones.resize((own + 1) * line, 0.0);
+                }
+                last = own as f32 + 2.0;
+                if t.rot.is_none() {
+                    turn = Rotation::from_rotation_y(t.motion.face.to_radians());
+                }
+            }
+            things.extend([x, y - low, z, last]);
+            things.extend(turn.to_array());
             things.extend([r, g, b, glow, opacity, flash, wide * size, high * size]);
         };
         for i in (0..game.kinds.len()).filter(|i| !shapes.meshes[*i].is_empty()) {
@@ -254,7 +288,7 @@ impl Picture {
         let place = |[left, top, a, b, c, d, e, f, g, h]: &[f32; 10]| {
             [left * x - 1.0, 1.0 - top * y, x, -y, *a, *b, *c, *d, *e, *f, *g, *h]
         };
-        Self { globals, things, draws, clear, rects: flat.rects.iter().map(place).collect() }
+        Self { globals, things, bones, draws, clear, rects: flat.rects.iter().map(place).collect() }
     }
 }
 

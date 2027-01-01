@@ -27,6 +27,7 @@ struct Globals {
 @group(0) @binding(7) var tile_sampler: sampler;
 @group(0) @binding(8) var bounces: texture_3d<f32>; // from src/bounce.rs
 @group(0) @binding(9) var seen: texture_2d<f32>;    // what mirrors show, as large as `deep`
+@group(0) @binding(10) var bones: texture_2d<f32>;  // from src/figure.rs: three rows of numbers for each bone, one line for each figure
 
 const PI = 3.14159265;
 
@@ -35,13 +36,15 @@ const PI = 3.14159265;
 struct Thing {
   @location(0) at: vec3f,
   @location(1) normal: vec3f,
-  @location(2) place: vec4f,   // w: how far around its rings go
+  @location(2) place: vec4f,   // w: how far around its rings go, or for a figure the line of its bones, from 2
   @location(3) turn: vec4f,
   @location(4) color: vec4f,   // w: glow
   @location(5) surface: vec4f, // opacity, flash, size across, size upward
   @location(6) tint: vec4f,    // w: 1 when it multiplies the color of the thing, and 2 more on a ring
   @location(7) skin: vec4f,    // glow (below 0 for that of the thing), pattern, rough, metal
   @location(8) uv: vec2f,
+  @location(9) joints: vec4u,  // the bones of a figure's corner, and how much each holds it
+  @location(10) holds: vec4f,
 }
 
 struct Lit {
@@ -67,19 +70,34 @@ fn placed(t: Thing) -> vec3f {
   return vec3f(sin(turn), 0.0, -cos(turn)) * length(t.at.xz) + vec3f(0.0, t.at.y, 0.0);
 }
 
+// Where the bones of a figure hold this corner. All other things are as they are.
+fn held(t: Thing) -> mat3x4f {
+  if (t.place.w < 1.5) { return mat3x4f(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0); }
+  let line = i32(t.place.w) - 2;
+  var m = mat3x4f();
+  for (var i = 0; i < 4; i++) {
+    if (t.holds[i] > 0.0) {
+      let b = i32(t.joints[i]) * 3;
+      m += t.holds[i] * mat3x4f(textureLoad(bones, vec2i(b, line), 0), textureLoad(bones, vec2i(b + 1, line), 0), textureLoad(bones, vec2i(b + 2, line), 0));
+    }
+  }
+  return m;
+}
+
 @vertex fn thing_vs(t: Thing) -> Lit {
   let at = placed(t);
-  let world = rotate(t.turn, at * t.surface.zwz) + t.place.xyz;
+  let bones = held(t);
+  let world = rotate(t.turn, (vec4f(at, 1.0) * bones) * t.surface.zwz) + t.place.xyz;
   let follows = fract(t.tint.w * 0.5) * 2.0;
   let color = t.tint.rgb * mix(vec3f(1.0), t.color.rgb, follows);
   let glow = select(t.skin.x, t.color.w, t.skin.x < 0.0);
-  return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, normalize(t.normal / t.surface.zwz)), at, t.normal,
+  return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, normalize((vec4f(t.normal, 0.0) * bones) / t.surface.zwz)), at, t.normal,
     vec4f(mix(color, vec3f(1.0), t.surface.y), glow + t.surface.y),
     vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x), t.uv);
 }
 
 @vertex fn shadow_vs(t: Thing) -> @builtin(position) vec4f {
-  return g.sun_view * vec4f(rotate(t.turn, placed(t) * t.surface.zwz) + t.place.xyz, 1.0);
+  return g.sun_view * vec4f(rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz, 1.0);
 }
 
 // How much of the sky clouds hide. They lie in one layer, so they get smaller toward the horizon.

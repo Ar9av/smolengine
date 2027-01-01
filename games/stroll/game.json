@@ -1,0 +1,59 @@
+{
+  "smolengine": 1,
+  "name": "Stroll",
+  "gravity": 20,
+  "controls": {"left": ["A", "Left"], "right": ["D", "Right"], "up": ["W", "Up"], "down": ["S", "Down"], "run": ["Shift"], "jump": ["Space"], "wave": ["E"]},
+  "game": {"greeted": 0, "hint": "E waves to a neighbor, Shift runs, Space jumps"},
+  "sounds": {"hello": "sine 520>660 .12 + sine 780 .1", "back": "sine 660>880 .15", "splash": "noise .4", "home": "sine 440>880 .5", "hop": "sine 260>420 .08"},
+  "look": {"style": "real", "camera": [2.1, 1.5, 4.9], "follow": "walker", "sun": [-3, 1.5, 1.2], "sunlight": "#ffd3a0", "sky": "#7f9fd0", "fog": 220},
+  "kinds": {
+    "walker": {"shape": "capsule .3 1.8", "model": "assets/figure.glb", "moves": {"wave": "Wave", "fall": "Fall"}, "color": "#ffffff", "body": "character", "fields": {"busy": 0}},
+    "neighbor": {"shape": "capsule .3 1.8", "model": "assets/figure.glb", "moves": {"wave": "Wave"}, "body": "moving", "fields": {"greeted": false, "busy": 0, "pace": 0.0, "from": 0.0, "to": 0.0}},
+    "meadow": {"shape": "box 90 2 22", "color": "#5f7040", "pattern": "grass", "rough": 1, "body": "fixed"},
+    "path": {"shape": "box 3 2 22", "color": "#9a8a74", "pattern": "cobbles", "rough": 0.9, "body": "fixed"},
+    "brook": {"shape": "box 90 .4 2.2", "color": "#2f5a62", "pattern": "water", "rough": 0.08, "body": "trigger"},
+    "bed": {"shape": "box 90 .4 2.2", "color": "#6b5f4c", "rough": 1, "body": "fixed"},
+    "tree": {"shape": "cylinder .3 6", "body": "fixed", "color": "#5d7038", "parts": [
+      {"shape": "cylinder .2 3", "at": [0, -1.5, 0], "color": "#5a4332", "pattern": "grain"},
+      {"shape": "rock 3.4 2.6 3.2", "at": [0, 1, 0], "pattern": "grass"},
+      {"shape": "rock 2.4 2 2.3", "at": [0.9, 2.1, 0.3], "pattern": "grass"},
+      {"shape": "rock 2.2 1.8 2.4", "at": [-0.9, 1.9, -0.4], "pattern": "grass"}]},
+    "fence": {"shape": "box 4 .9 .12", "color": "#8a6a4a", "pattern": "grain", "rough": 0.9, "body": "fixed", "parts": [
+      {"shape": "box .12 .9 .12", "at": [-1.9, 0, 0], "copies": 3, "step": [1.9, 0, 0]},
+      {"shape": "box 4 .1 .05", "at": [0, -0.1, 0.08], "copies": 2, "step": [0, 0.38, 0]}]},
+    "lamp": {"shape": "cylinder .1 2.6", "color": "#ffbf70", "light": 5, "body": "fixed", "parts": [
+      {"shape": "cylinder .05 2.3", "at": [0, -0.15, 0], "color": "#26262a", "metal": 0.8, "glow": 0},
+      {"shape": "box .2 .28 .2", "at": [0, 1.12, 0], "glow": 2},
+      {"shape": "cone .2 .16", "at": [0, 1.34, 0], "color": "#26262a", "metal": 0.8, "glow": 0}]},
+    "house": {"shape": "box 7 3.4 5", "color": "#cfc0a4", "rough": 0.95, "body": "fixed", "parts": [
+      {"shape": "box 7 3.4 5", "pattern": "grain"},
+      {"shape": "roof 7.8 2.4 6", "at": [0, 2.9, 0], "color": "#8a4434", "pattern": "shingles"},
+      {"shape": "box 1.3 2.3 .1", "at": [0, -0.55, 2.5], "color": "#5a3a28", "pattern": "planks"},
+      {"shape": "box 1.1 1 .1", "at": [-2.2, 0.1, 2.5], "color": "#ffc680", "glow": 1.2, "copies": 2, "step": [4.4, 0, 0]},
+      {"shape": "box 1.3 .1 .2", "at": [-2.2, -0.45, 2.55], "color": "#5a3a28", "copies": 2, "step": [4.4, 0, 0]}]},
+    "door": {"shape": "box 1.6 2 .8", "body": "trigger", "opacity": 0},
+    "boulder": {"shape": "rock 1.5 1 1.3", "color": "#8d8a84", "pattern": "grain", "rough": 1, "body": "fixed"},
+    "hill": {"shape": "dome 90", "color": "#5a6b44", "pattern": "grass", "rough": 1, "body": "none"}
+  },
+  "levels": {"evening": [
+    {"kind": "meadow", "at": [0, -1.03, 0]}, {"kind": "path", "at": [0, -1, 0]},
+    {"kind": "meadow", "at": [0, -1.03, -24.2]}, {"kind": "path", "at": [0, -1, -24.2]},
+    {"kind": "brook", "at": [0, -0.7, -12.1]}, {"kind": "bed", "at": [0, -1.4, -12.1]},
+    {"kind": "walker", "at": [0.3, 0.9, 4]},
+    {"kind": "neighbor", "at": [-1.1, 0.91, -1.5], "turn": 40, "color": "#ffe08a"},
+    {"kind": "neighbor", "at": [2.3, 0.91, -6.5], "turn": -90, "color": "#bcd8ff", "pace": 1.1, "from": -2.6, "to": 2.6},
+    {"kind": "neighbor", "at": [-1.2, 0.91, -19], "turn": 90, "color": "#d2f5b4", "pace": 3.2, "from": -6, "to": 5},
+    {"kind": "tree", "at": [-5.5, 3, -2]}, {"kind": "tree", "at": [6.5, 3, -5], "turn": 70, "size": 1.2, "color": "#68783a"},
+    {"kind": "tree", "at": [-7.5, 3, -9], "turn": 150, "size": 1.3, "color": "#54683a"}, {"kind": "tree", "at": [7, 3, -18], "turn": 210},
+    {"kind": "tree", "at": [-6.5, 3, -24], "turn": 260, "size": 1.1, "color": "#707c3c"}, {"kind": "tree", "at": [9, 3, -29], "turn": 20, "size": 1.4},
+    {"kind": "tree", "at": [-11, 3, -33], "turn": 300, "size": 1.5},
+    {"kind": "fence", "at": [-4, 0.42, 2.6]}, {"kind": "fence", "at": [-8, 0.42, 2.6]}, {"kind": "fence", "at": [4.2, 0.42, 1]}, {"kind": "fence", "at": [8.2, 0.42, 1]},
+    {"kind": "fence", "at": [5.6, 0.42, -27]}, {"kind": "fence", "at": [-5.6, 0.42, -27]},
+    {"kind": "lamp", "at": [4.3, 1.3, -3.4]}, {"kind": "lamp", "at": [-1.9, 1.3, -10]}, {"kind": "lamp", "at": [4.3, 1.3, -15.5]}, {"kind": "lamp", "at": [-1.9, 1.3, -23]},
+    {"kind": "boulder", "at": [3.2, 0.2, -10.4], "turn": 40}, {"kind": "boulder", "at": [-3.6, 0.1, -14], "turn": 140, "size": 0.8},
+    {"kind": "house", "at": [0, 1.68, -32]}, {"kind": "door", "at": [0, 1, -29.1]},
+    {"kind": "hill", "at": [-80, -30, -190]}, {"kind": "hill", "at": [50, -38, -200]}, {"kind": "hill", "at": [170, -25, -220]}, {"kind": "hill", "at": [-190, -20, -230]}
+  ]},
+  "hud": [{"text": "greeted {greeted} / 3", "at": "top left"}, {"text": "{hint}", "at": "bottom"}],
+  "end": {"won": "Home", "lost": "Wet feet"}
+}

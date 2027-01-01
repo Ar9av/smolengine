@@ -94,20 +94,20 @@ function prepare() {
     shadow: ['shadow_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
     blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], rect: ['rect_vs', 'rect_fs'],
   }).map(([name, parts]) => [name, program(...parts)]));
-  buffers = Object.fromEntries(['corners', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
+  buffers = Object.fromEntries(['corners', 'holds', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
   shadow = texture(gl.DEPTH_COMPONENT32F, SHADOW, SHADOW, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
   shadowFrame = frame(null, shadow);
   size = [0, 0];
 
-  const [corners, cornerCount, indices, indexCount, side, count, ...pictures] = list(engine.shapes());
+  const [corners, cornerCount, indices, indexCount, side, count, color, relief, holds, ...room] = list(engine.shapes());
   // The textures of the game, all of one size: first at full size, then half as large, down to one pixel.
   layers = [gl.SRGB8_ALPHA8, gl.RGBA8].map((format, i) => {
     const t = gl.createTexture(), sharp = gl.getExtension('EXT_texture_filter_anisotropic');
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(side) + 1, format, side, side, count);
-    for (let level = 0, at = pictures[i], s = side; s; level++, at += s * s * 4 * count, s >>= 1) {
+    for (let level = 0, at = [color, relief][i], s = side; s; level++, at += s * s * 4 * count, s >>= 1) {
       gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, 0, s, s, count, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, at, s * s * 4 * count));
     }
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -119,6 +119,13 @@ function prepare() {
   gl.bindBuffer(gl.ARRAY_BUFFER, buffers.corners);
   gl.bufferData(gl.ARRAY_BUFFER, f32(corners, cornerCount), gl.STATIC_DRAW);
   [[0, 3, 0], [1, 3, 12], [6, 4, 24], [7, 4, 40], [8, 2, 56]].forEach(([place, n, at]) => { gl.enableVertexAttribArray(place); gl.vertexAttribPointer(place, n, gl.FLOAT, false, 64, at); });
+  // The bones of each corner of a figure, and how much each holds it. One picture has all bones: a line for each figure.
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffers.holds);
+  gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(engine.memory.buffer, holds, cornerCount / 2), gl.STATIC_DRAW);
+  [9, 10].forEach((place) => gl.enableVertexAttribArray(place));
+  gl.vertexAttribIPointer(9, 4, gl.UNSIGNED_BYTE, 8, 0);
+  gl.vertexAttribPointer(10, 4, gl.UNSIGNED_BYTE, true, 8, 4);
+  bones = { texture: texture(gl.RGBA32F, 3 * Math.max(1, room[0]), Math.max(1, room[1]), gl.NEAREST), wide: 3 * room[0] };
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.indices);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, u32(indices, indexCount), gl.STATIC_DRAW);
   [2, 3, 4, 5].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); });
@@ -131,7 +138,7 @@ function prepare() {
   bounced = -1;
 }
 
-let layers, bounces, bounced, many, light, bright, bloom, picture, deep, noisy, corners;
+let layers, bones, bounces, bounced, many, light, bright, bloom, picture, deep, noisy, corners;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
@@ -181,7 +188,7 @@ function draw() {
   const box = canvas.getBoundingClientRect(), dots = Math.min(2, devicePixelRatio || 1);
   const [wide, high] = [box.width, box.height].map((n) => Math.max(1, Math.round(n * dots)));
   resize(wide, high);
-  const [globals, globalCount, things, thingCount, rects, rectCount, clear, ...rest] = list(engine.draw(wide, high));
+  const [globals, globalCount, things, thingCount, rects, rectCount, pose, poseCount, clear, ...rest] = list(engine.draw(wide, high));
   // The light that bounces changes only with the level. Styles without it get one dark point.
   const [level, x, y, z, at] = list(engine.bounces());
   gl.activeTexture(gl.TEXTURE8);
@@ -195,6 +202,8 @@ function draw() {
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffers.globals);
   fill(gl.ARRAY_BUFFER, 'rects', rects, rectCount * 12);
   fill(gl.ARRAY_BUFFER, 'things', things, thingCount);
+  put(10, bones.texture);
+  if (poseCount) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, bones.wide, poseCount / 4 / bones.wide, gl.RGBA, gl.FLOAT, f32(pose, poseCount));
 
   // The last draws can be seen through, and each has its glow after all of them.
   const count = (rest.length - clear) / 4, solid = count - clear;

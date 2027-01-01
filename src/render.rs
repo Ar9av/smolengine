@@ -74,6 +74,9 @@ pub struct Renderer {
     sky_group: BindGroup,
     shapes: Shapes,
     corners: Buffer,
+    holds: Buffer,
+    /// How the bones of all figures stand in this picture.
+    bones: Texture,
     indices: Buffer,
     things: Buffer,
     rects: Buffer,
@@ -163,6 +166,28 @@ fn bounces(d: &Device, queue: &Queue, all: Option<&Bounce>) -> TextureView {
     t.create_view(&Default::default())
 }
 
+/// Room for how the bones stand.
+fn bones(d: &Device, [wide, high]: [usize; 2]) -> Texture {
+    let size = (wide.max(1) as u32 * 3, high.max(1) as u32);
+    let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    d.create_texture(&TextureDescriptor {
+        label: None,
+        size: Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba32Float,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn shadow_group(d: &Device, pipe: &RenderPipeline, globals: &Buffer, bones: &Texture) -> BindGroup {
+    let bones = bones.create_view(&Default::default());
+    group(d, pipe, &[(0, globals.as_entire_binding()), (10, BindingResource::TextureView(&bones))])
+}
+
 fn buffer(d: &Device, size: usize, usage: BufferUsages) -> Buffer {
     let size = size.max(64).next_multiple_of(4) as u64;
     d.create_buffer(&BufferDescriptor { label: None, size, usage: usage | BufferUsages::COPY_DST, mapped_at_creation: false })
@@ -200,12 +225,17 @@ impl Renderer {
             step_mode: VertexStepMode::Instance,
             attributes: &vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4],
         };
+        let hold = VertexBufferLayout {
+            array_stride: 8,
+            step_mode: VertexStepMode::Vertex,
+            attributes: &vertex_attr_array![9 => Uint8x4, 10 => Unorm8x4],
+        };
         let rect = VertexBufferLayout {
             array_stride: 48,
             step_mode: VertexStepMode::Instance,
             attributes: &vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
         };
-        let solid = [Some(corner), Some(thing)];
+        let solid = [Some(corner), Some(thing), Some(hold)];
         let flat = [Some(rect)];
         let make = |vs: &str,
                     fs: Option<&str>,
@@ -281,13 +311,16 @@ impl Renderer {
             anisotropy_clamp: 8,
             ..linear
         });
-        let shadow_group = group(&device, &shadow_pipe, &[(0, globals.as_entire_binding())]);
+        let bones = bones(&device, [0; 2]);
+        let shadow_group = shadow_group(&device, &shadow_pipe, &globals, &bones);
         let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
         let no_bounces = bounces(&device, &queue, None);
         let mut r = Self {
             corners: empty(BufferUsages::VERTEX),
+            holds: empty(BufferUsages::VERTEX),
+            bones,
             indices: empty(BufferUsages::INDEX),
             things: empty(BufferUsages::VERTEX),
             rects: empty(BufferUsages::VERTEX),
@@ -340,6 +373,10 @@ impl Renderer {
         self.bounces.0 = None;
         let (corners, indices) = (&self.shapes.corners, &self.shapes.indices);
         self.corners = buffer(&self.device, corners.len() * 4, BufferUsages::VERTEX);
+        self.holds = buffer(&self.device, self.shapes.holds.len() * 8, BufferUsages::VERTEX);
+        self.queue.write_buffer(&self.holds, 0, self.shapes.holds.as_flattened());
+        self.bones = bones(&self.device, self.shapes.bones);
+        self.shadow_group = shadow_group(&self.device, &self.shadow_pipe, &self.globals, &self.bones);
         self.indices = buffer(&self.device, indices.len() * 4, BufferUsages::INDEX);
         self.queue.write_buffer(&self.corners, 0, bytemuck::cast_slice(corners));
         self.queue.write_buffer(&self.indices, 0, bytemuck::cast_slice(indices));
@@ -366,8 +403,10 @@ impl Renderer {
         };
         // What all surfaces need for their light.
         let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
+        let bones = self.bones.create_view(&Default::default());
         let lit = [
             (0, self.globals.as_entire_binding()),
+            (10, BindingResource::TextureView(&bones)),
             (1, BindingResource::TextureView(&self.shadow)),
             (2, BindingResource::Sampler(&self.compare)),
             (5, color),
@@ -375,7 +414,7 @@ impl Renderer {
             (8, BindingResource::TextureView(&self.bounces.1)),
             (6, relief),
         ];
-        let lit_simply = lit[..6].to_vec();
+        let lit_simply = lit[..7].to_vec();
         self.canvas = Some(Canvas {
             size,
             light_many: make(size, LIGHT, SAMPLES, TextureUsages::empty()),
@@ -435,6 +474,12 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.things, 0, bytemuck::cast_slice(&p.things));
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&p.globals));
+        if !p.bones.is_empty() {
+            let wide = self.shapes.bones[0] as u32;
+            let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide * 48), rows_per_image: None };
+            let size = Extent3d { width: wide * 3, height: p.bones.len() as u32 / (wide * 12), depth_or_array_layers: 1 };
+            self.queue.write_texture(self.bones.as_image_copy(), bytemuck::cast_slice(&p.bones), layout, size);
+        }
         if self.rects.size() < p.rects.len() as u64 * 48 {
             self.rects = buffer(&self.device, p.rects.len() * 96, BufferUsages::VERTEX);
         }
@@ -445,6 +490,7 @@ impl Renderer {
         let all = |pass: &mut RenderPass| {
             pass.set_vertex_buffer(0, self.corners.slice(..));
             pass.set_vertex_buffer(1, self.things.slice(..));
+            pass.set_vertex_buffer(2, self.holds.slice(..));
             pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             for (kind, which) in &p.draws {
                 pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, which.clone());

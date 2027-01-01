@@ -1,6 +1,7 @@
 //! The simulation. `World` is a plain value: copy it to take a snapshot, put the copy back to rewind.
 //! Same build, same start and same keys give exactly the same world.
 
+use crate::figure::Motion;
 use crate::mesh;
 use crate::play::Keys;
 use crate::rules::{Rules, Shared};
@@ -267,6 +268,8 @@ pub struct Thing {
     /// When it last flashed, and when and to which height it was squashed. Only to be seen.
     pub flash: Option<u32>,
     pub squash: Option<(u32, f32)>,
+    /// Which movement of its model it shows. Only to be seen.
+    pub motion: Motion,
     /// If it looks different from its kind.
     pub paint: Option<Paint>,
     body: Option<RigidBodyHandle>,
@@ -405,6 +408,7 @@ impl World {
             glide: None,
             flash: None,
             squash: None,
+            motion: Motion::new(id, turn, game.kinds[kind].figure.as_ref()),
             paint: None,
             body: None,
         };
@@ -491,6 +495,16 @@ impl World {
         for i in 0..self.things.len() {
             if self.things[i].alive && game.kinds[self.things[i].kind].body == Body::Character {
                 self.walk(i, game, shapes);
+            }
+        }
+        for t in self.things.iter_mut().filter(|t| t.alive) {
+            let kind = &game.kinds[t.kind];
+            if let Some(figure) = &kind.figure {
+                let size = t.paint.unwrap_or(kind.paint).looks[3].max(0.01);
+                let flies = kind.body == Body::Character && !t.grounded;
+                let flies = flies.then_some(t.vel[1].abs() > game.gravity * 0.1);
+                let speed = if kind.body == Body::Character { t.motion.speed } else { libm::hypotf(t.vel[0], t.vel[2]) };
+                t.motion.step(figure, self.tick, t.turn, speed / size, flies);
             }
         }
         was
@@ -612,6 +626,9 @@ impl World {
             }
         }
         t.at = pose.translation.into();
+        // Its own steps, not those of a lift, and none at a wall.
+        let own = (pose.translation - from.translation) / DT - ride;
+        t.motion.speed = libm::hypotf(own.x, own.z);
         let id = ground.map(|c| physics.colliders[c].user_data as u32);
         let lift = id.and_then(|id| find(&self.things, id)).map_or(0.0, |n| self.things[n].vel[1].max(0.0));
         let t = &mut self.things[i];
@@ -746,6 +763,8 @@ pub enum What {
     Burst(usize),
     Flash(usize),
     Squash(usize),
+    /// The kind, and the movement.
+    Act(usize, String),
     Shake,
     Created(usize),
     Removed(usize),

@@ -1,0 +1,1 @@
+{ "input": "hold up 130; tap wave; wait 85; hold up 190; tap wave; wait 85; hold up,run 77; hold up,run,jump 20; hold up,run 100; tap wave; wait 130; hold up,run 90; hold up 120", "until": "won" }

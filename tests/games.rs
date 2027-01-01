@@ -4,7 +4,7 @@ use smolengine::world::Game;
 use std::{fs, rc::Rc};
 
 /// A mistake for each game that an agent could make, and that a winning play must notice.
-const BREAK: [(&str, &str, &str); 9] = [
+const BREAK: [(&str, &str, &str); 10] = [
     ("biplane", "g.far >= g.goal", "g.far >= g.goal * 2"),
     ("blocks", "g.lines += 1", "g.lines += 0"),
     ("lanes", "me.lane = to;", "me.lane = 0;"),
@@ -12,6 +12,7 @@ const BREAK: [(&str, &str, &str); 9] = [
     ("marble", "x * me.top", "-x * me.top"),
     ("pier", "x * me.top", "-x * me.top"),
     ("starter", "score += 1", "score += 0"),
+    ("stroll", "g.greeted += 1", "g.greeted += 0"),
     ("topple", "* me.power;", "* 5;"),
     ("two-friends", "me.low + 3", "me.low + 0.5"),
 ];
@@ -30,10 +31,13 @@ fn every_game_is_won_lost_and_breaks_loudly() {
             s.spawn(move || {
                 let read = |f: &str| fs::read_to_string(format!("games/{name}/{f}")).unwrap();
                 let (json, rules) = (read("game.json"), read("game.rhai"));
-                let game = Rc::new(Game::parse(&json, &rules).unwrap());
+                let load = |f: &str| fs::read(format!("games/{name}/{f}")).map_err(|e| e.to_string());
+                let open = |rules: &str| Rc::new(Game::open(&json, rules, &load).unwrap());
+                let game = open(&rules);
                 let plays = ["win", "lose"].map(|p| (p.to_string(), read(&format!("plays/{p}.json"))));
                 let said = check_game(&game, &plays).unwrap().to_string();
-                assert!(!said.contains("note:"), "{name}: {said}");
+                // Which movements a model has is no mistake.
+                assert!(!said.lines().any(|l| l.starts_with("note:") && !l.contains("idle is")), "{name}: {said}");
                 let [win, lose] = plays.map(|(p, text)| Play::parse(&p, &text).unwrap());
                 let (won, lost) = (play(&game, &win).unwrap(), play(&game, &lose).unwrap());
                 assert!(won.failures.is_empty() && won.result.starts_with("won"), "{name}: {} {:?}", won.result, won.failures);
@@ -44,7 +48,7 @@ fn every_game_is_won_lost_and_breaks_loudly() {
                     lost.failures
                 );
                 assert!(rules.contains(from), "{name}: {from}");
-                let broken = Rc::new(Game::parse(&json, &rules.replace(from, to)).unwrap());
+                let broken = open(&rules.replace(from, to));
                 assert!(!play(&broken, &win).unwrap().failures.is_empty(), "{name}: `{to}` was not noticed");
             });
         }

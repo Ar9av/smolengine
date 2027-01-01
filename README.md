@@ -16,7 +16,7 @@ Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agent
 - **Say the result, not the numbers.** `jump(me, "jump", 1.6)` rises exactly 1.6 units and forgives a press that is 0.1 s early or late. Then `play` measures what really happened: `player jumped at tick 50 from (2.17, 0.81, 0): rose 1.6, crossed 3.25, landed on floor at tick 88, 1 higher`.
 - **Mistakes are loud.** A misspelled field, action or rule is an error that says what you probably meant.
 - **Few calls, small guide.** An agent gets three tools: `guide`, `check` and `play`. It edits files the way it already does.
-- **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. The winning plays of all games below but the starter were found like this.
+- **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. The winning plays of all games below but the starter and stroll were found like this. In stroll it did not find the running jump over the brook at the right moment within 90 seconds.
 - **Questions have tools.** `--why score` names the rule that changed a number, `--vary player.jump=1.2,1.6` compares values, and `--feel` tells which keys answer late and what happens without a sound.
 - **Small is tested.** Package count and guide length have limits that fail `cargo test`. Program size, memory and speed have limits that fail [tests/limits.sh](tests/limits.sh).
 - **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one 5 MB file to copy, and a play ends in exactly the same world there as on a Mac or on the web.
@@ -64,7 +64,7 @@ smolengine export games/last-light page --web
 smolengine share games/last-light --at https://example.com/page/
 ```
 
-The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 3,000 characters. A game with photographed surfaces is too large for that, but not for the folder: `export --web` makes its pictures smaller by itself. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
+The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 3,000 characters, and [stroll](games/stroll) with a figure that walks 25,000. A game with photographed surfaces is too large for that, but not for the folder: `export --web` makes its pictures smaller by itself, and leaves out movements of models that the game does not use. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
 
 A link can come from a stranger: a game cannot reach the page, your files or the network, and has limits for memory. One that computes without end can still make its tab hang until you close it.
 
@@ -79,7 +79,7 @@ Only keys travel, because worlds with the same keys end the same everywhere. Any
 
 ## The games
 
-Each is two text files. They are different on purpose, to find out what the engine cannot do.
+Each is two text files, and stroll has a model as well. They are different on purpose, to find out what the engine cannot do.
 
 | Game | What it tries |
 |---|---|
@@ -89,6 +89,7 @@ Each is two text files. They are different on purpose, to find out what the engi
 | [topple](games/topple) | Aiming at towers that really fall. Slow to search: `find` needs `--seconds 300` here |
 | [marble](games/marble) | Rolling, where stopping takes time |
 | [blocks](games/blocks) | A grid without any physics |
+| [stroll](games/stroll) | A person who walks, runs, jumps and waves, and neighbors who wave back |
 | [pier](games/pier) | Close to real: sky, water, worn wood and stone, without a single picture file |
 | [two-friends](games/two-friends) | Two players who need each other, on one keyboard or on two computers |
 | [starter](games/starter) | The smallest one, to copy |
@@ -102,7 +103,7 @@ Unreal was not installed or run for this table: its numbers come from the linked
 | | Smolengine | Unreal Engine 5.9 |
 |---|---|---|
 | Looks | One sun with shadows, a few lamps, patterns and PNG pictures. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
-| What it can do | Small 3D games of simple shapes and still models | **Far more**: a full editor, animated characters, large worlds, consoles, a store with ready-made things |
+| What it can do | Small 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act | **Far more**: a full editor, characters whose feet find the ground and whose faces move, large worlds, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.1 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
 | Making the web page | 34 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
@@ -139,6 +140,8 @@ A game has 16.7 ms for each tick and its picture.
 | First picture at 10 Mbit/s | 1.2 s | 1.3 s | 3.2 s |
 | A tick and its picture at 1920 x 1080 | 2.9 ms | 9.0 ms | 8.4 ms |
 | Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 42 MB |
+
+A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 70 KB.
 
 Light that bounces and mirrors together add about 3 ms to each picture of the pier. The light also takes about 0.13 s at the start of each level.
 
@@ -178,6 +181,7 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 | [bounce.rs](src/bounce.rs) | Light that bounces: what comes back from a level, seen from up to 6,000 points in it |
 | [picture.rs](src/picture.rs) | What to draw, for the window and the browser alike |
 | [model.rs](src/model.rs) | Reads `.glb` models |
+| [figure.rs](src/figure.rs) | Bones and movements: which one a thing shows, in step with the ground |
 | [describe.rs](src/describe.rs) | The world in words |
 | [render.rs](src/render.rs), [shader.wgsl](src/shader.wgsl), [text.rs](src/text.rs) | Draws a world: shadows, glow, fog, lights, patterns, text and labels. Every shader is built before the first frame |
 | [film.rs](src/film.rs) | A play as one picture |
@@ -187,9 +191,9 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 5.02 MB | 6 MB |
-| Linux program, one file | 4.6 MB | 6 MB |
-| Web build, gzipped | 1.31 MB | 1.5 MB |
+| Mac program, stripped | 5.07 MB | 6 MB |
+| Linux program, one file | 4.7 MB | 6 MB |
+| Web build, gzipped | 1.34 MB | 1.5 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |

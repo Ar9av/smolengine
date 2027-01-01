@@ -240,7 +240,8 @@ fn a_link_holds_the_whole_game() {
         assert!(small.len() < json.len() && few.len() <= rules.len());
         for name in ["win", "lose"] {
             let ends = |json: &str, rules: &str| {
-                let game = std::rc::Rc::new(smolengine::world::Game::parse(json, rules).unwrap());
+                let load = |file: &str| std::fs::read(folder.join(file)).map_err(|e| e.to_string());
+                let game = std::rc::Rc::new(smolengine::world::Game::open(json, rules, &load).unwrap());
                 let play = smolengine::run::Play::parse(name, &text(&format!("plays/{name}.json"))).unwrap();
                 smolengine::run::play(&game, &play).unwrap().hash
             };

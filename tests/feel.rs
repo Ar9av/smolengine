@@ -1,6 +1,7 @@
 //! Effects, soft moves, models, buttons, and the report about how a game feels.
 
 use smolengine::feel::feel;
+use smolengine::figure::Motion;
 use smolengine::live::Live;
 use smolengine::play::Keys;
 use smolengine::run::{Play, check_game, play};
@@ -205,6 +206,190 @@ fn a_model_fills_its_shape_and_changes_nothing_else() {
     let flat = Rc::new(with_model(&glb([4.0, 1.0, 4.0], ""), "assets/ship.glb").unwrap());
     let said = check_game(&flat, &[]).unwrap();
     assert!(said.contains("\"box 2 0.5 2\" fits it"), "{said}");
+}
+
+/// A `.glb` with a box 1 wide and 2 high. Its upper half hangs on a bone in the middle, which bends to the side by 90 degrees in
+/// one second, and for `Wave` the other way. A cube stands on the middle bone without a skin.
+fn bending(how: &str) -> Vec<u8> {
+    let bytes = |all: &[f32]| all.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+    let corner = |i: usize| [(i & 1) as f32, (i >> 1 & 1) as f32 * 2.0, (i >> 2) as f32];
+    let corners: Vec<f32> = (0..8).flat_map(corner).collect();
+    let sides: [u16; 36] =
+        [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
+    let joints: Vec<u8> = (0..8).flat_map(|i| [(i >> 1 & 1) as u8, 0, 0, 0]).collect();
+    let moved = |y: f32| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, y, 0.0, 1.0];
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let turned = |z: f32| bytes(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, z, half]);
+    let data: [(Vec<u8>, usize, usize, &str); 8] = [
+        (bytes(&corners), 5126, 8, "VEC3"),
+        (sides.iter().flat_map(|i| i.to_le_bytes()).collect(), 5123, 36, "SCALAR"),
+        (joints, 5121, 8, "VEC4"),
+        (bytes(&[1.0, 0.0, 0.0, 0.0].repeat(8)), 5126, 8, "VEC4"),
+        (bytes(&[moved(0.0), moved(-1.0)].concat()), 5126, 2, "MAT4"),
+        (bytes(&[0.0, 1.0]), 5126, 2, "SCALAR"),
+        (turned(half), 5126, 2, "VEC4"),
+        (turned(-half), 5126, 2, "VEC4"),
+    ];
+    let (mut views, mut lists, mut all) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, (part, kind, count, shape)) in data.iter().enumerate() {
+        views.push(format!(r#"{{ "buffer": 0, "byteOffset": {}, "byteLength": {} }}"#, all.len(), part.len()));
+        lists.push(format!(r#"{{ "bufferView": {i}, "componentType": {kind}, "count": {count}, "type": "{shape}" }}"#));
+        all.extend(part);
+    }
+    let clip = |name: &str, out: usize| {
+        format!(
+            r#"{{ "name": "{name}", "channels": [{{ "sampler": 0, "target": {{ "node": 2, "path": "rotation" }} }}],
+            "samplers": [{{ "input": 5, "output": {out}, "interpolation": "{how}" }}] }}"#
+        )
+    };
+    let mut text = format!(
+        r#"{{ "scenes": [{{ "nodes": [0, 1] }}], "nodes": [{{ "mesh": 0, "skin": 0, "translation": [50, 9, 0] }},
+            {{ "children": [2] }}, {{ "translation": [0, 1, 0], "children": [3] }}, {{ "mesh": 1, "scale": [0.5, 0.25, 0.5] }}],
+        "meshes": [{{ "primitives": [{{ "attributes": {{ "POSITION": 0, "JOINTS_0": 2, "WEIGHTS_0": 3 }}, "indices": 1 }}] }},
+            {{ "primitives": [{{ "attributes": {{ "POSITION": 0 }}, "indices": 1 }}] }}],
+        "skins": [{{ "joints": [1, 2], "inverseBindMatrices": 4 }}], "animations": [{}, {}],
+        "buffers": [{{ "byteLength": {} }}], "bufferViews": [{}], "accessors": [{}] }}"#,
+        clip("Idle", 6),
+        clip("Wave", 7),
+        all.len(),
+        views.join(","),
+        lists.join(",")
+    );
+    while !text.len().is_multiple_of(4) {
+        text.push(' ');
+    }
+    let word = |n: usize| (n as u32).to_le_bytes();
+    let long = 28 + text.len() + all.len();
+    [b"glTF", &word(2)[..], &word(long), &word(text.len()), b"JSON", text.as_bytes(), &word(all.len()), b"BIN\0", &all].concat()
+}
+
+fn with_moves(bytes: &[u8], moves: &str) -> Result<Game, Vec<String>> {
+    let kinds = format!(r#", "ship": {{ "shape": "box 2 2 2", "model": "a.glb", "body": "fixed", "moves": {{ {moves} }} }}"#);
+    Game::open(&json(&kinds, r#"{ "kind": "ship", "at": [0, 1, 0] }"#), "", &|_| Ok(bytes.to_vec()))
+}
+
+/// Where each corner is after so many ticks.
+fn stands(g: &Game, ticks: u32, act: bool) -> Vec<[f32; 3]> {
+    let kind = g.kinds.iter().find(|k| k.name == "ship").unwrap();
+    let (figure, mut m, mut rows) = (kind.figure.as_ref().unwrap(), Motion::new(0, 0.0, kind.figure.as_ref()), Vec::new());
+    if act {
+        m.act(figure, figure.moves.len() - 1, true, 1);
+    }
+    (1..=ticks).for_each(|tick| m.step(figure, tick, 0.0, 0.0, None));
+    figure.pose(&m, 1000, 0, &mut rows);
+    let row = |v: [f32; 3], r: &[f32]| v[0] * r[0] + v[1] * r[1] + v[2] * r[2] + r[3];
+    let part = |v, hold: &[u8; 8], n: usize, side: usize| {
+        row(v, &rows[hold[n] as usize * 12 + side * 4..][..4]) * f32::from(hold[n + 4]) / 255.0
+    };
+    let corner = |v, hold: &[u8; 8]| [0, 1, 2].map(|side| (0..4).map(|n| part(v, hold, n, side)).sum());
+    kind.mesh().vertices.iter().zip(figure.holds.iter()).map(|(v, hold)| corner(v.at, hold)).collect()
+}
+
+#[test]
+fn models_bend_as_their_file_says() {
+    let near = |now: &[[f32; 3]], x: f32, y: f32| {
+        now.iter().any(|v| (v[0] - x).abs() < 0.01 && (v[1] - y).abs() < 0.01 && (v[2].abs() - 0.5).abs() < 0.01)
+    };
+    let g = with_moves(&bending("LINEAR"), r#""wave": "Wave""#).unwrap();
+    // At first as high as its shape, and in its middle. The node of something with a skin does not count.
+    let first = stands(&g, 0, false);
+    assert!(near(&first, -0.5, -1.0) && near(&first, 0.5, 1.0) && near(&first, 0.0, 0.5), "{first:?}");
+    // After half a second by 45 degrees around the middle of its left side, which is at (-0.5, 0).
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let now = stands(&g, 30, false);
+    assert!(near(&now, -0.5, -1.0) && near(&now, -0.5 - half, half) && near(&now, -0.5, 2.0 * half), "{now:?}");
+    // The cube went along, and `wave` stays at its end.
+    assert!(near(&now, -0.5 - half * 0.5, half * 0.5), "{now:?}");
+    assert!(near(&stands(&g, 200, true), 0.5, 0.0) && near(&stands(&g, 200, true), 0.5, -1.0));
+    let steps = with_moves(&bending("STEP"), "").unwrap();
+    assert_eq!(stands(&steps, 30, false), stands(&steps, 0, false));
+    // Without what the game does not use, it is the same.
+    let light = smolengine::model::lighter(&bending("LINEAR"), &["Idle"].into()).unwrap();
+    assert_eq!(
+        stands(&with_moves(&light, "").unwrap(), 30, false),
+        stands(&with_moves(&bending("LINEAR"), "").unwrap(), 30, false)
+    );
+    // A movement without a name is used as well.
+    let mut nameless = bending("LINEAR");
+    let at = nameless.windows(6).position(|w| w == b"\"name\"").unwrap();
+    nameless[at + 1] = b'N';
+    let light_too = smolengine::model::lighter(&nameless, &[""].into()).unwrap();
+    assert_eq!(stands(&with_moves(&light_too, r#""idle": "0""#).unwrap(), 30, false), stands(&g, 30, false));
+    assert!(with_moves(&light, r#""wave": "Wave""#).unwrap_err()[0].contains("nothing that is drawn moves in it"));
+    let wrong = with_moves(&bending("LINEAR"), r#""wave": "Wove""#).unwrap_err().join("\n");
+    assert!(wrong.contains("did you mean \"Wave\""), "{wrong}");
+    // Small files that would take long.
+    let refused = |from: &str, to: &str, says: &str| {
+        let good = bending("LINEAR");
+        let end = 20 + u32::from_le_bytes(good[12..16].try_into().unwrap()) as usize;
+        let text = String::from_utf8(good[20..end].to_vec()).unwrap();
+        assert!(text.contains(from));
+        let text = text.replace(from, to);
+        let long = (text.len() as u32).to_le_bytes();
+        let said = with_moves(&[&good[..12], &long, b"JSON", text.as_bytes(), &good[end..]].concat(), "").unwrap_err();
+        assert!(said[0].contains(says), "{said:?}");
+    };
+    refused(r#""animations": ["#, &format!(r#""animations": [{}"#, "{},".repeat(1000)), "more than 1000 movements");
+    let matrices = r#""count": 2, "type": "MAT4""#;
+    refused(matrices, &matrices.replace('2', "256"), "more than 255 bones");
+    // Broken files may look odd or be refused, but nothing may break.
+    let good = bending("LINEAR");
+    for n in 0..good.len() {
+        assert!(with_moves(&good[..n], r#""wave": "Wave""#).is_err(), "cut at {n}");
+        let mut odd = good.clone();
+        odd[n] ^= 0x55;
+        let _ = with_moves(&odd, r#""wave": "Wave""#).map(|g| stands(&g, 30, true));
+        let _ = smolengine::model::lighter(&odd, &["Idle"].into());
+    }
+}
+
+#[test]
+fn a_short_press_does_not_make_a_figure_twitch() {
+    let g = with_moves(&bending("LINEAR"), r#""walk": "Wave""#).unwrap();
+    let kind = g.kinds.iter().find(|k| k.name == "ship").unwrap();
+    let (figure, mut m, mut last) = (kind.figure.as_ref().unwrap(), Motion::new(0, 0.0, kind.figure.as_ref()), Vec::new());
+    for tick in 1..60 {
+        // Walks for 6 ticks, stands for 3, walks again for 2.
+        m.step(figure, tick, 0.0, if (31..37).contains(&tick) || (40..42).contains(&tick) { 1.0 } else { 0.0 }, None);
+        let mut now = Vec::new();
+        figure.pose(&m, tick, 0, &mut now);
+        let far = now.iter().zip(&last).map(|(a, b): (&f32, &f32)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(far < 0.25, "tick {tick}: {far}");
+        last = now;
+    }
+}
+
+#[test]
+fn a_figure_walks_only_as_far_as_it_gets() {
+    let text = json("", r#"{ "kind": "hero", "at": [0, 0.8, 0] }, { "kind": "lift", "at": [2, 0.5, 0] }"#)
+        .replace("\"body\": \"character\"", "\"body\": \"character\", \"model\": \"a.glb\"");
+    let rules = "fn hero_tick(g, me) { me.vx = 2.0; }";
+    let game = Rc::new(Game::open(&text, rules, &|_| Ok(bending("LINEAR"))).unwrap());
+    let sim = Sim::new(&game, 1, 0).unwrap();
+    let speed = |ticks: u32| {
+        (0..ticks).for_each(|_| sim.step(Keys::default()).unwrap());
+        sim.world().things.iter().map(|t| t.motion.speed).fold(0.0, f32::max)
+    };
+    assert!((speed(10) - 2.0).abs() < 0.01);
+    assert!(speed(60) < 0.01, "a wall is in the way");
+}
+
+#[test]
+fn acting_changes_nothing_but_the_picture() {
+    let rules = |act: &str| format!("fn hero_tick(g, me) {{ me.vx = held(\"right\") * 4; {act} }}");
+    let game = |act: &str| {
+        let text = json("", HERO).replace("\"body\": \"character\"", "\"body\": \"character\", \"model\": \"a.glb\"");
+        let text = text.replace("\"model\": \"a.glb\"", "\"model\": \"a.glb\", \"moves\": { \"wave\": \"Wave\" }");
+        Game::open(&text, &rules(act), &|_| Ok(bending("LINEAR")))
+    };
+    let run = |act: &str| play(&Rc::new(game(act).unwrap()), &one("hold right 1s", 90)).unwrap();
+    let with = run("if tick() == 20 { act(me, \"wave\"); } if tick() == 50 { act(me, \"wave\", true); }");
+    assert_eq!(run("").hash, with.hash);
+    assert!(with.story.join("\n").contains("wave of hero at tick 20, 50"), "{:?}", with.story);
+    let said = check_game(&Rc::new(game("if tick() == 999 { act(me, \"wove\"); }").unwrap()), &[]).unwrap_err().join("\n");
+    assert!(said.contains("unknown movement \"wove\"") && said.contains("wave"), "{said}");
+    let plain = Rc::new(Game::parse(&json("", HERO), &rules("act(me, \"wave\");")).unwrap());
+    assert!(play(&plain, &one("", 5)).is_err(), "no model moves here");
 }
 
 /// A PNG with one pixel.

@@ -165,6 +165,11 @@ fn missing(kind: &Kind, name: &str) -> String {
     )
 }
 
+fn no_move(kind: &Kind, name: &str) -> String {
+    let known = kind.figure.iter().flat_map(|f| &f.moves).map(|m| m.0.as_str());
+    format!("{} (declare it in game.json under kinds.{}.moves)", unknown("movement", name, known), kind.name)
+}
+
 fn missing_game(game: &Game, name: &str) -> String {
     format!("{} (declare fields in game.json under game)", unknown("game field", name, game.fields.iter().map(|f| f.0.as_str())))
 }
@@ -417,6 +422,27 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.log(What::Squash(kind));
         Ok(())
     });
+    let act = |c: &Shared, m: Me, name: &str, stay: bool| -> Res<()> {
+        let kind = c.world.borrow().things[m.0].kind;
+        let k = &c.game.kinds[kind];
+        let Some(figure) = &k.figure else {
+            return Err(format!("{} cannot act: it has no \"model\" with movements", k.name).into());
+        };
+        let Some(which) = figure.moves.iter().position(|known| known.0 == name) else {
+            return Err(no_move(k, name).into());
+        };
+        {
+            let mut w = c.world.borrow_mut();
+            let now = w.tick;
+            w.things[m.0].motion.act(figure, which, stay, now);
+        }
+        c.log(What::Act(kind, name.into()));
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("act", move |m: Me, name: &str| act(&c, m, name, false));
+    let c = s.clone();
+    e.register_fn("act", move |m: Me, name: &str, stay: bool| act(&c, m, name, stay));
     let c = s.clone();
     e.register_fn("shake", move |far: Dynamic| -> Res<()> {
         let far = within("shake", &far, 0.0, 5.0)?;
@@ -757,12 +783,14 @@ enum Names {
     Sound,
     Kind,
     Level,
+    /// A movement of the thing before it.
+    Move,
     Any,
 }
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 25] = [
+const CALLS: [(&str, &str, &[Names]); 26] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -772,6 +800,7 @@ const CALLS: [(&str, &str, &[Names]); 25] = [
     ("burst", "burst(me)", &[Any]),
     ("flash", "flash(me)", &[Any]),
     ("squash", "squash(me, 0.6)", &[Any, Any]),
+    ("act", "act(me, \"wave\", true)", &[Any, Names::Move, Any]),
     ("shake", "shake(0.3)", &[Any]),
     ("glide", "glide(me, x, y, z, 1.5)", &[Any, Any, Any, Any, Any]),
     ("seek", "seek(me, other, 3)", &[Any, Any, Any]),
@@ -1040,8 +1069,8 @@ impl Reading<'_> {
             }
             return;
         };
-        // These two can also be called with one value less.
-        if args.len() != given && !(["look", "win"].contains(&name) && given + 1 == args.len()) {
+        // These can also be called with one value less.
+        if args.len() != given && !(["look", "win", "act"].contains(&name) && given + 1 == args.len()) {
             // Lists have their own `remove` and `all`, which take more.
             if !in_language(name) || given < args.len() {
                 self.out.push(line(at, format!("{name} takes {} values, not {given}: write {form}", args.len())));
@@ -1063,6 +1092,10 @@ impl Reading<'_> {
             Control => ("control", g.controls.iter().map(|c| c.0.as_str()).collect()),
             Sound => ("sound", g.sounds.iter().map(|s| s.0.as_str()).collect()),
             Names::Kind => ("kind", g.kind_names().collect()),
+            Names::Move => {
+                let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.0.as_str());
+                ("movement", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())
+            }
             Level => ("level", g.levels.iter().map(|l| l.0.as_str()).collect()),
         };
         if !known.contains(&text) {

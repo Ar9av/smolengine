@@ -26,6 +26,7 @@ const STAMP: u32 = stamp(&[
     include_bytes!("world.rs"),
     include_bytes!("mesh.rs"),
     include_bytes!("model.rs"),
+    include_bytes!("figure.rs"),
     include_bytes!("play.rs"),
     include_bytes!("live.rs"),
     include_bytes!("link.rs"),
