@@ -1,0 +1,1 @@
+{ "input": "", "ticks": 3000, "expect": ["next == 4 && wet == 0 && highest < 1 && afloat > 1 && afloat < 3"] }
