@@ -433,6 +433,34 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let hit = c.look(1, || c.world.borrow().ray(&c.game, &c.shapes, m.0, way));
         Ok(hit.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
     });
+    let map = |at: [f32; 3]| -> rhai::Map {
+        ["x", "y", "z"].into_iter().zip(at).map(|(n, v)| (n.into(), f64::from(v).into())).collect()
+    };
+    let c = s.clone();
+    e.register_fn("probe", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
+        let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
+        let hit = c.look(1, || c.world.borrow().probe(&c.game, &c.shapes, m.0, way));
+        Ok(hit.map_or(Dynamic::UNIT, |(i, at, faces, far)| {
+            let mut all = map(at);
+            all.extend([("thing".into(), Dynamic::from(Me(i))), ("normal".into(), map(faces).into())]);
+            all.insert("distance".into(), f64::from(far).into());
+            all.into()
+        }))
+    });
+    let around = |c: &Shared, m: Me, radius: Dynamic, kind: Option<usize>| -> Res<rhai::Array> {
+        let radius = within("around", &radius, 0.0, 1e6)?;
+        let mut all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| kind.is_none_or(|k| k == t.kind)));
+        c.steps.set(c.steps.get() + all.len() as u64 / 8);
+        let w = c.world.borrow();
+        // Of two that are equally close, the older one stays first.
+        all.sort_by(|a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
+        let many = all.len();
+        Shared::list(all, &format!("around finds {many} things: use a smaller distance"))
+    };
+    let c = s.clone();
+    e.register_fn("around", move |m: Me, radius: Dynamic| around(&c, m, radius, None));
+    let c = s.clone();
+    e.register_fn("around", move |m: Me, radius: Dynamic, kind: &str| around(&c, m, radius, Some(c.kind(kind)?)));
     // Each of these takes 2 at its end for the second player.
     let second = |player: i64| -> Res<usize> {
         if let 1 | 2 = player { Ok(player as usize - 1) } else { Err(format!("there are players 1 and 2, not {player}").into()) }
@@ -469,9 +497,6 @@ fn engine(s: &Rc<Shared>) -> Engine {
             })
         };
         spot(c, player).map_or_else(|| ahead(&c.world.borrow()), |s| s.0)
-    };
-    let map = |at: [f32; 3]| -> rhai::Map {
-        ["x", "y", "z"].into_iter().zip(at).map(|(n, v)| (n.into(), f64::from(v).into())).collect()
     };
     let c = s.clone();
     e.register_fn("spot", move || map(place(&c, 0)));
@@ -898,7 +923,8 @@ impl Rules {
         ast.statements().iter().for_each(|s| reading.walk(s, &roles));
         for name in reading.used.iter().filter(|u| {
             CALLS.iter().any(|c| c.0 == *u)
-                && !["count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees"].contains(&u.as_str())
+                && !["count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around"]
+                    .contains(&u.as_str())
         }) {
             reading.out.push(format!("{name}() is for rules, a question can only look"));
         }
@@ -1027,12 +1053,14 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 44] = [
+const CALLS: [(&str, &str, &[Names]); 46] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
     ("leap", "leap(1.6)", &[Any]),
     ("ray", "ray(me, 0, -2, 0)", &[Any, Any, Any, Any]),
+    ("probe", "probe(me, 0, -2, 0)", &[Any, Any, Any, Any]),
+    ("around", "around(me, 5, \"bat\")", &[Any, Any, Names::Kind]),
     ("aim", "aim(me)", &[Any, Any]),
     ("aimed", "aimed()", &[Any]),
     ("spot", "spot()", &[Any]),
@@ -1266,7 +1294,8 @@ impl Reading<'_> {
             // Maps have whatever keys the rules give them.
             None if self.maps => None,
             None | Some(Role::Thing) => {
-                let any = has(&game.fields) && owner.is_none();
+                // `probe` answers with these.
+                let any = owner.is_none() && (has(&game.fields) || ["thing", "normal", "distance"].contains(&name));
                 let anywhere = any || game.kinds.iter().any(|k| has(&k.fields)) || BUILT_IN.contains(&name) || in_language(name);
                 let known = game.kinds.iter().flat_map(|k| &k.fields).map(|f| f.0.as_str()).chain(BUILT_IN);
                 (!anywhere).then(|| {
@@ -1325,7 +1354,8 @@ impl Reading<'_> {
             return;
         };
         // These can also be called with one value less, and a joint without a place. The last one of aiming is the player.
-        let shorter = ["look", "win", "act", "sees", "aim", "aimed", "spot", "shoot"].contains(&name) && given + 1 == args.len()
+        let shorter = ["look", "win", "act", "sees", "aim", "aimed", "spot", "shoot", "around"].contains(&name)
+            && given + 1 == args.len()
             || name == "join" && given == 3;
         if args.len() != given && !shorter {
             // Lists have their own `remove` and `all`, which take more.

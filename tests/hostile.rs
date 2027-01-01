@@ -69,7 +69,9 @@ fn many_things_cannot_fill_the_memory_or_stop_time() {
     let said = open("box 490 1 490", 0.5, "").map(|game| game.levels[0].1.len());
     assert!(matches!(&said, Err(e) if e.contains("inside of each other")), "{said:?}");
     let start = std::time::Instant::now();
-    for rule in ["ray(me, 2000, 0, 0)", "blast(me, 1, 0)", "sees(me, nearest(me, \"a\"))"] {
+    for rule in
+        ["ray(me, 2000, 0, 0)", "probe(me, 2000, 0, 0)", "blast(me, 1, 0)", "around(me, 1)", "sees(me, nearest(me, \"a\"))"]
+    {
         let game = open("box .2 9 30", 1.0, &format!("for i in 0..20000 {{ {rule}; }}")).unwrap();
         let sim = Sim::new(&game, 1, 0).unwrap();
         let said = (0..30).find_map(|_| sim.step(Keys::default()).err());

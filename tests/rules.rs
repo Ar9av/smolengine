@@ -119,6 +119,26 @@ fn sight_ends_at_walls_and_at_the_side() {
 }
 
 #[test]
+fn probes_measure_and_a_look_around_sorts() {
+    let things = r#"{ "kind": "hero", "at": [0, 3, 0] }, { "kind": "flag", "at": [5, 3, 0] }, { "kind": "flag", "at": [-2, 3, 0] },
+        { "kind": "flag", "at": [9, 3, 0] }, { "kind": "ramp", "at": [0, 1, -8] }, { "kind": "flag", "at": [2, 3, 0] }"#;
+    let rules = r#"fn hero_start(g, me) {
+        let down = probe(me, 0, -9, 0);
+        let slope = probe(me, 0, -4, -8);
+        g.bag = [down.thing.kind, down.y, down.distance, down.normal.y, probe(me, 0, 9, 0) == (), slope.thing.kind, slope.normal.z > 0.1];
+        for f in around(me, 6, "flag") { g.bag.push(f.x); }
+        g.n = around(me, 2.5).len();
+    }"#;
+    let s = sim(things, rules);
+    run(&s, 1);
+    let bag = s.world().game[BAG].to_string();
+    assert_eq!(bag, "floor, 0, 3, 1, true, ramp, true, -2, 2, 5", "of two that are equally close, the older one is first");
+    assert_eq!(s.world().game[N].to_string(), "2");
+    let asked = s.rules.question("around(hero, 6, \"flag\").len() == 3 && probe(hero, 0, -9, 0).distance > 2").unwrap();
+    assert!(s.rules.is_true(&asked).unwrap());
+}
+
+#[test]
 fn timers_lists_and_kept_things() {
     let things =
         r#"{ "kind": "hero", "at": [0, 0.8, 0] }, { "kind": "flag", "at": [1, 0, 0] }, { "kind": "flag", "at": [5, 0, 0] }"#;
@@ -162,6 +182,9 @@ fn mistakes_say_what_to_write() {
     wrong("me.names = [[1]];", "no other lists");
     wrong("me.time = ();", "it holds a number, not nothing");
     wrong("while true { after(me, 1, \"late\"); } } fn hero_late(g, me) {", "already wait for their time");
+    wrong("let a = probe(me, 0, -2, 0).normel;", "normel");
+    wrong("around(me, 5, \"flog\");", "did you mean \"flag\"?");
+    wrong("around(me, -1);", "around takes a number from 0");
     wrong("every(0);", "every takes a number from 0.01");
     let long = r#"let l = []; l.pad(200, "0123456789"); me.names = l;"#;
     wrong(long, "has 2000 letters");

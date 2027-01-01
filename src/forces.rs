@@ -1,7 +1,7 @@
 //! What holds things together and moves them besides falling: joints and motors, wheels, water, blasts, and things that break.
 
 use crate::mesh;
-use crate::sim::{DT, Shapes, World};
+use crate::sim::{DT, Shapes, Thing, World};
 use crate::world::{Body, Game};
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 use rapier3d::math::{Pose, Rotation, Vector};
@@ -311,18 +311,26 @@ impl World {
         }
     }
 
-    /// Everything closer than `radius`. What is loose flies off, the faster the closer it is.
-    pub fn blast(&mut self, game: &Game, i: usize, radius: f32, speed: f32) -> Vec<usize> {
+    /// What is closer to `i` than `radius` and passes a test.
+    pub fn around(&self, game: &Game, i: usize, radius: f32, test: impl Fn(&Thing) -> bool) -> Vec<usize> {
         let from = Vector::from(self.things[i].at);
-        let solid = |t: &crate::sim::Thing| t.alive && game.kinds[t.kind].shape.is_some() && game.kinds[t.kind].land.is_none();
-        let near = |t: &crate::sim::Thing| Vector::from(t.at).distance(from) < radius;
+        let near = |t: &Thing| Vector::from(t.at).distance(from) < radius;
         let asleep = (0..game.kinds.len()).flat_map(|k| self.things.near(k, from.into()));
         let look = |many: usize| self.looked.set(self.looked.get() + many as u64);
         let asleep = asleep.inspect(|_| look(1)).filter(|s| s.0 < radius).inspect(|s| look(s.1.all.len()));
         let asleep = asleep.flat_map(|s| s.1.all.iter().map(|n| *n as usize));
         let all = self.things.awake().chain(asleep);
-        let mut all: Vec<usize> = all.filter(|n| *n != i && solid(&self.things[*n]) && near(&self.things[*n])).collect();
+        let mut all: Vec<usize> =
+            all.filter(|n| *n != i && self.things[*n].alive && test(&self.things[*n]) && near(&self.things[*n])).collect();
         all.sort_unstable();
+        all
+    }
+
+    /// Everything closer than `radius`. What is loose flies off, the faster the closer it is.
+    pub fn blast(&mut self, game: &Game, i: usize, radius: f32, speed: f32) -> Vec<usize> {
+        let from = Vector::from(self.things[i].at);
+        let solid = |t: &Thing| game.kinds[t.kind].shape.is_some() && game.kinds[t.kind].land.is_none();
+        let all = self.around(game, i, radius, solid);
         for n in &all {
             if !matches!(game.kinds[self.things[*n].kind].body, Body::Dynamic | Body::Soft) {
                 continue;

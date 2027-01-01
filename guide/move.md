@@ -50,6 +50,14 @@ fn guard_tick(g, me) {
 }
 ```
 
+`probe(me, x, y, z)` is a ray that tells more: `()`, or a map with the `thing` it met, the place `x`, `y`, `z`, which way the surface faces there as `normal`, and the `distance`. `around(me, 5, "bat")` is a list of the bats whose middle is less than 5 away, nearest first; without a kind, of all things.
+
+```
+let floor = probe(me, 0, -50, 0);
+if floor != () && floor.normal.y > 0.9 { create("shadow", floor.x, floor.y, floor.z); }
+for bat in around(me, 5, "bat") { bat.hp -= 1; }
+```
+
 `sees(me, p)` is true when nothing solid is between them, `sees(me, p, 90)` only within 90 degrees around where `me` looks.
 
 ## Pointing with the mouse

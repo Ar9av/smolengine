@@ -790,8 +790,29 @@ impl World {
     /// of a tick too, when the physics engine does not know yet what the rules moved.
     pub fn ray(&self, game: &Game, shapes: &Shapes, i: usize, way: [f32; 3]) -> Option<usize> {
         let ray = Ray::new(self.things[i].at.into(), way.into());
+        self.solid(game, shapes, i, &ray).map(|h| h.0)
+    }
+
+    fn solid(&self, game: &Game, shapes: &Shapes, i: usize, ray: &Ray) -> Option<(usize, f32)> {
         let solid = |t: &Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger);
-        self.meets(game, shapes, &ray, |n, t| n != i && solid(t)).map(|h| h.0)
+        self.meets(game, shapes, ray, |n, t| n != i && solid(t))
+    }
+
+    /// The same, and also the place where it is met, which way the surface faces there, and how far that is.
+    pub fn probe(&self, game: &Game, shapes: &Shapes, i: usize, way: [f32; 3]) -> Option<(usize, [f32; 3], [f32; 3], f32)> {
+        let ray = Ray::new(self.things[i].at.into(), way.into());
+        let (n, part) = self.solid(game, shapes, i, &ray)?;
+        let at = ray.origin + ray.dir * part;
+        let faces = match self.outside(shapes, n) {
+            Some((pose, shape)) => shape.cast_ray_and_get_normal(&pose, &ray, 1.0, true)?.normal,
+            // Wide hills have no shape of their own.
+            None => {
+                let high = |x: f32, z: f32| self.height(game, at.x + x, at.z + z).unwrap_or(at.y);
+                let [x, z] = [high(-0.1, 0.0) - high(0.1, 0.0), high(0.0, -0.1) - high(0.0, 0.1)];
+                Vector::new(x, 0.2, z).normalize()
+            }
+        };
+        Some((n, at.into(), faces.into(), ray.dir.length() * part))
     }
 
     /// The first thing on a way, and how much of the way is before it. What sleeps is where the physics engine knows it.
