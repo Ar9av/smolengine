@@ -153,6 +153,7 @@ fn guard_walk(g, me) { route(me, 8, 0, 3, 2); }
 fn guard_hear(g, me, other) { me.x0 = other.x; me.z0 = other.z; me.state = "hunt"; }
 fn guard_hunt(g, me) { if !route(me, me.x0, 0, me.z0, 4) || abs(me.x - me.x0) + abs(me.z - me.z0) < 1 { me.state = "walk"; } }
 fn guard_hurt(g, me, value) { me.hp -= value; if me.hp <= 0 { remove(me); } }
+fn bullet_touch(g, me, other) { tell(other, "hurt", 5); noise(me, 10); remove(me); }
 ```
 
 ## Lifts
