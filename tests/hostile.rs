@@ -91,24 +91,24 @@ fn a_broken_figure_cannot_stop_the_program() {
         );
         Game::open(&json, rules, &|_| Ok(model.to_vec())).map(Rc::new).map_err(|e| e.join("\n"))
     };
-    let good = r#""moves": { "hit": { "move": "Wave", "at": 0.1 } }, "carries": { "hat": "hand" }"#;
-    let rules = r#"fn a_hit(g, me) { carry(me, "hat", tick() % 2 == 0); }
-        fn a_tick(g, me) { act(me, "hit"); gaze(me, nearest(me, "a")); me.vx = 2.0 * sin(tick()); me.vz = 3; }"#;
+    let good = r#""moves": { "slash": { "move": "Wave", "at": 0.1 } }, "carries": { "hat": "hand" }"#;
+    let rules = r#"fn a_slash(g, me) { carry(me, "hat", tick() % 2 == 0); }
+        fn a_tick(g, me) { act(me, "slash"); gaze(me, nearest(me, "a")); me.vx = 2.0 * sin(tick()); me.vz = 3; }"#;
     for (kind, says) in [
         (r#""carries": 5"#, "a.carries"),
         (r#""carries": { "a": "hand" }"#, "a.carries"),
         (r#""carries": { "no": "hand" }"#, "no"),
         (r#""carries": { "hat": "nose" }"#, "unknown place"),
         (r#""carries": { "hat": { "on": "hand", "at": [1e30, 0, 0] } }"#, "a.carries.hat.at"),
-        (r#""moves": { "hit": { "move": "Wave", "at": 1e30 } }"#, "a.moves.hit.at"),
-        (r#""moves": { "hit": { "move": "Wave", "at": -1 } }"#, "a.moves.hit.at"),
-        (r#""moves": { "hit": { "move": 5, "whole": 5 } }"#, "a.moves.hit"),
+        (r#""moves": { "slash": { "move": "Wave", "at": 1e30 } }"#, "a.moves.slash.at"),
+        (r#""moves": { "slash": { "move": "Wave", "at": -1 } }"#, "a.moves.slash.at"),
+        (r#""moves": { "slash": { "move": 5, "whole": 5 } }"#, "a.moves.slash"),
     ] {
         let said = game(kind, "", &model).unwrap_err();
         assert!(said.contains(says), "{kind}: {said}");
     }
     for rule in ["gaze(me, 1.0 / 0.0);", "carry(me, \"a\");", "act(me, \"\");"] {
-        let game = game(good, &format!("fn a_hit(g, me) {{ }} fn a_tick(g, me) {{ {rule} }}"), &model);
+        let game = game(good, &format!("fn a_slash(g, me) {{ }} fn a_tick(g, me) {{ {rule} }}"), &model);
         assert!(game.and_then(|g| Sim::new(&g, 1, 0).map_err(|e| e.join("\n"))?.step(Keys::default())).is_err(), "{rule}");
     }
     let (mut n, mut ran) = (1_u32, 0);
@@ -136,10 +136,11 @@ fn a_broken_figure_cannot_stop_the_program() {
 #[test]
 fn a_crowd_of_figures_does_not_stop_time() {
     let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "floor": { "shape": "box 90 1 90", "body": "fixed" },
-        "a": { "shape": "capsule .3 1.8", "model": "a.glb", "body": "none", "moves": { "hit": { "move": "Wave", "at": 0.1 } } } },
+        "a": { "shape": "capsule .3 1.8", "model": "a.glb", "body": "none", "moves": { "slash": { "move": "Wave", "at": 0.1 } } } },
         "levels": { "l": [{ "kind": "floor", "at": [0, -0.5, 0] }MORE] } }"#;
     let more: String = (0..900).map(|i| format!(r#", {{ "kind": "a", "at": [{}, 1, {}] }}"#, i % 30, i / 30)).collect();
-    let rules = r#"fn a_hit(g, me) { } fn a_start(g, me) { gaze(me, nearest(me, "a")); } fn a_tick(g, me) { act(me, "hit"); }"#;
+    let rules =
+        r#"fn a_slash(g, me) { } fn a_start(g, me) { gaze(me, nearest(me, "a")); } fn a_tick(g, me) { act(me, "slash"); }"#;
     let game = Game::open(&json.replace("MORE", &more), rules, &|_| Ok(std::fs::read("games/stroll/assets/figure.glb").unwrap()));
     let sim = Sim::new(&Rc::new(game.map_err(|e| e.join("\n")).unwrap()), 1, 0).unwrap();
     let start = std::time::Instant::now();

@@ -201,9 +201,10 @@ fn steps_fit_to_the_speed_and_the_direction() {
         (0..360).map(one).collect::<Vec<_>>()
     };
     let game = open("");
-    // Between walking and running there is no speed at which everything changes.
-    let all: Vec<_> = (10..50).map(|n| walk(&game, &|_| [0.0, n as f32 * 0.1])[90].clone()).collect();
-    let far = all.windows(2).map(|two| apart(two[0][HIPS], two[1][HIPS])).fold(0.0, f32::max);
+    // Between walking and running there is no speed at which everything changes: a foot rises higher little by little.
+    let high = |n: u32| walk(&game, &|_| [0.0, n as f32 * 0.05])[120..].iter().map(|b| b[FOOT_L][1]).fold(f32::MIN, f32::max);
+    let all: Vec<f32> = (20..100).map(high).collect();
+    let far = all.windows(2).map(|two| (two[1] - two[0]).abs()).fold(0.0, f32::max);
     assert!(far < 0.06, "{far}");
     // Nothing jumps, also when it turns back at once.
     for went in [
