@@ -6,7 +6,7 @@
 
 Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agents to build games with. A whole game is a few thousand letters, so it fits into its own link. No account, no upload, nothing to install for who plays.
 
-> **Status: early.** You can write, check, film, play, share and export games. In a browser every game runs with WebGL 2, on phones too. The window is tested on a Mac only, and sound outside of a browser comes out only there. No public player page exists yet: until then, `share` needs a page that you put on the web yourself, which takes the three lines below.
+> **Status: early.** You can write, check, film, play, share and export games. In a browser every game runs with WebGL 2, on phones too, though the large world of valley-run was not tried on one. The window is tested on a Mac only, and sound outside of a browser comes out only there. No public player page exists yet: until then, `share` needs a page that you put on the web yourself, which takes the three lines below.
 
 ## The idea
 
@@ -16,7 +16,7 @@ Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agent
 - **Say the result, not the numbers.** `jump(me, "jump", 1.6)` rises exactly 1.6 units and forgives a press that is 0.1 s early or late. Then `play` measures what really happened: `player jumped at tick 50 from (2.17, 0.81, 0): rose 1.6, crossed 3.25, landed on floor at tick 88, 1 higher`.
 - **Mistakes are loud.** A misspelled field, action or rule is an error that says what you probably meant.
 - **Few calls, small guide.** An agent gets three tools: `guide`, `check` and `play`. It edits files the way it already does.
-- **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. The winning plays of all games below but the starter and stroll were found like this. In stroll it did not find the running jump over the brook at the right moment within 90 seconds.
+- **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. The winning plays of all games below but the starter, stroll and valley-run were found like this. The one of valley-run comes from a small script that drove the car; `find` was not tried there. In stroll it did not find the running jump over the brook at the right moment within 90 seconds.
 - **Questions have tools.** `--why score` names the rule that changed a number, `--vary player.jump=1.2,1.6` compares values, and `--feel` tells which keys answer late and what happens without a sound.
 - **Small is tested.** Package count and guide length have limits that fail `cargo test`. Program size, memory and speed have limits that fail [tests/limits.sh](tests/limits.sh).
 - **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one 5 MB file to copy, and a play ends in exactly the same world there as on a Mac or on the web.
@@ -55,7 +55,7 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --t
 
 ## Give a game to people
 
-**As a link.** The first two lines build the player once. The third makes a folder of 1.3 MB for any web host, and that page plays every game:
+**As a link.** The first two lines build the player once. The third makes a folder of 1.5 MB for any web host, and that page plays every game:
 
 ```
 rustup target add wasm32-unknown-unknown
@@ -64,7 +64,7 @@ smolengine export games/last-light page --web
 smolengine share games/last-light --at https://example.com/page/
 ```
 
-The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 3,000 characters, and [stroll](games/stroll) with a figure that walks 25,000. A game with photographed surfaces is too large for that, but not for the folder: `export --web` makes its pictures smaller by itself, and leaves out movements of models that the game does not use. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
+The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 3,000 characters, and [stroll](games/stroll) with a figure that walks 25,000. The large world of [valley-run](games/valley-run) takes 4,200. A game with photographed surfaces is too large for that, but not for the folder: `export --web` makes its pictures smaller by itself, and leaves out movements of models that the game does not use. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
 
 A link can come from a stranger: a game cannot reach the page, your files or the network, and has limits for memory. One that computes without end can still make its tab hang until you close it.
 
