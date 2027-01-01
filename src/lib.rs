@@ -1,7 +1,7 @@
 //! Smolengine: a tiny, agent-native 3D game engine.
 
-/// The physics engine calls these for jelly, and each system has its own, with other last digits. The build for browsers has
-/// these already. With them, the linker needs no others.
+/// The physics engine calls these for jelly and for the limits of hinges, and each system has its own, with other last digits
+/// now and then. The build for browsers has these already. With them, the linker needs no others.
 #[cfg(not(target_family = "wasm"))]
 mod math {
     #[unsafe(no_mangle)]
@@ -15,6 +15,45 @@ mod math {
     #[unsafe(no_mangle)]
     extern "C" fn acosf(x: f32) -> f32 {
         libm::acosf(x)
+    }
+    #[unsafe(no_mangle)]
+    extern "C" fn sinf(x: f32) -> f32 {
+        libm::sincosf(x).0
+    }
+    #[unsafe(no_mangle)]
+    extern "C" fn cosf(x: f32) -> f32 {
+        libm::sincosf(x).1
+    }
+
+    /// Compilers make one call of two, which has another name on each system.
+    #[cfg(target_vendor = "apple")]
+    #[repr(C)]
+    struct Both(f32, f32);
+    #[cfg(target_vendor = "apple")]
+    #[unsafe(no_mangle)]
+    extern "C" fn __sincosf_stret(x: f32) -> Both {
+        let (sin, cos) = libm::sincosf(x);
+        Both(sin, cos)
+    }
+    #[cfg(target_os = "linux")]
+    #[unsafe(no_mangle)]
+    extern "C" fn sincosf(x: f32, sin: &mut f32, cos: &mut f32) {
+        (*sin, *cos) = libm::sincosf(x);
+    }
+
+    /// Some of these differ at one in 4,000 values where the system has its own.
+    #[test]
+    fn the_same_digits_on_every_system() {
+        for i in 0..200_000_u32 {
+            let x = std::hint::black_box(f32::from_bits(0x3800_0000 + i * 677));
+            let small = x.fract();
+            assert_eq!(x.sin_cos(), libm::sincosf(x), "{x}");
+            assert_eq!((x.sin(), small.cos()), (libm::sincosf(x).0, libm::sincosf(small).1), "{x}");
+            assert_eq!(
+                [small.acos(), (-small).exp(), x.powf(1.0 / 3.0)],
+                [libm::acosf(small), libm::expf(-small), libm::powf(x, 1.0 / 3.0)]
+            );
+        }
     }
 }
 

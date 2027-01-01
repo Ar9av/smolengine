@@ -416,7 +416,10 @@ impl World {
         }
         for p in all {
             s.set_particle_pinned(p, false);
-            // A rule may do this in every tick.
+            // A rule may do this in every tick, and it hangs where it was tied first.
+            if s.particle_attachments().iter().any(|a| a.particle as usize == p && a.body == body) {
+                continue;
+            }
             s.detach_particle(p);
             s.attach_particle(p, body, &physics.bodies);
         }

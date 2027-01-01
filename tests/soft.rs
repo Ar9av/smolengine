@@ -239,6 +239,20 @@ fn joining_again_and_again_ties_each_point_once() {
     }
 }
 
+/// The cloth does not creep away from what it hangs on.
+#[test]
+fn joining_in_every_tick_is_as_joining_once() {
+    let kinds = r#""sail": { "shape": "cloth 2 2", "body": "soft", "pins": "top" }"#;
+    let things = r#"{ "kind": "post", "at": [0, 5, 0] }, { "kind": "sail", "at": [0, 4, 0] }"#;
+    let [once, always] = ["start", "tick"].map(|when| {
+        let s = sim(kinds, things, &format!(r#"fn sail_{when}(g, me) {{ join(me, nearest(me, "post"), "weld"); }}"#));
+        run(&s, "", 600);
+        reach(&s, 2)
+    });
+    assert_eq!(once, always);
+    assert!((once[1][1] - 5.0).abs() < 0.05, "{once:?}");
+}
+
 /// Light cloth in a strong wind does not shake.
 #[test]
 fn light_cloth_is_not_faster_than_the_wind() {
