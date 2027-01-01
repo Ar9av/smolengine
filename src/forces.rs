@@ -2,7 +2,7 @@
 
 use crate::mesh;
 use crate::sim::{DT, Shapes, Thing, World};
-use crate::world::{Body, Game};
+use crate::world::{Body, Game, Value};
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::prelude::*;
@@ -22,8 +22,7 @@ pub struct Car {
 }
 
 /// How to write each joint, for messages.
-const JOINTS: &str =
-    "\"weld\", \"ball\", \"hinge y\", \"hinge y -90 90\" (degrees), \"slide x\", \"slide x 0 4\", \"rope 3\" or \"spring 3\"";
+const JOINTS: &str = "\"weld\", \"ball\", \"ball 40\" or \"hinge y -90 90\" (degrees), \"hinge y\", \"slide x\", \"slide x 0 4\", \"rope 3\" or \"spring 3\", and \"weld break 50\" for one that breaks";
 
 impl World {
     /// Puts four wheels under a new thing.
@@ -219,8 +218,10 @@ impl World {
         if self.physics.0.impulse_joints.len() >= MOST_JOINTS {
             return Err(format!("there are already {MOST_JOINTS} joints: join things once, in their start rule"));
         }
-        let words: Vec<&str> = how.split_whitespace().collect();
         let wrong = || format!("\"{how}\" is no joint: write {JOINTS}");
+        let (joint, holds) = how.split_once("break").map_or((how, None), |(joint, n)| (joint, Some(n.trim().parse::<f32>())));
+        let holds = holds.map(|n| n.ok().filter(|n| (0.001..=1e6).contains(n)).ok_or_else(wrong)).transpose()?;
+        let words: Vec<&str> = joint.split_whitespace().collect();
         let numbers: Option<Vec<f32>> =
             words.iter().skip(1).filter(|w| !["x", "y", "z"].contains(w)).map(|w| w.parse().ok()).collect();
         let numbers = numbers.filter(|n| n.iter().all(|n| n.abs() <= 1000.0)).ok_or_else(wrong)?;
@@ -244,10 +245,16 @@ impl World {
             _ => None,
         };
         let between = tb.pose().inverse_transform_point(at.unwrap_or(tb.at).into());
-        let joint: GenericJoint = match (words.first().copied().unwrap_or(""), axis, &numbers[..]) {
+        let mut joint: GenericJoint = match (words.first().copied().unwrap_or(""), axis, &numbers[..]) {
             ("weld", None, []) => seen(Rotation::IDENTITY)(GenericJointBuilder::new(JointAxesMask::LOCKED_FIXED_AXES)).build(),
             ("ball", None, []) => {
                 seen(Rotation::IDENTITY)(GenericJointBuilder::new(JointAxesMask::LOCKED_SPHERICAL_AXES)).build()
+            }
+            // It may turn around the axis that points up, and lean so far to all sides.
+            ("ball", None, [most]) if (1.0..=170.0).contains(most) => {
+                let joint = seen(Rotation::IDENTITY)(GenericJointBuilder::new(JointAxesMask::LOCKED_SPHERICAL_AXES));
+                let lean = JointAxesMask::ANG_X | JointAxesMask::ANG_Z;
+                joint.coupled_axes(lean).limits(JointAxis::AngX, [-1.0, most.to_radians()]).build()
             }
             ("hinge", Some(axis), _) => {
                 let joint = seen(axis)(GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES));
@@ -266,12 +273,52 @@ impl World {
             }
             _ => return Err(wrong()),
         };
+        joint.user_data = holds.map_or(0, |n| n.to_bits().into());
         self.physics.0.insert_impulse_joint(to, body, joint);
         Ok(())
     }
 
-    /// Turns or slides a thing along its joints. False: it has none that move so.
-    pub fn motor(&mut self, i: usize, speed: f32) -> bool {
+    /// One step of the physics engine. Joints that were pulled too hard in it break, and both things hear of that.
+    pub fn step(&mut self) {
+        let p = &mut self.physics.0;
+        if p.impulse_joints.iter().all(|j| j.1.data.user_data == 0) {
+            return p.step();
+        }
+        // The engine takes a step in parts, and only tells what joints did in the last one, which misses most blows. So each part is a step here.
+        let parts = p.integration_parameters.num_solver_iterations;
+        let moving = p.bodies.iter().filter(|b| b.1.is_kinematic() && b.1.position() != b.1.next_position());
+        let moving: Vec<_> = moving.map(|(h, b)| (h, *b.position(), *b.next_position())).collect();
+        (p.integration_parameters.dt, p.integration_parameters.num_solver_iterations) = (DT / parts as f32, 1);
+        let mut felt = vec![[0.0; 6]; p.impulse_joints.len()];
+        for n in 1..=parts {
+            for (h, from, to) in &moving {
+                p.bodies[*h].set_next_kinematic_position(from.lerp(to, n as f32 / parts as f32));
+            }
+            p.step();
+            for (felt, (_, j)) in felt.iter_mut().zip(p.impulse_joints.iter()) {
+                for (n, felt) in felt.iter_mut().enumerate() {
+                    // It holds, stops at a limit, or pulls like a spring. A twist counts too, but not that of a motor.
+                    *felt += j.impulses[n] + j.data.limits[n].impulse + if n < 3 { j.data.motors[n].impulse } else { 0.0 };
+                }
+            }
+        }
+        (p.integration_parameters.dt, p.integration_parameters.num_solver_iterations) = (DT, parts);
+        let torn = |felt: [f32; 6], holds: u128| {
+            holds > 0 && felt.iter().map(|n| n * n).sum::<f32>().sqrt() / DT > f32::from_bits(holds as u32)
+        };
+        let all = p.impulse_joints.iter().zip(felt).filter(|((_, j), felt)| torn(*felt, j.data.user_data));
+        let all: Vec<_> = all.map(|((h, j), _)| (h, [j.body1(), j.body2()])).collect();
+        for (h, pair) in all {
+            p.impulse_joints.remove(h, true);
+            let id = |b| Some(p.colliders.get(*p.bodies.get(b)?.colliders().first()?)?.user_data as u32);
+            if let [Some(a), Some(b)] = pair.map(id) {
+                self.told.extend([(a, b), (b, a)].map(|(a, b)| (a, "break".into(), Some(Value::Thing(Some(b))))));
+            }
+        }
+    }
+
+    /// Turns or slides a thing along its joints, at a speed or else `to` a place. False: it has none that move so.
+    pub fn motor(&mut self, i: usize, speed: f32, to: bool) -> bool {
         let Some(body) = self.things[i].body else { return false };
         let joints = &mut self.physics.0.impulse_joints;
         let all: Vec<_> = joints.attached_joints(body).filter(|j| j.1 == body).map(|j| j.2).collect();
@@ -282,7 +329,11 @@ impl World {
             let turns = free == JointAxesMask::LOCKED_REVOLUTE_AXES;
             if turns || free == JointAxesMask::LOCKED_PRISMATIC_AXES {
                 let (axis, speed) = if turns { (JointAxis::AngX, speed.to_radians()) } else { (JointAxis::LinX, speed) };
-                joint.data.set_motor_velocity(axis, speed, 30.0);
+                if to {
+                    joint.data.set_motor_position(axis, speed, 200.0, 28.0);
+                } else {
+                    joint.data.set_motor_velocity(axis, speed, 30.0);
+                }
                 any = true;
             }
         }

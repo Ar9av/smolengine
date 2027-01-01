@@ -397,6 +397,8 @@ pub struct World {
     pub(crate) grown: Grown,
     /// What `after` put off: when, for which thing, and the name of the rule.
     pub(crate) later: Vec<(u32, u32, String)>,
+    /// What things were told in this tick: which thing, the name of its rule, and a value for it.
+    pub(crate) told: Vec<(u32, String, Option<Value>)>,
     /// The tick, and the places looked at in it to find ways.
     pub(crate) searched: (u32, usize),
     pub(crate) cars: Vec<Car>,
@@ -428,6 +430,7 @@ impl World {
             tiles: BTreeMap::new(),
             grown: Grown::default(),
             later: Vec::new(),
+            told: Vec::new(),
             searched: (0, 0),
             cars: Vec::new(),
             physics: Physics(PhysicsWorld::default()),
@@ -443,6 +446,7 @@ impl World {
         self.tiles.clear();
         self.grown = Grown::default();
         self.later.clear();
+        self.told.clear();
         self.cars.clear();
         (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
         self.entered = self.tick;
@@ -621,7 +625,7 @@ impl World {
         }
         self.push(game, shapes);
         self.near_tiles(game);
-        self.physics.0.step();
+        self.step();
         self.place_wheels();
         self.place_soft(game);
         if !self.lands.is_empty() {
@@ -1075,6 +1079,9 @@ impl World {
         if !self.later.is_empty() {
             b.extend(format!("{:?}", self.later).bytes());
         }
+        if !self.told.is_empty() {
+            b.extend(format!("{:?}", self.told).bytes());
+        }
         if !self.grown.taken.is_empty() {
             b.extend(format!("{:?}", self.grown.taken).bytes());
         }
@@ -1176,7 +1183,7 @@ impl Sim {
         self.shared.events.borrow_mut().retain(|e| e.tick < w.tick);
     }
 
-    /// Runs one tick: the start and tick rules, then all movement, then the touch rules. Does nothing once the game is over.
+    /// Runs one tick: the start and tick rules, then all movement, then the touch rules, then what things were told. Does nothing once the game is over.
     pub fn step(&self, keys: Keys) -> Result<(), String> {
         let s = &self.shared;
         if s.world.borrow().over.is_some() {
@@ -1222,6 +1229,14 @@ impl Sim {
                 if alive(b) {
                     self.rules.call(2, b, Some(a))?;
                 }
+            }
+        }
+        // What they tell others now waits for the next tick, so two that answer each other do not go on for ever.
+        let told = std::mem::take(&mut s.world.borrow_mut().told);
+        for (id, rule, with) in told {
+            let i = s.world.borrow().find(id);
+            if let Some(i) = i {
+                self.rules.told(i, &rule, with.as_ref())?;
             }
         }
         // Still in this tick, so that rewinding to the start of the level keeps it.

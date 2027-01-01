@@ -23,7 +23,7 @@ pub const LONGEST_LIST: usize = 200;
 const MOST_LATER: usize = 10_000;
 /// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
 pub const MOST_EVENTS: usize = 50_000;
-pub const EVENTS: [&str; 3] = ["start", "tick", "touch"];
+pub const EVENTS: [&str; 4] = ["start", "tick", "touch", "break"];
 
 /// A thing, as rules see it: its place in the list. That place only changes between ticks, when no rule runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -542,13 +542,22 @@ fn engine(s: &Rc<Shared>) -> Engine {
     });
     let c = s.clone();
     e.register_fn("cut", move |m: Me| c.world.borrow_mut().cut(m.0));
-    let c = s.clone();
-    e.register_fn("motor", move |m: Me, speed: Dynamic| -> Res<()> {
-        let speed = within("motor", &speed, -5000.0, 5000.0)?;
-        if c.world.borrow_mut().motor(m.0, speed) {
+    let motor = |c: &Shared, m: Me, n: Dynamic, to: bool| -> Res<()> {
+        let most = if to { 1000.0 } else { 5000.0 };
+        let n = within("motor", &n, -most, most)?;
+        if c.world.borrow_mut().motor(m.0, n, to) {
             return Ok(());
         }
         Err("only what was joined to something with a \"hinge\" or a \"slide\" has a motor: join(me, other, \"hinge y\")".into())
+    };
+    let c = s.clone();
+    e.register_fn("motor", move |m: Me, speed: Dynamic| motor(&c, m, speed, false));
+    let c = s.clone();
+    e.register_fn("motor", move |m: Me, place: Dynamic, to: &str| -> Res<()> {
+        if to != "to" {
+            return Err(format!("write motor(me, 45, \"to\") to go to a place, not \"{to}\"").into());
+        }
+        motor(&c, m, place, true)
     });
     let loose = |c: &Shared, what: &str, m: Me| -> Res<()> {
         let kind = &c.game.kinds[c.world.borrow().things[m.0].kind];
@@ -829,7 +838,7 @@ impl Rules {
         }
         let names = functions(&ast);
         let hook = |kind: &str, event: &str| Some(format!("{kind}_{event}")).filter(|n| names.contains_key(n));
-        let hooks = shared.game.kind_names().map(|k| EVENTS.map(|e| hook(k, e))).collect();
+        let hooks = shared.game.kind_names().map(|k| [0, 1, 2].map(|e| hook(k, EVENTS[e]))).collect();
         Ok(Self { engine, ast, shared: shared.clone(), hooks })
     }
 
@@ -840,7 +849,7 @@ impl Rules {
     /// Runs one rule, if the thing's kind has it.
     pub fn call(&self, event: usize, me: usize, other: Option<usize>) -> Result<(), String> {
         let kind = self.shared.world.borrow().things[me].kind;
-        self.hooks[kind][event].as_ref().map_or(Ok(()), |name| self.run(name, me, other))
+        self.hooks[kind][event].as_ref().map_or(Ok(()), |name| self.run(name, me, other.map(|o| Dynamic::from(Me(o)))))
     }
 
     /// Runs what `after` put off.
@@ -852,22 +861,44 @@ impl Rules {
         self.run(&name, me, None)
     }
 
-    fn run(&self, name: &str, me: usize, other: Option<usize>) -> Result<(), String> {
+    /// Runs what somebody told a thing, if its kind has such a rule.
+    pub fn told(&self, me: usize, rule: &str, with: Option<&Value>) -> Result<(), String> {
+        let with = with.map(|v| {
+            let w = self.shared.world.borrow();
+            // One that was removed in this tick can still be asked where it was.
+            let there = |id: &u32| w.things.binary_search_by_key(id, |t| t.id).ok().map(|i| Dynamic::from(Me(i)));
+            if let Value::Thing(Some(id)) = v { there(id).unwrap_or(Dynamic::UNIT) } else { to_script(v, &w) }
+        });
+        let name = format!("{}_{rule}", self.shared.game.kinds[self.shared.world.borrow().things[me].kind].name);
+        let counts: Vec<usize> = self.ast.iter_fn_def().filter(|f| f.name == name.as_str()).map(|f| f.params.len()).collect();
+        // Who made that noise is gone for good.
+        if counts.is_empty() || EVENTS.contains(&rule) && with.as_ref().is_some_and(Dynamic::is_unit) {
+            return Ok(());
+        }
+        if !counts.contains(&(2 + usize::from(with.is_some()))) {
+            let form = if with.is_some() { "(g, me, value)" } else { "(g, me)" };
+            return Err(format!("game.rhai: what it was told needs the rule fn {name}{form}"));
+        }
+        self.run(&name, me, with)
+    }
+
+    fn run(&self, name: &str, me: usize, with: Option<Dynamic>) -> Result<(), String> {
         let options = CallFnOptions::new().eval_ast(false);
         let scope = &mut Scope::new();
-        let result = match other {
-            Some(other) => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me), Me(other))),
+        let result = match with.clone() {
+            Some(with) => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me), with)),
             None => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me))),
         };
         self.shared.steps.set(self.shared.steps.get() + self.shared.call.replace(0));
         self.look(|| {
             let w = self.shared.world.borrow();
-            let show = |i: usize| {
+            let show = |v: &Dynamic| {
+                let Some(Me(i)) = v.clone().try_cast::<Me>() else { return shown(v) };
                 let t = &w.things[i];
                 format!("{} at {}", self.shared.game.kinds[t.kind].name, crate::describe::point(t.at))
             };
             // Not where it is, or one that moves would seem to be another one on each tick.
-            other.map_or_else(|| name.to_string(), |o| format!("{name} with {}", show(o)))
+            with.as_ref().map_or_else(|| name.to_string(), |v| format!("{name} with {}", show(v)))
         });
         result.map(drop).map_err(|e| {
             let (at, text) = explain(*e);
@@ -1069,7 +1100,7 @@ const CALLS: [(&str, &str, &[Names]); 46] = [
     ("ahead", "ahead(me, 5)", &[Any, Any]),
     ("join", "join(me, other, \"hinge y\", x, y, z)", &[Any, Any, Any, Any, Any, Any]),
     ("cut", "cut(me)", &[Any]),
-    ("motor", "motor(me, 90)", &[Any, Any]),
+    ("motor", "motor(me, 90) or motor(me, 45, \"to\")", &[Any, Any, Any]),
     ("spin", "spin(me, 0, 90, 0)", &[Any, Any, Any, Any]),
     ("drive", "drive(me, 1, 0)", &[Any, Any, Any]),
     ("depth", "depth(me)", &[Any]),
@@ -1170,13 +1201,15 @@ impl Reading<'_> {
             let mut roles = HashMap::new();
             let hook =
                 f.name.rsplit_once('_').and_then(|(k, e)| Some((self.game.kind(k)?, EVENTS.iter().position(|x| *x == e)?)));
+            // Other functions could already have the names of these.
+            let hook = hook.filter(|h| h.1 < 3 || f.params.len() == 3);
             let rhai::ScriptFuncPayload::Statements(body) = &f.body;
             if let Some((kind, event)) = hook {
-                let form = ["(g, me)", "(g, me)", "(g, me, other)"][event];
-                if f.params.len() != 2 + usize::from(event == 2) {
+                let form = if event < 2 { "(g, me)" } else { "(g, me, other)" };
+                if f.params.len() != 2 + usize::from(event >= 2) {
                     self.out.push(line(body.position(), format!("write it as fn {}{form}", f.name)));
                 }
-                if event == 2 && self.game.kinds[kind].body == Body::None {
+                if (2..4).contains(&event) && self.game.kinds[kind].body == Body::None {
                     self.out.push(line(
                         body.position(),
                         format!("{} never runs: the body of {} is \"none\"", f.name, self.game.kinds[kind].name),
@@ -1217,7 +1250,9 @@ impl Reading<'_> {
                 || EVENTS.iter().any(|e| name.ends_with(&format!("_{e}")))
                 || self.game.kind_names().any(|k| name.starts_with(&format!("{k}_")));
             if meant && !self.used.contains(&name) {
-                self.out.push(line(at, format!("nothing ever calls {name}: {text}")));
+                let wrong = format!("nothing ever calls {name}: {text}");
+                let form = format!("write it as fn {name}(g, me, other)");
+                self.out.push(line(at, if hooks.contains(&name) { form } else { wrong }));
             }
         }
         // Rhai keeps functions in no fixed order, so sort by line.
@@ -1354,7 +1389,7 @@ impl Reading<'_> {
             return;
         };
         // These can also be called with one value less, and a joint without a place. The last one of aiming is the player.
-        let shorter = ["look", "win", "act", "sees", "aim", "aimed", "spot", "shoot", "around"].contains(&name)
+        let shorter = ["look", "win", "act", "sees", "aim", "aimed", "spot", "shoot", "around", "motor"].contains(&name)
             && given + 1 == args.len()
             || name == "join" && given == 3;
         if args.len() != given && !shorter {

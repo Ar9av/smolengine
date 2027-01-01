@@ -97,6 +97,50 @@ fn motors_turn_and_cutting_lets_go() {
     assert!((at(&s, 2)[1] - 0.5).abs() < 0.02);
 }
 
+#[test]
+fn a_motor_goes_to_an_angle_and_a_ball_leans_only_so_far() {
+    let door = joined("hinge y", "0", "motor(me, -60, \"to\");");
+    run(&door, "", 120);
+    assert!((door.world().things[2].turn + 60.0).abs() < 0.1, "{}", door.world().things[2].turn);
+    let arm = joined("slide x", "0", "motor(me, 3, \"to\");");
+    run(&arm, "", 120);
+    assert!((at(&arm, 2)[0] - 3.0).abs() < 0.01, "{:?}", at(&arm, 2));
+    let lamp = joined("ball 40", "2", "");
+    run(&lamp, "", 400);
+    let down = (8.0 - at(&lamp, 2)[1]) / 2.0;
+    assert!((down - 40_f32.to_radians().sin()).abs() < 0.01, "it hangs at {:?}", at(&lamp, 2));
+}
+
+#[test]
+fn a_joint_breaks_above_a_force_and_both_hear_of_it() {
+    // A crate of 1 unit has the mass 1, and gravity is 20.
+    let hang = |how: &str, more: &str| {
+        let rules = format!(
+            r#"fn crate_start(g, me) {{ if me.y == 8 {{ join(me, nearest(me, "post"), "{how}"); {more} }} }}
+            fn crate_break(g, me, other) {{ if other.kind == "post" {{ g.n += 1; }} }} fn post_break(g, me, other) {{ g.n += 10; }}"#
+        );
+        let s = sim(X, PAIR, &rules);
+        run(&s, "", 100);
+        (s.world().joints(), s.world().game[0].to_string(), at(&s, 2)[1] < 1.0)
+    };
+    for how in ["weld", "ball", "hinge x"] {
+        assert_eq!(hang(&format!("{how} break 21"), ""), (1, "0".into(), false), "{how} holds");
+        assert_eq!(hang(&format!("{how} break 19"), ""), (0, "11".into(), true), "{how} breaks");
+    }
+    // A blow is over in a moment, and the harder it is the more it breaks.
+    let blow = "let b = create(\"crate\", -3, 8.1, 0); b.vx = SPEED;";
+    assert_eq!(hang("weld break 2000", &blow.replace("SPEED", "10")).0, 1);
+    assert_eq!(hang("weld break 2000", &blow.replace("SPEED", "40")).0, 0);
+    // What moves by itself still gets where it was going.
+    let kinds = r#""lift": { "shape": "box 2 1 2", "body": "moving" }"#;
+    let things = format!(r#"{PAIR}, {{ "kind": "lift", "at": [9, 1, 0] }}, {{ "kind": "crate", "at": [9, 2, 0] }}"#);
+    let rules = r#"fn crate_start(g, me) { if me.y == 8 { join(me, nearest(me, "post"), "weld break 500"); } }
+        fn lift_tick(g, me) { me.vy = 1; me.turn += 1; }"#;
+    let s = sim(kinds, &things, rules);
+    run(&s, "", 120);
+    assert!((at(&s, 3)[1] - 3.0).abs() < 0.01 && (at(&s, 4)[1] - 4.0).abs() < 0.05, "{:?} {:?}", at(&s, 3), at(&s, 4));
+}
+
 const DRIVE: &str = r#"fn car_tick(g, me) { drive(me, held("gas") - held("back"), held("left")); }"#;
 
 #[test]
@@ -192,6 +236,11 @@ fn mistakes_say_what_to_write() {
     wrong(X, PAIR, &each(r#"join(nearest(me, "floor"), nearest(me, "post"), "weld");"#), "must be \"dynamic\"");
     wrong(X, PAIR, &each("join(me, me, \"weld\");"), "does nothing");
     wrong(X, PAIR, &each("motor(me, 5);"), "has a motor");
+    wrong(X, PAIR, &each("motor(me, 5, \"at\");"), "write motor(me, 45, \"to\")");
+    for how in ["weld break", "weld break nan", "weld break -1", "break 5", "ball 400", "weld break 5 6", "rope break 5"] {
+        wrong(X, PAIR, &each(&format!(r#"join(me, nearest(me, "post"), "{how}");"#)), "is no joint: write");
+    }
+    wrong(X, PAIR, "fn crate_break(g, me) {}", "write it as fn crate_break(g, me, other)");
     wrong(X, PAIR, &each("drive(me, 1, 0);"), "has no \"wheels\"");
     wrong(X, PAIR, &each(r#"spin(nearest(me, "post"), 0, 9, 0);"#), "spin needs the body");
     wrong(X, PAIR, &each(r#"shatter(nearest(me, "post"), "floor");"#), "cannot break into floor");
