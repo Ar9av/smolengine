@@ -140,6 +140,13 @@ fn place(m: &Mat4) -> Vec3 {
     m.w_axis.truncate()
 }
 
+/// Turns a joint and all that hang on it, around where it is.
+fn turn(at: &mut [Mat4], part: Range<usize>, by: Quat) {
+    let middle = place(&at[part.start]);
+    let m = Mat4::from_rotation_translation(by, middle - by * middle);
+    at[part].iter_mut().for_each(|a| *a = m * *a);
+}
+
 fn rows(m: Mat4) -> [Vec4; 3] {
     [m.row(0), m.row(1), m.row(2)]
 }
@@ -557,6 +564,11 @@ impl Figure {
         self.bones.iter().enumerate().map(one).collect()
     }
 
+    /// How far its eyes are above its middle. None: it has no head.
+    pub fn eyes(&self) -> Option<f32> {
+        Some(place(&self.rig.stand(&self.rig.rest())[self.rig.head?]).y * self.scale + self.by.y)
+    }
+
     pub fn bones(&self) -> usize {
         self.bones.len()
     }
@@ -594,7 +606,16 @@ impl Figure {
             let legs = share * (1.0 - m.apart);
             clip.mix((a.time + more) / clip.seconds, &mut own, |i| if upper.contains(&i) { share } else { legs });
         }
-        let at = self.rig.stand(&own);
+        let mut at = self.rig.stand(&own);
+        if let (Some(head), [side, up]) = (self.rig.head, m.look)
+            && m.look != [0.0; 2]
+        {
+            // The chest helps a little.
+            let chest = self.rig.chest.map(|c| (c, 0.3));
+            for (joint, part) in chest.into_iter().chain([(head, if chest.is_some() { 0.7 } else { 1.0 })]) {
+                turn(&mut at, self.rig.part(joint), Quat::from_rotation_y(side * part) * Quat::from_rotation_x(-up * part));
+            }
+        }
         out.extend(self.rows(&at, m.bare).iter().flatten().flat_map(|r| r.to_array()));
     }
 }
@@ -627,6 +648,11 @@ pub struct Motion {
     apart: f32,
     /// A bit for each of `Figure::carried` that is put away.
     bare: u8,
+    /// The thing that it looks at, by its id.
+    pub gaze: Option<u32>,
+    /// How far its head is turned for that, to its left and up, and how far it should be.
+    look: [f32; 2],
+    goal: [f32; 2],
     /// Degrees. It turns a moment later than the thing.
     pub face: f32,
     /// How fast a character really went over the ground in the last tick.
@@ -643,7 +669,9 @@ impl Motion {
         // Many of them must not all breathe at once.
         let time = figure.filter(|f| f.plain[0].is_some()).map_or(0.0, |f| (id as f32 * 0.618).fract() * f.moves[0].1.seconds);
         let (shares, times) = ([1.0, 0.0, 0.0, 0.0], [time, 0.0, 0.0, 0.0]);
-        Self { shares, times, acts: [Act::default(); 2], apart: 0.0, bare: 0, face: turn, speed: 0.0 }
+        let acts = [Act::default(); 2];
+        let [look, goal] = [[0.0; 2]; 2];
+        Self { shares, times, acts, apart: 0.0, bare: 0, gaze: None, look, goal, face: turn, speed: 0.0 }
     }
 
     /// Plays a movement once. The same one goes on if it is under way.
@@ -659,6 +687,19 @@ impl Motion {
     /// Takes one of `Figure::carried` into its place, or puts it away.
     pub fn carry(&mut self, which: usize, there: bool) {
         self.bare = self.bare & !(1 << which) | u8::from(!there) << which;
+    }
+
+    /// Where the thing is that it looks at, seen from its eyes. None: it is gone.
+    pub fn sees(&mut self, to: Option<[f32; 3]>) {
+        self.goal = to.map_or([0.0; 2], |[x, y, z]| {
+            let side = (x.atan2(z).to_degrees() - self.face + 540.0).rem_euclid(360.0) - 180.0;
+            // Nobody can look at what is behind, and it would go from one side to the other all the time.
+            if side.abs() > 125.0 {
+                [0.0; 2]
+            } else {
+                [side.clamp(-75.0, 75.0), y.atan2(x.hypot(z)).to_degrees().clamp(-40.0, 35.0)]
+            }
+        });
     }
 
     /// One tick of a thing that goes this fast. `flies`: it has no ground below it, and then whether it goes up or down fast.
@@ -696,6 +737,12 @@ impl Motion {
         }
         for a in [&mut *now, &mut *before] {
             a.time += DT;
+        }
+        // Who lies on the ground looks at nothing.
+        let goal = if self.gaze.is_none() || now.on && *whole { [0.0; 2] } else { self.goal.map(f32::to_radians) };
+        for (now, to) in self.look.iter_mut().zip(goal) {
+            let left = to - *now;
+            *now = if left.abs() < 1e-3 { to } else { *now + (left * 0.15).clamp(-0.08, 0.08) };
         }
         now.on &= now.stay || now.time < clip.seconds;
         near(&mut now.share, f32::from(u8::from(now.on)));

@@ -640,6 +640,19 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.register_fn("carry", move |m: Me, name: &str, there: bool| carry(&c, m, name, there));
     let c = s.clone();
+    e.register_fn("gaze", move |m: Me, to: Dynamic| -> Res<()> {
+        let mut w = c.world.borrow_mut();
+        let kind = &c.game.kinds[w.things[m.0].kind];
+        if kind.figure.as_ref().and_then(|f| f.eyes()).is_none() {
+            return Err(format!("{} cannot gaze: it has no \"model\" with movements and a bone called head", kind.name).into());
+        }
+        let Value::Thing(to) = from_script(&to, &w)? else {
+            return Err("gaze(me, other) needs a thing to look at, or () to look ahead again".into());
+        };
+        w.things[m.0].motion.gaze = to;
+        Ok(())
+    });
+    let c = s.clone();
     e.register_fn("shake", move |far: Dynamic| -> Res<()> {
         let far = within("shake", &far, 0.0, 5.0)?;
         {
@@ -1036,7 +1049,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 45] = [
+const CALLS: [(&str, &str, &[Names]); 46] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1062,6 +1075,7 @@ const CALLS: [(&str, &str, &[Names]); 45] = [
     ("squash", "squash(me, 0.6)", &[Any, Any]),
     ("act", "act(me, \"wave\", true)", &[Any, Names::Move, Any]),
     ("carry", "carry(me, \"sword\", false)", &[Any, Names::Kind, Any]),
+    ("gaze", "gaze(me, other)", &[Any, Any]),
     ("shake", "shake(0.3)", &[Any]),
     ("glide", "glide(me, x, y, z, 1.5)", &[Any, Any, Any, Any, Any]),
     ("seek", "seek(me, other, 3)", &[Any, Any, Any]),

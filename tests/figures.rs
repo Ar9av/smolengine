@@ -13,6 +13,7 @@ const FOOT_L: usize = 7;
 const CHEST: usize = 8;
 const FORE_R: usize = 10;
 const HAND_R: usize = 11;
+const HEAD: usize = 15;
 
 fn open(moves: &str, more: &str, rules: &str) -> Result<Game, Vec<String>> {
     let json = format!(
@@ -112,6 +113,44 @@ fn what_is_in_a_hand_goes_with_it() {
         (r#", "carries": 7"#, "", "must be { ... }"),
     ] {
         let said = played(more, &rules(rule), 30).err().unwrap_or_default();
+        assert!(said.contains(says), "{said}");
+    }
+}
+
+#[test]
+fn a_head_turns_toward_what_it_looks_at() {
+    let rules = |rule: &str| {
+        format!(
+            "fn walker_start(g, me) {{ let o = create(\"thing\", 0, 1.5, 3); {rule} }} fn thing_tick(g, me) {{ if me.y == 1 && tick() == 30 {{ remove(me); }} }}"
+        )
+    };
+    // Where the front of its head is, and how far it turned at most in one tick.
+    let after = |rule: &str, ticks: u32| {
+        let sim = played("", &rules(rule), 0).unwrap();
+        let (mut front, mut most) = ([0.0, 0.0, 1.0], 0.0_f32);
+        for _ in 0..ticks {
+            sim.step(Keys::default()).unwrap();
+            let (w, g) = (sim.world(), &sim.shared.game);
+            let t = w.things.iter().find(|t| g.kinds[t.kind].figure.is_some()).unwrap();
+            let mut rows = Vec::new();
+            g.kinds[t.kind].figure.as_ref().unwrap().pose(&t.motion, 0, &mut rows);
+            let now = [rows[HEAD * 12 + 2], rows[HEAD * 12 + 6], rows[HEAD * 12 + 10]];
+            (most, front) = (most.max(apart(now, front)), now);
+        }
+        (front, most, sim.world().hash())
+    };
+    let ahead = after("", 60);
+    let side = after("o.x = 3; o.z = 1; gaze(me, o);", 60);
+    assert!(side.0[0] > 0.85 && ahead.0[0] < 0.2 && side.1 < 0.15, "{side:?} {ahead:?}");
+    assert!(after("o.x = -3; gaze(me, o);", 60).0[0] < -0.6);
+    assert!(after("o.y = 5; gaze(me, o);", 60).0[1] > 0.5 && after("o.y = 0; gaze(me, o);", 60).0[1] < -0.3);
+    // Not at what is behind it, or gone.
+    for rule in ["o.z = -3; gaze(me, o);", "o.x = 3; o.y = 1; gaze(me, o);", "o.x = 3; gaze(me, o); gaze(me, ());"] {
+        assert!(apart(after(rule, 90).0, after("", 90).0) < 0.01, "{rule}");
+    }
+    assert_eq!(after("o.x = 3; gaze(me, o);", 60).2, after("o.x = 3;", 60).2, "it is only to be seen");
+    for (rule, says) in [("gaze(me, 5);", "needs a thing to look at"), ("gaze(o, me);", "has no \"model\"")] {
+        let said = played("", &rules(rule), 1).err().unwrap();
         assert!(said.contains(says), "{said}");
     }
 }

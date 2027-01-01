@@ -640,6 +640,16 @@ impl World {
                 self.walk(i, game, shapes);
             }
         }
+        let gazes: Vec<_> = self.things.awake().filter_map(|i| Some((i, self.find(self.things[i].motion.gaze?)))).collect();
+        for (i, to) in gazes {
+            let eyes = |i: usize| {
+                let (t, kind) = (&self.things[i], &game.kinds[self.things[i].kind]);
+                let high = kind.figure.as_ref().and_then(|f| f.eyes()).unwrap_or(0.0);
+                Vector::from(t.at) + Vector::Y * high * t.paint.unwrap_or(kind.paint).looks[3]
+            };
+            let to = to.map(|n| (eyes(n) - eyes(i)).into());
+            self.things[i].motion.sees(to);
+        }
         for t in self.things.awake_mut().filter(|t| t.alive) {
             let kind = &game.kinds[t.kind];
             if let Some(figure) = &kind.figure {

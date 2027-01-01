@@ -27,6 +27,8 @@ fn greet(g, me) {
   if g.greeted == 3 { g.hint = "Home is at the end of the path"; } else { g.hint = ""; }
 }
 
+fn neighbor_start(g, me) { gaze(me, nearest(me, "walker")); }
+
 fn neighbor_tick(g, me) {
   if me.busy > 0 {
     me.busy -= 1;
