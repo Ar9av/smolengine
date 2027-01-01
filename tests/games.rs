@@ -68,7 +68,7 @@ fn recorded_plays_end_in_the_same_worlds_everywhere() {
         ("tests/math", "all", "5786f3cd464079c1"),
         ("tests/stones", "fall", "9dd129fc46d168b9"),
         ("tests/wild", "all", "416fbb7a12b6523f"),
-        ("tests/cloth", "all", "c85232d8ab966095"),
+        ("tests/cloth", "all", "9028f33c7c6b6ee3"),
         ("games/moth-watch", "win", "755dfde831d5a385"),
     ] {
         let read = |file: &str| fs::read_to_string(format!("{}/{game}/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();

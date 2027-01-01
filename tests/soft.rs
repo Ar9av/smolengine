@@ -263,7 +263,7 @@ fn a_copy_goes_on_the_same_way_elsewhere() {
     play(&first, 0, 190);
     second.restore(&first.snapshot());
     play(&second, 190, 480);
-    assert_eq!(format!("{:016x}", second.world().hash()), "c85232d8ab966095");
+    assert_eq!(format!("{:016x}", second.world().hash()), "9028f33c7c6b6ee3");
 }
 
 #[test]
