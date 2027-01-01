@@ -3,14 +3,17 @@
 
 use crate::bounce::Bounce;
 use crate::figure::MOST_KINDS;
+use crate::land::SQUARE;
 use crate::mesh;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
 use crate::text::{Flat, HIGH, wrap};
 use crate::texture::{Layers, MOST};
-use crate::world::{Body, Game, Hud, Kind, Paint, Value, fill, linear};
+use crate::world::{Body, Game, Hud, Kind, Paint, Value, View, fill, linear};
 use rapier3d::glamx::camera::rh::{proj::directx, view::look_at_mat4};
 use rapier3d::glamx::{Mat4, Quat, Vec3, Vec4};
 use rapier3d::math::Rotation;
+use rapier3d::parry::bounding_volume::Aabb;
+use rapier3d::parry::query::{Ray, RayCast};
 use std::borrow::Cow;
 use std::ops::Range;
 
@@ -22,6 +25,13 @@ const MOST_LABELS: usize = 300;
 /// Half the view, from its middle to its top: 22.5 degrees.
 const HALF_VIEW: f32 = std::f32::consts::FRAC_PI_8;
 const SPARKS_EACH: u32 = 18;
+/// In a world with hills, or with more things than this, only what is in view is drawn, and what is far away with fewer corners.
+const MANY: usize = 1000;
+/// Half the height on the screen, in parts of it, below which a thing gets its simpler look, and below which it is not drawn.
+const SMALL: f32 = 0.03;
+const TINY: f32 = 0.0008;
+/// How much further the second shadow map reaches than the first.
+const FURTHER: f32 = 8.0;
 /// Figures with a line of their own in the picture of all bones. Others of the same kind then move like the first one.
 const MOST_FIGURES: usize = 512;
 const WHITE: [f32; 4] = [1.0; 4];
@@ -79,12 +89,28 @@ fn sparks((from, at, _): (u32, [f32; 3], usize), now: u32) -> impl Iterator<Item
 
 /// The eye and the point it looks at. A pure function of the world: a replay is filmed the same way.
 pub fn camera(game: &Game, w: &World) -> (Vec3, Vec3) {
-    let follow = |kind: usize| match game.look.follow {
-        Some(k) => k == kind,
-        None => game.kinds[kind].body == Body::Character,
-    };
-    if let Some(t) = w.things.iter().find(|t| t.alive && follow(t.kind)) {
+    if let Some(t) = w.followed(game) {
         let at = Vec3::from(t.at);
+        let turn = Rotation::from_rotation_y(w.show.turn.unwrap_or(t.turn).to_radians());
+        // Things look toward +z, so what is behind them is the other way.
+        let seen_from = |p: [f32; 3]| turn * (Vec3::from(p) * Vec3::new(-1.0, 1.0, -1.0));
+        // Never inside of a hill.
+        let free = |eye: Vec3| eye.with_y(eye.y.max(w.height(game, eye.x, eye.z).map_or(f32::MIN, |h| h + 0.5)));
+        match game.look.view {
+            View::Fixed => {}
+            View::Behind => {
+                let from = game.look.camera.unwrap_or([0.0, 3.5, 9.0]);
+                let far = Vec3::from(from).length();
+                let (head, eye) = (at + Vec3::Y * far * 0.12, at + seen_from(from));
+                // Closer, when a wall is in the way.
+                let eye = head + (eye - head) * (w.free(head.into(), eye.into()) * 0.95);
+                return (free(eye), head + turn * Vec3::Z * far * 0.2);
+            }
+            View::Eyes => {
+                let eye = at + seen_from(game.look.camera.unwrap_or([0.0, 0.6, 0.0]));
+                return (eye, eye + turn * Vec3::Z * 10.0);
+            }
+        }
         return (at + Vec3::from(game.look.camera.unwrap_or([0.0, 4.0, 14.0])), at);
     }
     // Nothing to follow: the whole level as it was written, so the view stays still.
@@ -142,11 +168,19 @@ pub struct Shapes {
     pub meshes: Vec<Range<u32>>,
     /// Half the width, height and depth of each kind.
     pub half: Vec<Vec3>,
+    /// The mesh of each kind for things that are far away. The same number when there is none.
+    rough: Vec<usize>,
+    /// The squares of each kind of hills: their mesh, their middle, and how far that is from their corners.
+    squares: Vec<Vec<(usize, Vec3, f32)>>,
+    /// Which kind each mesh belongs to.
+    pub kinds: Vec<usize>,
     pub layers: Layers,
     /// The color of each texture, seen from far away.
     pub means: Vec<Vec3>,
     /// The light that bounces in the level that was drawn last.
     pub bounce: Option<Bounce>,
+    /// Only to count what would be drawn, without the light.
+    pub counting: bool,
 }
 
 impl Shapes {
@@ -167,7 +201,70 @@ impl Shapes {
             s.indices.extend(m.indices.iter().map(|i| i + base));
             s.meshes.push(from..s.indices.len() as u32);
         }
+        s.kinds = (0..s.meshes.len()).collect();
+        s.rough = s.kinds.clone();
+        s.squares = vec![Vec::new(); game.kinds.len()];
+        if many(game) {
+            for (i, k) in game.kinds.iter().enumerate() {
+                s.split(i, k);
+            }
+        }
         s
+    }
+
+    /// Adds the squares of hills, and the simpler look of everything else.
+    fn split(&mut self, i: usize, k: &Kind) {
+        if k.land.is_some() {
+            let part = (SQUARE * SQUARE * 6) as u32;
+            for from in self.meshes[i].clone().step_by(part as usize) {
+                let at = |i: &u32| Vec3::from_slice(&self.corners[*i as usize * 16..][..3]);
+                let all = || self.indices[from as usize..(from + part) as usize].iter().map(at);
+                let (low, high) = (all().fold(Vec3::MAX, Vec3::min), all().fold(Vec3::MIN, Vec3::max));
+                self.squares[i].push((self.meshes.len(), (low + high) / 2.0, (high - low).length() / 2.0));
+                self.meshes.push(from..from + part);
+                self.kinds.push(i);
+            }
+        } else if let Some(m) = k.rough().filter(|m| m.indices.len() < self.meshes[i].len()) {
+            let (from, base) = (self.indices.len() as u32, self.corners.len() as u32 / 16);
+            self.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
+            self.holds.resize(self.corners.len() / 16, [0; 8]);
+            self.indices.extend(m.indices.iter().map(|i| i + base));
+            self.rough[i] = self.meshes.len();
+            self.meshes.push(from..self.indices.len() as u32);
+            self.kinds.push(i);
+        }
+    }
+}
+
+/// Whether a game is so large that not all of it is drawn.
+pub fn many(game: &Game) -> bool {
+    game.kinds.iter().any(|k| k.land.is_some()) || game.levels.iter().any(|l| l.1.len() > MANY)
+}
+
+/// What can be seen: the sides of the view, and the box that throws shadows into it.
+struct Seen {
+    eye: Vec3,
+    sides: [Vec4; 4],
+    sun: Mat4,
+    reach: f32,
+}
+
+impl Seen {
+    fn new(eye: Vec3, view: Mat4, sun: [f32; 16]) -> Self {
+        let sun = Mat4::from_cols_array(&sun);
+        let side = |s: Vec4| s / s.truncate().length();
+        let w = view.row(3);
+        let sides = [w + view.row(0), w - view.row(0), w + view.row(1), w - view.row(1)].map(side);
+        Self { eye, sides, sun, reach: 1.0 / sun.row(0).truncate().length() }
+    }
+
+    /// How large a ball around this is on the screen, as a part of its height. None: it can neither be seen nor throw a shadow.
+    fn size(&self, at: Vec3, radius: f32) -> Option<f32> {
+        let size = radius / ((at - self.eye).length() * HALF_VIEW.tan()).max(1e-3);
+        let in_view = self.sides.iter().all(|s| s.dot(at.extend(1.0)) > -radius);
+        let shade = self.sun.transform_point3(at);
+        let most = 1.0 + radius / self.reach;
+        (size > TINY && (in_view || (shade.x.abs() < most && shade.y.abs() < most))).then_some(size)
     }
 }
 
@@ -188,7 +285,7 @@ pub struct Picture {
 
 impl Picture {
     pub fn new(game: &Game, shapes: &mut Shapes, w: &World, size: (u32, u32), extra: &Extra) -> Self {
-        if game.look.real && shapes.bounce.as_ref().is_none_or(|b| b.level != w.level) {
+        if game.look.real && !shapes.counting && shapes.bounce.as_ref().is_none_or(|b| b.level != w.level) {
             shapes.bounce = Some(Bounce::new(game, shapes, w.level));
         }
         let size = (size.0.max(1), size.1.max(1));
@@ -197,6 +294,22 @@ impl Picture {
         let (eye, target) = (eye + shaken(w, now), target + shaken(w, now));
         let view = view(eye, target, size);
 
+        let globals = globals(game, w, now, eye, target, view, shapes.bounce.as_ref());
+        // Shadows from far away count too, where there are any.
+        let far_sun = if globals.look[2] > 0.0 { globals.sun_far } else { globals.sun_view };
+        let seen = many(game).then(|| Seen::new(eye, view, far_sun));
+        let me = w.followed(game).filter(|_| game.look.view != View::Fixed);
+        // What is drawn between the camera and what it follows turns see-through. But who is in a house wants to see it.
+        let covers = |t: &Thing| {
+            me.filter(|me| me.id != t.id && game.kinds[t.kind].land.is_none()).is_some_and(|me| {
+                let pose = t.pose();
+                let [eye, at] = [eye, me.at.into()].map(|p| pose.inverse_transform_point(p));
+                let area = |part: f32| Aabb::from_half_extents(Vec3::ZERO, shapes.half[t.kind] * part);
+                // What only touches it from behind, like the edge of a roof, does not cover it.
+                let near = 1.0 - 1.2 / (at - eye).length().max(1.2);
+                area(1.0).intersects_local_ray(&Ray::new(eye, at - eye), near) && !area(0.8).contains_local_point(at)
+            })
+        };
         let mut things: Vec<f32> = Vec::new();
         let mut draws: Vec<(usize, Range<u32>)> = Vec::new();
         let mut seen_through: Vec<&Thing> = Vec::new();
@@ -228,21 +341,47 @@ impl Picture {
             }
             things.extend([x, y - low, z, last]);
             things.extend(turn.to_array());
+            let opacity = if covers(t) { opacity * 0.3 } else { opacity };
             things.extend([r, g, b, glow, opacity, flash, wide * size, high * size]);
         };
         for i in (0..game.kinds.len()).filter(|i| !shapes.meshes[*i].is_empty()) {
             let from = things.len() as u32 / 16;
-            for t in w.things.iter().filter(|t| t.alive && t.kind == i) {
+            let mut small: Vec<&Thing> = Vec::new();
+            let radius = shapes.half[i].length() * 1.3;
+            for t in w
+                .things
+                .iter()
+                .filter(|t| t.alive && t.kind == i && !(game.look.view == View::Eyes && me.is_some_and(|me| me.id == t.id)))
+            {
                 let [.., size, opacity, _] = paint(game, t).looks;
-                if opacity < 1.0 {
-                    seen_through.push(t);
+                let large = seen.as_ref().filter(|_| shapes.squares[i].is_empty());
+                let large = large.map_or(Some(1.0), |s| s.size(t.at.into(), radius * size));
+                if opacity < 1.0 || covers(t) {
+                    seen_through.extend(large.map(|_| t));
                 } else if size > 0.0 {
-                    add(&mut things, t);
+                    match large {
+                        Some(n) if n > SMALL || shapes.rough[i] == i => add(&mut things, t),
+                        Some(_) => small.push(t),
+                        None => {}
+                    }
                 }
             }
             let to = things.len() as u32 / 16;
-            if to > from {
-                draws.push((i, from..to));
+            if shapes.squares[i].is_empty() {
+                if to > from {
+                    draws.push((i, from..to));
+                }
+            } else if let Some(seen) = &seen {
+                let lands = w.things.iter().filter(|t| t.alive && t.kind == i);
+                for (n, t) in (from..to).zip(lands) {
+                    let place = |middle: Vec3| t.pose().rotation * middle + Vec3::from(t.at);
+                    let squares = shapes.squares[i].iter().filter(|s| seen.size(place(s.1), s.2).is_some());
+                    draws.extend(squares.map(|s| (s.0, n..n + 1)));
+                }
+            }
+            small.into_iter().for_each(|t| add(&mut things, t));
+            if things.len() as u32 / 16 > to {
+                draws.push((shapes.rough[i], to..things.len() as u32 / 16));
             }
         }
         // Sparks are always the same few triangles, so they do not count for the budget.
@@ -281,7 +420,6 @@ impl Picture {
             (t.kind, things.len() as u32 / 16 - 1, paint(game, t).looks[0].min(1.0))
         });
         let clear = clear.collect();
-        let globals = globals(game, w, now, eye, target, view, shapes.bounce.as_ref());
         let flat = over(game, w, target, view, size, extra);
         // From pixels to the graphics card's -1 to 1.
         let (x, y) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
@@ -289,6 +427,17 @@ impl Picture {
             [left * x - 1.0, 1.0 - top * y, x, -y, *a, *b, *c, *d, *e, *f, *g, *h]
         };
         Self { globals, things, bones, draws, clear, rects: flat.rects.iter().map(place).collect() }
+    }
+}
+
+impl Picture {
+    /// How many kinds and triangles are drawn.
+    pub fn count(&self, shapes: &Shapes) -> (usize, usize) {
+        // The last one is for the sparks. They are always the same few triangles, so they do not count for the budget.
+        let solid = self.draws[..self.draws.len() - 1].iter().map(|(mesh, all)| (*mesh, all.len()));
+        let all: Vec<(usize, usize)> = solid.chain(self.clear.iter().map(|c| (c.0, 1))).collect();
+        let kinds = all.iter().map(|a| shapes.kinds[a.0]).collect::<std::collections::BTreeSet<_>>().len();
+        (kinds, all.iter().map(|(mesh, n)| shapes.meshes[*mesh].len() / 3 * n).sum())
     }
 }
 
@@ -317,6 +466,8 @@ pub struct Globals {
     /// The first of the points that saw the light bounce, and how many of them there are on one unit. 0 is none.
     pub low: [f32; 4],
     pub points: [f32; 4],
+    /// The same as `sun_view`, for a much larger part of the world. Only where the third number of `look` is 1.
+    pub sun_far: [f32; 16],
 }
 
 fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4, bounce: Option<&Bounce>) -> Globals {
@@ -324,16 +475,21 @@ fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4
     let sun = Vec3::from(game.look.sun).normalize();
     // Shadows cover what is around the camera's target. Further away there are none, or all of them would be coarse.
     let reach = ((eye - target).length() * 1.6).clamp(10.0, 150.0);
-    let texel = 2.0 * reach / SHADOW_SIZE as f32;
     let turned = look_at_mat4(Vec3::ZERO, -sun, upward(sun));
-    // Moves in whole steps of a texel, or the edges of shadows would crawl when the camera moves.
-    let mut middle = turned.transform_point3(target);
-    middle.x = (middle.x / texel).round() * texel;
-    middle.y = (middle.y / texel).round() * texel;
-    let deep = 4.0 * reach + 1000.0;
-    let sun_view = directx::orthographic(-reach, reach, -reach, reach, 0.0, 2.0 * deep)
-        * Mat4::from_translation(Vec3::new(-middle.x, -middle.y, -middle.z - deep))
-        * turned;
+    let around = |reach: f32| {
+        // Moves in whole steps of a texel, or the edges of shadows would crawl when the camera moves.
+        let texel = 2.0 * reach / SHADOW_SIZE as f32;
+        let mut middle = turned.transform_point3(target);
+        middle.x = (middle.x / texel).round() * texel;
+        middle.y = (middle.y / texel).round() * texel;
+        let deep = 4.0 * reach + 1000.0;
+        let view = directx::orthographic(-reach, reach, -reach, reach, 0.0, 2.0 * deep)
+            * Mat4::from_translation(Vec3::new(-middle.x, -middle.y, -middle.z - deep))
+            * turned;
+        (view, texel)
+    };
+    let (sun_view, texel) = around(reach);
+    let hills = game.kinds.iter().any(|k| k.land.is_some());
 
     let mut shining: Vec<_> = w.things.iter().filter(|t| t.alive && paint(game, t).looks[1] > 0.0).collect();
     shining.sort_by(|a, b| {
@@ -358,10 +514,11 @@ fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4
         // Starts again after some hours, before the steps between two seconds get too large.
         sunlight: four(w.show.scene(game, 1, now).into(), (now % 1_000_000) as f32 / 60.0),
         lights,
-        look: [f32::from(u8::from(game.look.real)), (eye - target).length() * 0.1, 0.0, 0.0],
+        look: [f32::from(u8::from(game.look.real)), (eye - target).length() * 0.1, f32::from(u8::from(hills)), 0.0],
         tiles: std::array::from_fn(|i| game.textures.get(i).map_or(1.0, |t| t.size)),
         low: bounce.map_or([0.0; 4], |b| four(b.low, 1.0 / b.step)),
         points: bounce.map_or([1.0; 4], |b| four(Vec3::from(b.points.map(|n| n as f32)), 0.0)),
+        sun_far: if hills { around(reach * FURTHER).0 } else { sun_view }.to_cols_array(),
     }
 }
 

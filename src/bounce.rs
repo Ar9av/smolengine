@@ -3,7 +3,7 @@
 //! so rules can change the sky and the sun at no cost.
 
 use crate::picture::Shapes;
-use crate::world::{Body, Game, linear};
+use crate::world::{Body, Game, Place, linear};
 use rapier3d::glamx::Vec3;
 use rapier3d::math::Rotation;
 use rapier3d::parry::bounding_volume::Aabb;
@@ -17,6 +17,8 @@ const WAYS: usize = 64;
 const TRIANGLES: usize = 200_000;
 /// A large floor does not stretch the points over places where nobody plays: no thing counts for more than this to each side.
 const WIDE: f32 = 8.0;
+/// How far from the start points are in a world with hills.
+const AROUND: f32 = 60.0;
 /// The ways in which light is kept apart.
 const SIDES: [Vec3; 6] = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
 
@@ -57,7 +59,8 @@ impl Triangle {
 /// What never moves, as triangles in the world.
 fn still(game: &Game, shapes: &Shapes, level: usize) -> Vec<Triangle> {
     let mut all = Vec::new();
-    for p in &game.levels[level].1 {
+    // What grows on hills is too much, and hardly changes the light.
+    for p in game.levels[level].1.iter().filter(|p| !p.scattered) {
         let kind = &game.kinds[p.kind];
         let paint = p.paint.unwrap_or(kind.paint);
         let [.., size, opacity, _] = paint.looks;
@@ -92,7 +95,12 @@ fn still(game: &Game, shapes: &Shapes, level: usize) -> Vec<Triangle> {
 /// Where the points are: around everything that matters for playing, and not around what is only to be seen far away.
 fn places(game: &Game, shapes: &Shapes, level: usize) -> (Vec3, f32, [usize; 3]) {
     let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-    for p in game.levels[level].1.iter().filter(|p| game.kinds[p.kind].body != Body::None) {
+    let counts = |p: &&Place| game.kinds[p.kind].body != Body::None && game.kinds[p.kind].land.is_none() && !p.scattered;
+    // In a wide world only what is around the start: the rest is open ground.
+    let all = || game.levels[level].1.iter().filter(counts);
+    let first = all().find(|p| game.kinds[p.kind].body == Body::Character).or(all().next()).map_or(Vec3::ZERO, |p| p.at.into());
+    let hills = game.levels[level].1.iter().any(|p| game.kinds[p.kind].land.is_some());
+    for p in all().filter(|p| !hills || (Vec3::from(p.at) - first).length() < AROUND) {
         let (at, half) = (Vec3::from(p.at), shapes.half[p.kind]);
         // Turned in any way, it fits into this.
         let across = half.x.hypot(half.z);

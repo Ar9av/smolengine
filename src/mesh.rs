@@ -1,6 +1,7 @@
 //! Shapes written as text: `box 1 2 1`, `sphere .5`, `capsule .4 1.8`.
 //! Y is up, shapes are centred on the origin, and triangles face outward.
 
+use crate::land::{self, Land};
 use crate::world::unknown;
 use rapier3d::math::{Pose, Vector};
 use std::f32::consts::{PI, TAU};
@@ -10,8 +11,9 @@ fn sin_cos(turn: f32) -> (f32, f32) {
     libm::sincosf(turn)
 }
 
-/// Sides of a round shape.
+/// Sides of a round shape, and of one that is far away.
 const SEGMENTS: usize = 24;
+const FEW: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
@@ -66,7 +68,7 @@ impl Mesh {
 }
 
 /// Every shape with the sizes it takes, in order.
-pub const SHAPES: [(&str, &[&str]); 12] = [
+pub const SHAPES: [(&str, &[&str]); 13] = [
     ("box", &["width", "height", "depth"]),
     ("sphere", &["radius"]),
     ("capsule", &["radius", "height"]),
@@ -79,6 +81,7 @@ pub const SHAPES: [(&str, &[&str]); 12] = [
     ("ring", &["radius", "width"]),
     ("rock", &["width", "height", "depth"]),
     ("prism", &["sides", "radius", "height"]),
+    ("hills", &["width", "height", "depth", "seed"]),
 ];
 
 /// Small things fall through shapes that are 1,000 wide, because the physics engine counts in 32-bit numbers.
@@ -91,6 +94,9 @@ pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
     let Some((name, sizes)) = SHAPES.iter().find(|(n, _)| *n == name) else {
         return Err(unknown("shape", name, SHAPES.iter().map(|s| s.0)));
     };
+    if *name == "hills" {
+        return land::parse(text).map(|n| (*name, n));
+    }
     let given: Vec<Option<f32>> = words.map(|w| w.parse().ok().filter(|v| (0.001..=LARGEST).contains(v))).collect();
     match given.iter().copied().collect::<Option<Vec<f32>>>() {
         Some(n) if *name == "capsule" && n.len() == 2 && n[1] < n[0] * 2.0 => {
@@ -114,6 +120,15 @@ pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
 }
 
 pub fn shape(text: &str) -> Result<Mesh, String> {
+    round(text, SEGMENTS)
+}
+
+/// The same with fewer corners, for what is far away.
+pub fn rough(text: &str) -> Result<Mesh, String> {
+    round(text, FEW)
+}
+
+fn round(text: &str, sides: usize) -> Result<Mesh, String> {
     let (name, n) = parse(text)?;
     Ok(match name {
         "box" => hull(
@@ -137,36 +152,40 @@ pub fn shape(text: &str) -> Result<Mesh, String> {
         }
         "dome" => {
             let low = -n[0] / 2.0;
-            let mut p = arc(n[0], low, 0.0, PI / 2.0);
+            let mut p = arc(sides, n[0], low, 0.0, PI / 2.0);
             p.extend([[n[0], low, 0.0, -1.0], [0.0, low, 0.0, -1.0]]);
-            lathe(&p)
+            lathe(sides, &p)
         }
-        "ring" => ring(n[0], n[1]),
+        "ring" => ring(n[0], n[1], sides),
         "rock" => rock([n[0], n[1], n[2]]),
+        "hills" => Land::new(&n).mesh(),
         "prism" => prism(n[0] as usize, n[1], n[2]),
-        "sphere" => lathe(&arc(n[0], 0.0, 0.0, PI)),
+        "sphere" => lathe(sides, &arc(sides, n[0], 0.0, 0.0, PI)),
         "cylinder" => {
             let (r, h) = (n[0], n[1] / 2.0);
-            lathe(&[
-                [0.0, h, 0.0, 1.0],
-                [r, h, 0.0, 1.0],
-                [r, h, 1.0, 0.0],
-                [r, -h, 1.0, 0.0],
-                [r, -h, 0.0, -1.0],
-                [0.0, -h, 0.0, -1.0],
-            ])
+            lathe(
+                sides,
+                &[
+                    [0.0, h, 0.0, 1.0],
+                    [r, h, 0.0, 1.0],
+                    [r, h, 1.0, 0.0],
+                    [r, -h, 1.0, 0.0],
+                    [r, -h, 0.0, -1.0],
+                    [0.0, -h, 0.0, -1.0],
+                ],
+            )
         }
         "cone" => {
             let (r, h) = (n[0], n[1] / 2.0);
             let slope = r.hypot(n[1]);
             let (nr, ny) = (n[1] / slope, r / slope);
-            lathe(&[[0.0, h, nr, ny], [r, -h, nr, ny], [r, -h, 0.0, -1.0], [0.0, -h, 0.0, -1.0]])
+            lathe(sides, &[[0.0, h, nr, ny], [r, -h, nr, ny], [r, -h, 0.0, -1.0], [0.0, -h, 0.0, -1.0]])
         }
         _ => {
             let (r, straight) = (n[0], n[1] / 2.0 - n[0]);
-            let mut p = arc(r, straight, 0.0, PI / 2.0);
-            p.extend(arc(r, -straight, PI / 2.0, PI));
-            lathe(&p)
+            let mut p = arc(sides, r, straight, 0.0, PI / 2.0);
+            p.extend(arc(sides, r, -straight, PI / 2.0, PI));
+            lathe(sides, &p)
         }
     })
 }
@@ -248,12 +267,12 @@ fn rock(size: [f32; 3]) -> Mesh {
 }
 
 /// A flat band around the middle. It begins away from the viewer and goes to the right, like a clock.
-fn ring(radius: f32, width: f32) -> Mesh {
+fn ring(radius: f32, width: f32, sides: usize) -> Mesh {
     let mut m = Mesh::default();
     let color = [1.0, 1.0, 1.0, FOLLOWS + RING];
-    for s in 0..=SEGMENTS * 2 {
+    for s in 0..=sides * 2 {
         // A little less than all the way, or the shader could not tell the end from the beginning.
-        let (sin, cos) = sin_cos(s as f32 / (SEGMENTS * 2) as f32 * TAU * 0.99999);
+        let (sin, cos) = sin_cos(s as f32 / (sides * 2) as f32 * TAU * 0.99999);
         for r in [radius - width / 2.0, radius + width / 2.0] {
             m.vertices.push(Vertex { at: [r * sin, 0.0, -r * cos], normal: [0.0, 1.0, 0.0], color, skin: NO_SKIN, uv: [0.0; 2] });
         }
@@ -266,8 +285,8 @@ fn ring(radius: f32, width: f32) -> Mesh {
 }
 
 /// Points `[radius, y, normal out, normal up]` along a half circle, from the top down.
-fn arc(r: f32, lift: f32, from: f32, to: f32) -> Vec<[f32; 4]> {
-    let steps = ((to - from) / PI * SEGMENTS as f32 / 2.0).round() as usize;
+fn arc(sides: usize, r: f32, lift: f32, from: f32, to: f32) -> Vec<[f32; 4]> {
+    let steps = ((to - from) / PI * sides as f32 / 2.0).round() as usize;
     (0..=steps)
         .map(|i| {
             let (s, c) = sin_cos(from + (to - from) * i as f32 / steps as f32);
@@ -279,19 +298,19 @@ fn arc(r: f32, lift: f32, from: f32, to: f32) -> Vec<[f32; 4]> {
 }
 
 /// Turns a profile, listed from the top down, around the Y axis.
-fn lathe(profile: &[[f32; 4]]) -> Mesh {
+fn lathe(sides: usize, profile: &[[f32; 4]]) -> Mesh {
     let mut m = Mesh::default();
     for [r, y, out, up] in profile {
-        for s in 0..=SEGMENTS {
+        for s in 0..=sides {
             // The last column lands exactly on the first, so the seam cannot open.
-            let (sin, cos) = sin_cos((s % SEGMENTS) as f32 / SEGMENTS as f32 * TAU);
+            let (sin, cos) = sin_cos((s % sides) as f32 / sides as f32 * TAU);
             let (at, normal) = ([r * sin, *y, r * cos], [out * sin, *up, out * cos]);
             m.vertices.push(Vertex { at, normal, color: PLAIN, skin: NO_SKIN, uv: [0.0; 2] });
         }
     }
-    let row = SEGMENTS as u32 + 1;
+    let row = sides as u32 + 1;
     for p in 0..profile.len() as u32 - 1 {
-        for s in 0..SEGMENTS as u32 {
+        for s in 0..sides as u32 {
             let (a, b) = (p * row + s, (p + 1) * row + s);
             for t in [[a, b, b + 1], [a, b + 1, a + 1]] {
                 let [x, y, z] = t.map(|i| m.vertices[i as usize].at);
@@ -388,6 +407,7 @@ mod tests {
             let text = match name {
                 "ring" => "ring 1 .4".into(),
                 "prism" => "prism 6 1 .5".into(),
+                "hills" => "hills 64 12 64 3".into(),
                 _ => format!("{name} {}", ["0.4", "1.8", "1.2"][..sizes.len()].join(" ")),
             };
             for [a, b, c] in triangles(&shape(&text).unwrap()) {

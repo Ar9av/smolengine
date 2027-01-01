@@ -85,20 +85,17 @@ function frame(color, depth) {
   return f;
 }
 
-let pipes, buffers, shadow, shadowFrame, half, size;
+let pipes, buffers, shadow, shadows, shadowFrame, half, size;
 
 function prepare() {
   // Light brighter than white needs these; without them it is cut off at white, which is still a picture.
   half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? gl.RGBA16F : gl.RGBA8;
   pipes = Object.fromEntries(Object.entries({
-    shadow: ['shadow_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
+    shadow: ['shadow_vs'], further: ['shadow_far_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
     blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], rect: ['rect_vs', 'rect_fs'],
   }).map(([name, parts]) => [name, program(...parts)]));
   buffers = Object.fromEntries(['corners', 'holds', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
-  shadow = texture(gl.DEPTH_COMPONENT32F, SHADOW, SHADOW, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
-  shadowFrame = frame(null, shadow);
+  shade(1);
   size = [0, 0];
 
   const [corners, cornerCount, indices, indexCount, side, count, color, relief, holds, ...room] = list(engine.shapes());
@@ -136,6 +133,16 @@ function prepare() {
   buffers.none = gl.createVertexArray();
   bounces = gl.createTexture();
   bounced = -1;
+}
+
+/** One shadow map, or two beside each other. */
+function shade(maps) {
+  if (shadow) { gl.deleteTexture(shadow); gl.deleteFramebuffer(shadowFrame); }
+  shadow = texture(gl.DEPTH_COMPONENT32F, SHADOW * maps, SHADOW, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  shadowFrame = frame(null, shadow);
+  shadows = maps;
 }
 
 let layers, bones, bounces, bounced, many, light, bright, bloom, picture, deep, noisy, corners;
@@ -225,18 +232,23 @@ function draw() {
   gl.frontFace(gl.CW);
   gl.bindVertexArray(buffers.solid);
   for (const place of [1, 3, 4, 9]) put(place, null);
+  // These numbers are `look` in the globals: hills have a second shadow map, and only the real style has mirrors.
+  const [real, , hills] = f32(globals, globalCount).slice(192, 195), maps = hills ? 2 : 1;
+  if (shadows !== maps) shade(maps);
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFrame);
-  gl.viewport(0, 0, SHADOW, SHADOW);
   gl.clear(gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.POLYGON_OFFSET_FILL);
   gl.polygonOffset(2, 0);
-  gl.useProgram(pipes.shadow);
-  all();
+  [pipes.shadow, pipes.further].slice(0, maps).forEach((pipe, i) => {
+    gl.viewport(i * SHADOW, 0, SHADOW, SHADOW);
+    gl.useProgram(pipe);
+    all();
+  });
   gl.disable(gl.POLYGON_OFFSET_FILL);
   put(1, shadow);
   layers.forEach((t, i) => { gl.activeTexture(gl.TEXTURE5 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); });
-  // Only the real style has mirrors and darkens corners. This number is `look` in the globals.
-  if (f32(globals, globalCount)[192]) {
+  // Only the real style has mirrors and darkens corners.
+  if (real) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, deep.frame);
     gl.viewport(0, 0, deep.w, deep.h);
     gl.clearColor(0, 0, 0, 1);
@@ -522,7 +534,7 @@ try {
   // Says 'tap' instead of a key, already before the first touch.
   if (matchMedia('(pointer: coarse)').matches) engine.click(-1, true, false, 0, 0, 1, 1);
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); seen = undefined; });
-  canvas.addEventListener('webglcontextrestored', () => { [many, light, bright, bloom, picture, deep, noisy, corners] = []; prepare(); seen = undefined; });
+  canvas.addEventListener('webglcontextrestored', () => { [many, light, bright, bloom, picture, deep, noisy, corners, shadow] = []; prepare(); seen = undefined; });
   $('note').hidden = true;
   // For tests.
   globalThis.smol = { engine, give, draw };

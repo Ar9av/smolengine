@@ -1,6 +1,7 @@
 //! Checking a game and playing it without pictures. Everything here works on text, so it runs anywhere.
 
 use crate::describe::{describe, point};
+use crate::picture::{Extra, Picture, Shapes, many};
 use crate::play::{Inputs, TICKS_PER_SECOND};
 use crate::rules::{GONE, MOST_EVENTS};
 use crate::sim::{Over, Sim, Thing, What, World};
@@ -280,7 +281,19 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
 
     let mut r = Report::default();
     let triangles: Vec<usize> = game.kinds.iter().map(|k| k.mesh().indices.len() / 3).collect();
-    let drawn = |w: &World| {
+    // Of a large world only a part is drawn. To find out which costs too much to do it on every tick.
+    let mut large = many(game).then(|| {
+        let mut shapes = Shapes::new(game);
+        shapes.counting = true;
+        shapes
+    });
+    let mut drawn = |w: &World| {
+        if let Some(shapes) = &mut large {
+            if !w.tick.is_multiple_of(TICKS_PER_SECOND) {
+                return (0, 0);
+            }
+            return Picture::new(game, shapes, w, (1280, 720), &Extra::default()).count(shapes);
+        }
         let shown: Vec<usize> = w.things.iter().filter(|t| t.alive && triangles[t.kind] > 0).map(|t| t.kind).collect();
         (shown.iter().collect::<BTreeSet<_>>().len(), shown.iter().map(|k| triangles[*k]).sum::<usize>())
     };
@@ -481,6 +494,7 @@ pub fn check_game(game: &Rc<Game>, plays: &[(String, String)]) -> Result<String,
     for kind in &game.kinds {
         notes.extend(kind.note.iter().map(|n| n.replacen("the model is", &format!("the model of {} is", kind.name), 1)));
     }
+    notes.extend(game.notes.iter().cloned());
     let mut most = (0, 0, 0);
     for (i, (name, _)) in game.levels.iter().enumerate() {
         // A mistake in the rules is the same in every level.

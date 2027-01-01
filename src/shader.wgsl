@@ -11,10 +11,11 @@ struct Globals {
   sky: vec4f,         // w: number of lights
   sunlight: vec4f,    // w: seconds, for what moves by itself
   lights: array<Light, 16>,
-  look: vec4f,         // 1 for the real style, how far a corner darkens
+  look: vec4f,         // 1 for the real style, how far a corner darkens, 1 with a second shadow map
   tiles: array<vec4f, 4>, // how wide each texture is in the world, 0 where the model says what goes where
   low: vec4f,         // the first point that saw light bounce; w: how many there are on one unit, 0 for none
   points: vec4f,      // how many there are each way
+  sun_far: mat4x4f,   // the second shadow map, for what is further away
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -100,6 +101,10 @@ fn held(t: Thing) -> mat3x4f {
   return g.sun_view * vec4f(rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz, 1.0);
 }
 
+@vertex fn shadow_far_vs(t: Thing) -> @builtin(position) vec4f {
+  return g.sun_far * vec4f(rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz, 1.0);
+}
+
 // How much of the sky clouds hide. They lie in one layer, so they get smaller toward the horizon.
 fn cloudy(dir: vec3f) -> f32 {
   let at = dir.xz / (max(dir.y, 0.0) + 0.12) * 1.3 + g.sunlight.w * 0.004;
@@ -140,10 +145,28 @@ fn sky(dir: vec3f) -> vec3f {
 // Even noise: neighbors differ much, and a few of them together have every value.
 fn scatter(pixel: vec2f) -> f32 { return fract(52.9829189 * fract(dot(floor(pixel), vec2f(0.06711056, 0.00583715)))); }
 
+// The two shadow maps lie side by side.
+fn half_map() -> vec2f { return vec2f(select(1.0, 0.5, g.look.z > 0.5), 1.0); }
+
+// Further away than the first map reaches. 1 where there is no second one.
+fn sunlit_far(world: vec3f, normal: vec3f) -> f32 {
+  if (g.look.z < 0.5) { return 1.0; }
+  let texel = 2.0 / (length(vec3f(g.sun_far[0].x, g.sun_far[1].x, g.sun_far[2].x)) * f32(textureDimensions(shadow_map).y));
+  let p = g.sun_far * vec4f(world + normal * texel * 2.0, 1.0);
+  let uv = vec2f(p.x * 0.25 + 0.75, 0.5 - p.y * 0.5);
+  let bias = 1.5 * texel * length(vec3f(g.sun_far[0].z, g.sun_far[1].z, g.sun_far[2].z));
+  var sum = 0.0;
+  for (var i = 0; i < 4; i++) {
+    let spot = (vec2f(f32(i & 1), f32(i >> 1u)) - 0.5) / vec2f(textureDimensions(shadow_map));
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + spot, p.z - bias);
+  }
+  return mix(sum * 0.25, 1.0, smoothstep(0.9, 0.98, max(abs(p.x), abs(p.y))));
+}
+
 fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
   // Moving along the surface's normal keeps a surface from shading itself.
   let p = g.sun_view * vec4f(world + normal * g.sun.w * 3.0, 1.0);
-  let uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  let uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * half_map();
   // Half a texel, in the depth units of the shadow map, so that it stays small however deep the map reaches.
   let bias = 0.5 * g.sun.w * length(vec3f(g.sun_view[0].z, g.sun_view[1].z, g.sun_view[2].z));
   let texel = 1.0 / vec2f(textureDimensions(shadow_map));
@@ -158,8 +181,9 @@ fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
     // Turned by the golden angle, so they never line up.
     way = vec2f(way.x * -0.737369 - way.y * 0.675490, way.x * 0.675490 - way.y * 0.737369);
   }
-  let edge = max(abs(p.x), abs(p.y));
-  return mix(sum / f32(many), 1.0, smoothstep(0.9, 1.0, edge));
+  let edge = smoothstep(0.9, 1.0, max(abs(p.x), abs(p.y)));
+  if (edge == 0.0) { return sum / f32(many); }
+  return mix(sum / f32(many), sunlit_far(world, normal), edge);
 }
 
 // Light from one direction on a surface, by the usual GGX model.
@@ -377,7 +401,7 @@ fn foggy(far: f32) -> f32 {
   let simple = select(0.0, in.surface.z, in.surface.z < 6.5);
   let color = in.color.rgb * select(vec3f(pattern(simple, uv, max(fwidth(uv), vec2f(0.0001))).x), paint, bare);
   let p = g.sun_view * vec4f(in.world + n * g.sun.w * 3.0, 1.0);
-  let sun = textureSampleCompareLevel(shadow_map, shadow_sampler, vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5), p.z);
+  let sun = textureSampleCompareLevel(shadow_map, shadow_sampler, vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * half_map(), p.z);
   var light = max(dot(n, g.sun.xyz), 0.0) * sun * g.sunlight.rgb * 5.5 / PI;
   for (var i = 0; i < i32(g.sky.w); i++) {
     let to = g.lights[i].at - in.world;
@@ -445,7 +469,12 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   var uv = in.local.xy;
   if (across.y > across.x && across.y > across.z) { uv = in.local.xz; } else if (across.x > across.z) { uv = in.local.zy; }
   let bare = in.surface.z > 99.0;
-  var look = pattern(select(in.surface.z, 0.0, bare), uv, max(fwidth(uv), vec2f(0.0001)));
+  // Hills: grass where one can walk, and rock where it is steep.
+  let hills = in.surface.z > 11.5 && !bare;
+  let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - in.normal.y + 0.14 * (cloud(in.world.xz * 0.4) - 0.5)), hills);
+  let blur = max(fwidth(uv), vec2f(0.0001));
+  var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare), uv, blur);
+  if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
   // The slope of the surface, from how its height changes from one pixel to the next.
   let plain = normalize(in.normal) * select(-1.0, 1.0, front);
   let dx = dpdx(in.world);
@@ -461,6 +490,11 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   var metal = in.surface.x;
   var rough = in.surface.y;
   var color = in.color.rgb * look.x;
+  if (hills) {
+    // Seen from afar, no meadow is one even green.
+    let wide = cloud(in.world.xz * 0.021) * 0.6 + cloud(in.world.xz * 0.09) * 0.4;
+    color = mix(color * mix(vec3f(0.72, 0.8, 0.8), vec3f(1.3, 1.14, 0.9), wide), vec3f(0.27, 0.25, 0.23) * look.x * (0.7 + 0.6 * wide), stone);
+  }
   // A texture lies on the sides like a pattern, upright, or where the model says.
   let layer = i32(max(in.surface.z - 99.5, 0.0));
   let wide = g.tiles[layer >> 2u][layer & 3];

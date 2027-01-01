@@ -10,9 +10,9 @@ Edit, then `smolengine check <folder>`, then `smolengine play <folder> "hold rig
 
 `smolengine find <folder> "score == 1" "won" --while "lives == 3" --save win`
 
-It makes these true in turn and keeps the keys and goals as `plays/win.json`. Far goals need nearer ones first. It also finds how to lose. `smolengine share <folder> --at <player page>` makes the game a link.
+It makes these true in turn and keeps the keys as `plays/win.json`. Far goals need nearer ones first. `smolengine share <folder> --at <player page>` makes the game a link.
 
-More: `smolengine guide look` (read it to make a game beautiful: light, parts, patterns, moving figures, screen texts), `guide move` (jumps, enemies, lifts), `guide feel` (effects, tuning).
+More: `smolengine guide look` (read it to make a game beautiful: light, parts, patterns, moving figures, screen texts), `guide world` (hills, forests, camera behind the player), `guide move` (jumps, enemies, lifts), `guide feel` (effects, tuning).
 
 ## game.json
 

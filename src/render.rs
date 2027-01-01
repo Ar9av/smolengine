@@ -58,6 +58,7 @@ pub struct Renderer {
     /// The light that bounces, and in which level.
     bounces: (Option<usize>, TextureView),
     shadow_pipe: RenderPipeline,
+    shadow_far_pipe: RenderPipeline,
     seen_pipe: RenderPipeline,
     corner_pipe: RenderPipeline,
     smooth_pipe: RenderPipeline,
@@ -70,7 +71,7 @@ pub struct Renderer {
     final_pipe: RenderPipeline,
     rect_pipe: RenderPipeline,
     copy_pipe: RenderPipeline,
-    shadow_group: BindGroup,
+    shadow_groups: [BindGroup; 2],
     sky_group: BindGroup,
     shapes: Shapes,
     corners: Buffer,
@@ -188,6 +189,12 @@ fn shadow_group(d: &Device, pipe: &RenderPipeline, globals: &Buffer, bones: &Tex
     group(d, pipe, &[(0, globals.as_entire_binding()), (10, BindingResource::TextureView(&bones))])
 }
 
+/// Hills have a second shadow map beside the first, for what is further away.
+fn shadow(d: &Device, game: &Game) -> TextureView {
+    let wide = if game.kinds.iter().any(|k| k.land.is_some()) { 2 } else { 1 };
+    texture(d, (SHADOW_SIZE * wide, SHADOW_SIZE), DEPTH, 1, TextureUsages::TEXTURE_BINDING).create_view(&Default::default())
+}
+
 fn buffer(d: &Device, size: usize, usage: BufferUsages) -> Buffer {
     let size = size.max(64).next_multiple_of(4) as u64;
     d.create_buffer(&BufferDescriptor { label: None, size, usage: usage | BufferUsages::COPY_DST, mapped_at_creation: false })
@@ -260,7 +267,7 @@ impl Renderer {
                     depth_write_enabled: Some(vs != "screen_vs"),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
-                    bias: DepthBiasState { slope_scale: if vs == "shadow_vs" { 2.0 } else { 0.0 }, ..Default::default() },
+                    bias: DepthBiasState { slope_scale: if vs.starts_with("shadow") { 2.0 } else { 0.0 }, ..Default::default() },
                 }),
                 multisample: MultisampleState {
                     count: if deep.is_some() && fs.is_some_and(|fs| fs != "seen_fs") { SAMPLES } else { 1 },
@@ -277,6 +284,7 @@ impl Renderer {
             })
         };
         let shadow_pipe = make("shadow_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
+        let shadow_far_pipe = make("shadow_far_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
         let seen_pipe = make("thing_vs", Some("seen_fs"), LIGHT, &solid, Some(CompareFunction::Less), None);
         let corner_pipe = make("screen_vs", Some("corner_fs"), LIGHT, &[], None, None);
         let smooth_pipe = make("screen_vs", Some("smooth_fs"), LIGHT, &[], None, None);
@@ -297,8 +305,7 @@ impl Renderer {
         let copy_pipe = make("screen_vs", Some("copy_fs"), screen, &[], None, None);
 
         let globals = buffer(&device, size_of::<Globals>(), BufferUsages::UNIFORM);
-        let shadow = texture(&device, (SHADOW_SIZE, SHADOW_SIZE), DEPTH, 1, TextureUsages::TEXTURE_BINDING)
-            .create_view(&Default::default());
+        let shadow = shadow(&device, game);
         let linear = SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..Default::default() };
         let sampler = device.create_sampler(&linear);
         let compare = device.create_sampler(&SamplerDescriptor { compare: Some(CompareFunction::LessEqual), ..linear });
@@ -312,7 +319,7 @@ impl Renderer {
             ..linear
         });
         let bones = bones(&device, [0; 2]);
-        let shadow_group = shadow_group(&device, &shadow_pipe, &globals, &bones);
+        let shadow_groups = [&shadow_pipe, &shadow_far_pipe].map(|pipe| shadow_group(&device, pipe, &globals, &bones));
         let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
@@ -338,6 +345,7 @@ impl Renderer {
             layers: empty_layers,
             bounces: (None, no_bounces),
             shadow_pipe,
+            shadow_far_pipe,
             seen_pipe,
             corner_pipe,
             smooth_pipe,
@@ -350,7 +358,7 @@ impl Renderer {
             final_pipe,
             rect_pipe,
             copy_pipe,
-            shadow_group,
+            shadow_groups,
             sky_group,
         };
         r.load(game);
@@ -369,6 +377,7 @@ impl Renderer {
         // They are on the graphics card then, and need no more room here.
         self.layers = layers(&self.device, &self.queue, &std::mem::take(&mut self.shapes.layers));
         self.canvas = None;
+        self.shadow = shadow(&self.device, game);
         // The same level can look different now.
         self.bounces.0 = None;
         let (corners, indices) = (&self.shapes.corners, &self.shapes.indices);
@@ -376,7 +385,8 @@ impl Renderer {
         self.holds = buffer(&self.device, self.shapes.holds.len() * 8, BufferUsages::VERTEX);
         self.queue.write_buffer(&self.holds, 0, self.shapes.holds.as_flattened());
         self.bones = bones(&self.device, self.shapes.bones);
-        self.shadow_group = shadow_group(&self.device, &self.shadow_pipe, &self.globals, &self.bones);
+        self.shadow_groups =
+            [&self.shadow_pipe, &self.shadow_far_pipe].map(|pipe| shadow_group(&self.device, pipe, &self.globals, &self.bones));
         self.indices = buffer(&self.device, indices.len() * 4, BufferUsages::INDEX);
         self.queue.write_buffer(&self.corners, 0, bytemuck::cast_slice(corners));
         self.queue.write_buffer(&self.indices, 0, bytemuck::cast_slice(indices));
@@ -463,12 +473,7 @@ impl Renderer {
             self.canvas = None;
         }
         self.resize(size);
-        // The last one is for the sparks. They are always the same few triangles, so they do not count for the budget.
-        let kinds = &p.draws[..p.draws.len() - 1];
-        let clear = p.clear.iter().map(|c| (c.0, 1));
-        let all: Vec<(usize, usize)> = kinds.iter().map(|(kind, all)| (*kind, all.len())).chain(clear).collect();
-        self.draws = all.iter().map(|a| a.0).collect::<std::collections::BTreeSet<_>>().len();
-        self.triangles = all.iter().map(|(kind, n)| self.shapes.meshes[*kind].len() / 3 * n).sum();
+        (self.draws, self.triangles) = p.count(&self.shapes);
         if self.things.size() < p.things.len() as u64 * 4 {
             self.things = buffer(&self.device, p.things.len() * 8, BufferUsages::VERTEX);
         }
@@ -501,9 +506,14 @@ impl Renderer {
                 depth_stencil_attachment: depth(&self.shadow, StoreOp::Store),
                 ..Default::default()
             });
-            pass.set_pipeline(&self.shadow_pipe);
-            pass.set_bind_group(0, &self.shadow_group, &[]);
-            all(&mut pass);
+            let maps = if p.globals.look[2] > 0.0 { 2 } else { 1 };
+            for (i, pipe) in [&self.shadow_pipe, &self.shadow_far_pipe].into_iter().enumerate().take(maps) {
+                let side = SHADOW_SIZE as f32;
+                pass.set_viewport(i as f32 * side, 0.0, side, side, 0.0, 1.0);
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, &self.shadow_groups[i], &[]);
+                all(&mut pass);
+            }
         }
         // Only the real style has mirrors and darkens corners.
         if game.look.real {

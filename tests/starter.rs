@@ -139,6 +139,13 @@ fn the_scene_in_the_guide_is_right() {
 }
 
 #[test]
+fn the_large_world_in_the_guide_is_right() {
+    let all: Vec<&str> = include_str!("../guide/world.md").split("```").collect();
+    let said = check(all[1].trim_start_matches("json"), all[3], &[]).unwrap();
+    assert!(!said.contains("found a place"), "{said}");
+}
+
+#[test]
 fn mistakes_in_rules_say_where_and_what_to_write() {
     for (from, to, expected) in [
         (

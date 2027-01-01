@@ -386,6 +386,20 @@ fn engine(s: &Rc<Shared>) -> Engine {
         Ok(hit.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
     });
     let c = s.clone();
+    e.register_fn("height", move |x: Dynamic, z: Dynamic| -> Res<Dynamic> {
+        c.steps.set(c.steps.get() + c.world.borrow().hills() as u64 / 8);
+        let high = c.world.borrow().height(&c.game, coordinate(&x)?, coordinate(&z)?);
+        Ok(high.map_or(Dynamic::UNIT, |h| f64::from(h).into()))
+    });
+    let c = s.clone();
+    e.register_fn("ahead", move |m: Me, speed: Dynamic| -> Res<()> {
+        let speed = within("ahead", &speed, -1000.0, 1000.0)?;
+        let t = &mut c.world.borrow_mut().things[m.0];
+        let (sin, cos) = libm::sincosf(t.turn.to_radians());
+        (t.vel[0], t.vel[2]) = (sin * speed, cos * speed);
+        Ok(())
+    });
+    let c = s.clone();
     e.register_fn("sound", move |name: &str| -> Res<()> {
         let known = c.game.sounds.iter().map(|s| s.0.as_str());
         if !known.clone().any(|k| k == name) {
@@ -790,12 +804,14 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 26] = [
+const CALLS: [(&str, &str, &[Names]); 28] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
     ("leap", "leap(1.6)", &[Any]),
     ("ray", "ray(me, 0, -2, 0)", &[Any, Any, Any, Any]),
+    ("height", "height(me.x, me.z)", &[Any, Any]),
+    ("ahead", "ahead(me, 5)", &[Any, Any]),
     ("sound", "sound(\"ping\")", &[Sound]),
     ("burst", "burst(me)", &[Any]),
     ("flash", "flash(me)", &[Any]),
