@@ -67,6 +67,53 @@ fn names_as_text_do_not_get_past_the_check() {
     first_tick("let n = 2; let twice = |x| x * n; if twice.call(4) != 8 { let bad = [1][7]; }").unwrap();
 }
 
+/// Many things that hum, in numbers that are none.
+#[test]
+fn sounds_stay_within_their_limits() {
+    let open = |sound: &str, rule: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "sounds": {{ "hum": {sound}, "ping": "sine 440 .1" }}, "kinds": {{ "a": {{ "body": "none" }} }},
+            "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
+        );
+        Game::parse(&json, &format!("fn a_tick(g, me) {{ {rule} }}")).map(Rc::new).map_err(|e| e.join("\n"))
+    };
+    let hum = |more: &str| format!(r#"{{ "sound": "sine 440 .1", "loop": true{more} }}"#);
+    for (sound, says) in [
+        (hum(r#", "far": 1e30"#), "sounds.hum.far"),
+        (hum(r#", "far": 0"#), "sounds.hum.far"),
+        (hum(r#", "volume": -1"#), "sounds.hum.volume"),
+        (hum(r#", "volum": 1"#), "did you mean \"volume\""),
+        (r#"{ "loop": 1, "sound": "sine 440 .1" }"#.into(), "sounds.hum.loop: must be true or false"),
+        (r#"{ "loop": true }"#.into(), "sounds.hum: is missing"),
+        ("5".into(), "sounds.hum: must be text"),
+    ] {
+        let said = open(&sound, "").unwrap_err();
+        assert!(said.contains(says), "{sound}: {said}");
+    }
+    for (rule, says) in [
+        ("sound(me, \"hum\", 0.0 / 0.0);", "not finite"),
+        ("sound(\"hum\", 1, 1.0 / 0.0);", "not finite"),
+        ("sound(me, \"hun\");", "did you mean \"hum\""),
+        ("hush(\"hun\");", "did you mean \"hum\""),
+        ("hush(\"ping\");", "ends by itself"),
+        ("sound();", "write sound("),
+        ("sound(me, \"hum\", 1, 1, 1);", "write sound("),
+    ] {
+        let said = open(&hum(""), rule).and_then(|g| Sim::new(&g, 1, 0).map_err(|e| e.join("\n"))?.step(Keys::default()));
+        assert!(said.as_ref().is_err_and(|e| e.contains(says)), "{rule}: {said:?}");
+    }
+    let start = std::time::Instant::now();
+    let many = r#"if tick() < 90 { for i in 0..100 { sound(create("a", 1e6, 0, i), "hum", 1e300, -1e300); } } for i in 0..100 { hush("hum"); sound("hum"); }"#;
+    let game = open(&hum(""), many).unwrap();
+    let sim = Sim::new(&game, 1, 0).unwrap();
+    for _ in 0..3 {
+        // It ends with a mistake, or goes on: both in good time.
+        let _ = sim.step(Keys::default());
+        smolengine::audio::heard(&game, &sim.world(), &sim.shared.events.borrow(), 0, None);
+    }
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
 /// A few KB can hold a large empty picture, and the game can name it on thousands of things.
 #[test]
 fn a_large_picture_is_read_once() {

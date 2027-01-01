@@ -1,8 +1,11 @@
 //! Sounds written as text, so a game needs no audio files: `sine 880>1760 .15 + noise .05`.
-//! Layers are joined with ` + ` and play together. Each one fades out over its length.
+//! Layers are joined with ` + ` and play together. Each one fades out over its length, unless the sound is a loop.
 
-use crate::sim::Rng;
-use crate::world::unknown;
+use crate::picture;
+use crate::sim::{Event, Rng, What, World};
+use crate::world::{Game, Sound, unknown};
+use rapier3d::math::Vector as Vec3;
+use std::collections::BTreeSet;
 
 /// Layer length, in seconds. A typo should not fill the memory or make a sound nobody hears.
 const SECONDS: std::ops::RangeInclusive<f32> = 0.01..=10.0;
@@ -16,8 +19,8 @@ struct Layer {
     seconds: f32,
 }
 
-/// Renders a sound to samples in `-1.0..=1.0`.
-pub fn sound(text: &str, rate: u32) -> Result<Vec<f32>, String> {
+/// Renders a sound to samples in `-1.0..=1.0`. In a loop, the longest layers do not fade, and their waves go on where it begins again.
+pub fn sound(text: &str, rate: u32, loops: bool) -> Result<Vec<f32>, String> {
     if text.split(" + ").count() > MOST_LAYERS {
         return Err(format!("a sound can have up to {MOST_LAYERS} layers"));
     }
@@ -28,13 +31,17 @@ pub fn sound(text: &str, rate: u32) -> Result<Vec<f32>, String> {
     for l in &layers {
         let mut phase = 0.0f32;
         let len = l.seconds * rate as f32;
+        let steady = loops && l.seconds == seconds;
+        // Only whole waves fit, so a loop is a little higher or lower than it says.
+        let waves = (l.from + l.to) / 2.0 * l.seconds;
+        let fit = if steady { waves.round().max(1.0) / waves } else { 1.0 };
         for (i, o) in out.iter_mut().take(len as usize).enumerate() {
             let t = i as f32 / len;
-            phase = (phase + (l.from + (l.to - l.from) * t) / rate as f32).fract();
+            phase = (phase + (l.from + (l.to - l.from) * t) * fit / rate as f32).fract();
             let v = if l.noise { rng.unit() * 2.0 - 1.0 } else { (l.wave)(phase) };
             // Two milliseconds of fade in, because a hard start clicks.
             let attack = (i as f32 / (0.002 * rate as f32)).min(1.0);
-            *o += v * attack * (1.0 - t).powi(2) / layers.len() as f32;
+            *o += v * if steady { 1.0 } else { attack * (1.0 - t).powi(2) } / layers.len() as f32;
         }
     }
     Ok(out)
@@ -90,49 +97,197 @@ pub fn wav(bytes: &[u8], rate: u32) -> Result<Vec<f32>, String> {
     Err(broken())
 }
 
-/// Voices at once. When there are more, the oldest stops.
+/// The last moment of a recording goes to where it begins, or each round of a loop would click. One that fits stays as it is.
+fn seam(samples: &mut [f32], rate: u32) {
+    let (Some(first), Some(last)) = (samples.first().copied(), samples.last().copied()) else { return };
+    let n = (rate as usize / 200).min(samples.len() / 2);
+    let from = samples.len() - n;
+    samples[from..].iter_mut().zip(1..).for_each(|(s, i)| *s = (*s + (first - last) * i as f32 / n as f32).clamp(-1.0, 1.0));
+}
+
+/// The samples of all sounds of a game. They were checked when the game was.
+pub fn load(game: &Game, rate: u32) -> Vec<Vec<f32>> {
+    let read = |s: &Sound| match game.waves.get(&s.text) {
+        Some(bytes) => wav(bytes, rate).map(|mut w| {
+            if s.loops {
+                seam(&mut w, rate);
+            }
+            w
+        }),
+        None => sound(&s.text, rate, s.loops),
+    };
+    game.sounds.iter().map(|s| read(s).unwrap_or_default()).collect()
+}
+
+/// Who listens: where the ears are, and which way is right.
+pub struct Ears(Vec3, Vec3);
+
+impl Ears {
+    /// They are at what the camera follows, because the camera itself is often far away, but left and right are those of the picture.
+    pub fn new(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> Self {
+        let (eye, target) = picture::camera(game, w, player, look);
+        let at = w.followed(game, player).map_or(target, |t| t.at.into());
+        Self(at, (target - eye).cross(picture::upward(target - eye)).normalize_or(Vec3::X))
+    }
+
+    /// How much of a sound from a place comes to each ear.
+    pub fn hear(&self, s: &Sound, at: [f32; 3]) -> [f32; 2] {
+        let way = Vec3::from(at) - self.0;
+        let far = way.length();
+        let loud = (1.0 - far / s.far).max(0.0).powi(2);
+        // Close by it comes from both sides, and never from one side alone.
+        let side = way.dot(self.1) / far.max(3.0) * 0.8;
+        [1.0 - side, 1.0 + side].map(|part| loud * part.min(1.0))
+    }
+}
+
+/// A sound as one hears it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Voice {
+    pub sound: usize,
+    /// The thing that a loop comes from, or 0.
+    pub of: u32,
+    /// How loud on the left and on the right.
+    pub sides: [f32; 2],
+    pub pitch: f32,
+}
+
+impl Voice {
+    fn loud(&self) -> f32 {
+        self.sides[0].max(self.sides[1])
+    }
+}
+
+/// Voices at once, without loops. When there are more, the quietest stops, and of two the older one.
 const MOST_VOICES: usize = 24;
+/// Loops at once: the loudest ones.
+const MOST_LOOPS: usize = 12;
+
+/// What begins to sound for a player, and the loops that are on.
+pub fn heard(game: &Game, w: &World, events: &[Event], player: usize, look: Option<[f32; 2]>) -> [Vec<Voice>; 2] {
+    let ears = std::cell::OnceCell::new();
+    let voice = |sound: usize, of: u32, at: Option<[f32; 3]>, [pitch, loud]: [f32; 2]| {
+        let s = &game.sounds[sound];
+        let sides = at.map_or([1.0; 2], |at| ears.get_or_init(|| Ears::new(game, w, player, look)).hear(s, at));
+        Some(Voice { sound, of, sides: sides.map(|v| v * loud * s.volume), pitch }).filter(|v| v.loud() > 0.0)
+    };
+    let starts = events.iter().filter_map(|e| match &e.what {
+        What::Sound(which, from, how) if !game.sounds[*which].loops => voice(*which, 0, from.map(|f| f.1), *how),
+        _ => None,
+    });
+    let loops = w.show.loops.iter().filter_map(|((of, which), how)| {
+        let at = match of {
+            // Things stand still when it is over, and only music goes on.
+            Some(id) => Some(w.things[w.find(*id).filter(|_| w.over.is_none())?].at),
+            None => None,
+        };
+        voice(*which, of.unwrap_or(0), at, *how)
+    });
+    let [mut starts, mut loops] = [starts.collect::<Vec<_>>(), loops.collect()];
+    [&mut starts, &mut loops].into_iter().for_each(|all| all.sort_by(|a, b| b.loud().total_cmp(&a.loud())));
+    // The same one twice at once would only be louder.
+    let mut known = BTreeSet::new();
+    starts.retain(|v| known.insert(v.sound));
+    loops.truncate(MOST_LOOPS);
+    [starts, loops]
+}
+
+/// A voice at work: where it is in its samples, and how loud it is now, which follows how loud it should be.
+struct Playing {
+    voice: Voice,
+    loops: bool,
+    at: f64,
+    now: [f32; 2],
+}
 
 /// All sounds of a game, and those that play now.
 #[derive(Default)]
 pub struct Mixer {
-    pub sounds: Vec<Vec<f32>>,
-    /// Which sound, and how far it is.
-    playing: Vec<(usize, usize)>,
+    sounds: Vec<Vec<f32>>,
+    playing: Vec<Playing>,
+    /// Nobody should hear anything now. All goes on in silence.
+    quiet: bool,
+    /// How loud everything is now.
+    master: f32,
+    /// Samples since the game was last heard of.
+    alone: usize,
 }
 
+/// Without news from the game for this long, it stands still, and its loops must not go on.
+const ALONE: f32 = 0.3;
+/// Seconds in which a loop comes and goes: one from a place, and music.
+const SOFT: [f32; 2] = [0.06, 1.0];
+
 impl Mixer {
-    /// Reads all sounds of a game. They were checked when the game was.
-    pub fn load(&mut self, game: &crate::world::Game, rate: u32) {
-        let read = |s: &(String, String)| match game.waves.get(&s.1) {
-            Some(bytes) => wav(bytes, rate),
-            None => sound(&s.1, rate),
-        };
-        self.sounds = game.sounds.iter().map(|s| read(s).unwrap_or_default()).collect();
-        self.playing.clear();
-    }
-
-    /// Starts a sound. The same one twice at once would only be louder.
-    pub fn play(&mut self, sound: usize) {
-        if !self.playing.contains(&(sound, 0)) {
-            self.playing.push((sound, 0));
-        }
-        if self.playing.len() > MOST_VOICES {
-            self.playing.remove(0);
+    /// Takes other sounds. With the same ones, music goes on.
+    pub fn take(&mut self, sounds: Vec<Vec<f32>>) {
+        if self.sounds != sounds {
+            self.sounds = sounds;
+            self.playing.clear();
         }
     }
 
-    /// The next samples of everything together, always from -1 to 1.
-    pub fn fill(&mut self, out: &mut [f32]) {
+    /// What `heard` says: these begin, and these loops are on. All other loops end.
+    pub fn hear(&mut self, [starts, loops]: &[Vec<Voice>; 2], quiet: bool) {
+        (self.quiet, self.alone) = (quiet, 0);
+        for v in starts.iter().filter(|_| !quiet) {
+            self.playing.push(Playing { voice: *v, loops: false, at: 0.0, now: v.sides });
+            let all = self.playing.iter().enumerate().filter(|(_, p)| !p.loops);
+            if all.clone().count() > MOST_VOICES
+                && let Some((i, _)) = all.min_by(|a, b| a.1.voice.loud().total_cmp(&b.1.voice.loud()))
+            {
+                self.playing.remove(i);
+            }
+        }
+        self.playing.iter_mut().filter(|p| p.loops).for_each(|p| p.voice.sides = [0.0; 2]);
+        for v in loops {
+            let same = |p: &&mut Playing| p.loops && (p.voice.of, p.voice.sound) == (v.of, v.sound);
+            match self.playing.iter_mut().find(same) {
+                // Also one that was about to end.
+                Some(p) => p.voice = *v,
+                None => {
+                    // Ten fires that burn since the start must not sound like one loud fire.
+                    let part = (f64::from(v.of) * 0.618).fract();
+                    let at = part * self.sounds.get(v.sound).map_or(0, Vec::len) as f64;
+                    self.playing.push(Playing { voice: *v, loops: true, at, now: [0.0; 2] });
+                }
+            }
+        }
+    }
+
+    /// The next samples of everything together, left and right in turn, always from -1 to 1.
+    pub fn fill(&mut self, out: &mut [f32], rate: u32) {
         out.fill(0.0);
-        for (which, at) in &mut self.playing {
-            let rest = self.sounds.get(*which).and_then(|s| s.get(*at..)).unwrap_or(&[]);
-            out.iter_mut().zip(rest).for_each(|(o, s)| *o += s * 0.5);
-            *at += out.len();
+        let rate = rate as f32;
+        for p in &mut self.playing {
+            let Some(s) = self.sounds.get(p.voice.sound).filter(|s| !s.is_empty()) else { continue };
+            let most = 1.0 / (SOFT[usize::from(p.voice.of == 0)] * rate);
+            for pair in out.chunks_exact_mut(2) {
+                if p.loops {
+                    p.at %= s.len() as f64;
+                }
+                let Some(v) = s.get(p.at as usize) else { break };
+                let next = s.get(p.at as usize + 1).copied().unwrap_or(if p.loops { s[0] } else { 0.0 });
+                let v = (v + (next - v) * p.at.fract() as f32) * 0.5;
+                for (i, o) in pair.iter_mut().enumerate() {
+                    p.now[i] += (p.voice.sides[i] - p.now[i]).clamp(-most, most);
+                    *o += v * p.now[i];
+                }
+                p.at += f64::from(p.voice.pitch);
+            }
         }
-        self.playing.retain(|(which, at)| self.sounds.get(*which).is_some_and(|s| *at < s.len()));
-        // Loud moments are pressed together instead of cut off.
-        out.iter_mut().for_each(|o| *o = o.tanh());
+        let sounds = &self.sounds;
+        self.playing.retain(|p| {
+            let left = sounds.get(p.voice.sound).is_some_and(|s| p.at < s.len() as f64);
+            if p.loops { p.now != [0.0; 2] || p.voice.sides != [0.0; 2] } else { left }
+        });
+        let (wanted, most) = (f32::from(!self.quiet && (self.alone as f32) < ALONE * rate), 1.0 / (0.03 * rate));
+        self.alone += out.len() / 2;
+        for pair in out.chunks_exact_mut(2) {
+            self.master += (wanted - self.master).clamp(-most, most);
+            // Loud moments are pressed together instead of cut off.
+            pair.iter_mut().for_each(|o| *o = (*o * self.master).tanh());
+        }
     }
 }
 
@@ -176,20 +331,20 @@ mod tests {
 
     #[test]
     fn has_the_pitch_and_length_it_says() {
-        let s = sound("sine 440 .5", RATE).unwrap();
+        let s = sound("sine 440 .5", RATE, false).unwrap();
         assert_eq!(s.len(), 24000);
         assert!(upward_crossings(&s).abs_diff(220) <= 1, "{}", upward_crossings(&s));
-        let sweep = sound("sine 200>800 1", RATE).unwrap();
+        let sweep = sound("sine 200>800 1", RATE, false).unwrap();
         assert!(upward_crossings(&sweep).abs_diff(500) <= 2, "{}", upward_crossings(&sweep));
     }
 
     #[test]
     fn never_clips_and_ends_quiet() {
         for text in ["square 440 .3", "saw 100 .3", "saw 100 .3 + noise .3 + sine 900 .1", "noise 1"] {
-            let s = sound(text, RATE).unwrap();
+            let s = sound(text, RATE, false).unwrap();
             assert!(s.iter().all(|v| v.abs() <= 1.0) && s.iter().any(|v| v.abs() > 0.1), "{text}");
             assert!(s[0].abs() < 0.01 && s[s.len() - 1].abs() < 0.01, "{text}");
-            assert_eq!(s, sound(text, RATE).unwrap(), "{text} must repeat exactly");
+            assert_eq!(s, sound(text, RATE, false).unwrap(), "{text} must repeat exactly");
         }
     }
 
@@ -214,27 +369,96 @@ mod tests {
         }
     }
 
+    fn voice(sound: usize, of: u32, sides: [f32; 2]) -> Voice {
+        Voice { sound, of, sides, pitch: 1.0 }
+    }
+
+    /// One side of what comes next, with this said to the mixer before every 0.01 seconds.
+    fn next(m: &mut Mixer, samples: usize, now: &[Vec<Voice>; 2], quiet: bool) -> [Vec<f32>; 2] {
+        let mut out = vec![0.0; samples * 2];
+        for part in out.chunks_mut(960) {
+            m.hear(now, quiet);
+            m.fill(part, RATE);
+        }
+        [0, 1].map(|side| out.iter().skip(side).step_by(2).copied().collect())
+    }
+
+    fn steepest(s: &[f32]) -> f32 {
+        s.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
     #[test]
     fn mixes_voices_without_clipping_and_forgets_finished_ones() {
-        let mut m = Mixer { sounds: vec![vec![1.0; 100], vec![0.5; 10]], ..Mixer::default() };
-        let mut out = [9.0; 50];
-        m.fill(&mut out);
-        assert_eq!(out, [0.0; 50]);
-        m.play(1);
-        m.play(1);
-        m.fill(&mut out);
-        assert!((out[0] - 0.25f32.tanh()).abs() < 1e-6 && out[10] == 0.0 && m.playing.is_empty(), "once, though asked twice");
-        for _ in 0..100 {
-            m.play(0);
-            m.fill(&mut out[..1]);
+        let mut m = Mixer { sounds: vec![vec![1.0; 100], vec![0.5; 10]], master: 1.0, ..Mixer::default() };
+        let none = [vec![], vec![]];
+        let [left, right] = next(&mut m, 50, &none, false);
+        assert!(left.iter().chain(&right).all(|v| *v == 0.0));
+        let [left, right] = next(&mut m, 50, &[vec![voice(1, 0, [1.0, 0.2])], vec![]], false);
+        assert!((left[0] - 0.25f32.tanh()).abs() < 1e-6 && (right[0] - 0.05f32.tanh()).abs() < 1e-6, "{left:?} {right:?}");
+        assert!(left[10] == 0.0 && m.playing.is_empty());
+        // Of too many, the quietest stop, and of two the older one.
+        for i in 0..100 {
+            m.hear(&[vec![voice(0, 0, [if i == 3 { 1.0 } else { 0.1 + i as f32 * 0.001 }; 2])], vec![]], false);
+            m.fill(&mut [0.0; 2], RATE);
         }
         assert_eq!(m.playing.len(), MOST_VOICES);
-        assert!(out.iter().all(|v| v.abs() <= 1.0));
+        assert!(m.playing[0].voice.sides[0] == 1.0 && m.playing[1].voice.sides[0] > 0.17);
+        let [left, _] = next(&mut m, 60, &none, false);
+        assert!(left.iter().all(|v| v.abs() <= 1.0) && left[0] > 0.5);
+        // A higher one is over sooner.
+        m.playing.clear();
+        next(&mut m, 60, &[vec![Voice { pitch: 2.0, ..voice(0, 0, [1.0; 2]) }], vec![]], false);
+        assert!(m.playing.is_empty());
+    }
+
+    /// A loop has no seam, comes and goes softly, and is never there twice.
+    #[test]
+    fn loops_go_on_without_a_click_until_they_are_not_wanted() {
+        let low = |i: i32| (((i as f32 * 0.0137).sin() * 30000.0) as i16).to_le_bytes();
+        let low: Vec<u8> = (0..4900).flat_map(low).collect();
+        let mut recorded = wav(&wave(1, 1, RATE, 16, &low), RATE).unwrap();
+        let (inside, jump) = (steepest(&recorded), (recorded[0] - recorded[recorded.len() - 1]).abs());
+        assert!(jump > 0.3, "{jump}");
+        seam(&mut recorded, RATE);
+        let hum = sound("sine 441.3 .1 + sine 220>330 .1", RATE, true).unwrap();
+        assert!(hum.len() == 4800 && hum[2400..].iter().any(|v| v.abs() > 0.5), "it does not fade");
+        for (samples, inside) in [(hum, 0.06), (recorded, inside + jump / 200.0)] {
+            let mut m = Mixer { sounds: vec![samples], ..Mixer::default() };
+            for (of, soft) in [(0, 48000), (7, 2900)] {
+                let on = [vec![], vec![voice(0, of, [1.0, 0.5])]];
+                let [left, right] = next(&mut m, 96000, &on, false);
+                let peak = |s: &[f32]| s.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+                assert!(steepest(&left) < inside, "{} {inside}", steepest(&left));
+                assert!(peak(&left[..soft / 10]) < 0.1 && peak(&left[90000..]) > 0.4 && peak(&right[90000..]) < 0.25);
+                assert_eq!(m.playing.len(), 1);
+                // Wanted again while it fades, it is still the same one.
+                next(&mut m, 960, &[vec![], vec![]], false);
+                next(&mut m, 48000, &on, false);
+                assert_eq!(m.playing.len(), 1);
+                // In a pause it is silent, and then goes on.
+                let [left, _] = next(&mut m, 9600, &on, true);
+                assert!(steepest(&left) < inside && peak(&left[1500..]) == 0.0 && m.playing.len() == 1);
+                assert!(peak(&next(&mut m, 9600, &on, false)[0]) > 0.4);
+                // So it is when nothing is heard of the game any more, as in a window that nobody sees.
+                let mut out = vec![0.0; 96000];
+                out.chunks_mut(960).for_each(|part| m.fill(part, RATE));
+                assert!(peak(&out[20000..28000]) > 0.4 && peak(&out[34000..]) == 0.0);
+                next(&mut m, 9600, &on, false);
+                let [left, _] = next(&mut m, soft + 960, &[vec![], vec![]], false);
+                assert!(steepest(&left) < inside && left[soft + 480..].iter().all(|v| *v == 0.0) && m.playing.is_empty());
+            }
+            // The same sounds again change nothing, as after a change of the rules. Others begin anew.
+            next(&mut m, 480, &[vec![], vec![voice(0, 0, [1.0; 2])]], false);
+            m.take(m.sounds.clone());
+            assert_eq!(m.playing.len(), 1);
+            m.take(vec![vec![0.5; 9]]);
+            assert!(m.playing.is_empty());
+        }
     }
 
     #[test]
     fn mistakes_say_what_to_write() {
-        assert!(sound("sin 440 1", RATE).unwrap_err().contains("did you mean \"sine\"?"));
+        assert!(sound("sin 440 1", RATE, false).unwrap_err().contains("did you mean \"sine\"?"));
         for bad in [
             "",
             "sine 440",
@@ -247,7 +471,7 @@ mod tests {
             "sine NaN 1",
             "sine 440 1 +",
         ] {
-            assert!(sound(bad, RATE).is_err(), "{bad}");
+            assert!(sound(bad, RATE, false).is_err(), "{bad}");
         }
     }
 }

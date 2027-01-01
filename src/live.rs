@@ -1,6 +1,7 @@
 //! A game that a person plays while its files change. It knows nothing about windows, so all of it can be tested.
 
 use crate::aim::{Aim, STEEPEST, ahead};
+use crate::audio::{Voice, heard};
 use crate::link::Next;
 use crate::picture::pointed;
 use crate::play::{Keys, TICKS_PER_SECOND};
@@ -203,6 +204,16 @@ impl Live {
 
     fn silent(&self) -> bool {
         self.mistake.is_empty() && self.link.as_ref().is_some_and(|l| l.silent())
+    }
+
+    /// What one hears now: what began with these events, and the loops that are on.
+    pub fn heard(&self, events: &[Event]) -> [Vec<Voice>; 2] {
+        heard(&self.game, &self.sim.world(), events, self.player(), self.looked())
+    }
+
+    /// Whether nothing should be heard. Loops go on in silence.
+    pub fn quiet(&self) -> bool {
+        self.paused || self.muted || !self.mistake.is_empty()
     }
 
     /// What is wrong, in red over the game.

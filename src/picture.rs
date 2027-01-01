@@ -212,7 +212,7 @@ pub(crate) fn sizes(game: &Game) -> Vec<Vec3> {
 }
 
 /// A direction that is safely "up" for something that looks along `way`.
-fn upward(way: Vec3) -> Vec3 {
+pub(crate) fn upward(way: Vec3) -> Vec3 {
     if way.normalize().y.abs() > 0.999 { Vec3::NEG_Z } else { Vec3::Y }
 }
 

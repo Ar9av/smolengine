@@ -1,10 +1,10 @@
 //! The window: shows the renderer's picture, passes on keys, and looks for changed files.
 
-use crate::audio::Mixer;
+use crate::audio::{Mixer, load};
 use crate::edit::Editor;
 use crate::live::Live;
 use crate::render::{Extra, Renderer, button_at, instance, open};
-use crate::sim::{What, World};
+use crate::sim::{Event, What, World};
 use crate::speaker;
 use crate::world::{Game, plain};
 use std::sync::{Arc, Mutex};
@@ -290,8 +290,10 @@ impl App {
                 eprintln!("{e}");
             }
         }
+        // The loudspeakers must not wait for this.
+        let sounds = load(&self.live.game, speaker::RATE);
         if let Ok(mut m) = self.mixer.lock() {
-            m.load(&self.live.game, speaker::RATE);
+            m.take(sounds);
         }
     }
 
@@ -349,17 +351,14 @@ impl App {
         let seconds = self.before.elapsed().as_secs_f64();
         self.before = Instant::now();
         let well = self.live.mistake.is_empty();
-        for e in self.live.advance(seconds) {
-            match e.what {
-                What::Print(text) => println!("tick {}: {}", e.tick, plain(&text)),
-                What::Sound(name) => {
-                    let which = self.live.game.sounds.iter().position(|s| s.0 == name);
-                    if let (Some(which), Ok(mut m), false) = (which, self.mixer.lock(), self.live.muted) {
-                        m.play(which);
-                    }
-                }
-                _ => {}
+        let events = self.live.advance(seconds);
+        for Event { tick, what } in &events {
+            if let What::Print(text) = what {
+                println!("tick {tick}: {}", plain(text));
             }
+        }
+        if let Ok(mut m) = self.mixer.lock() {
+            m.hear(&self.live.heard(&events), self.live.quiet());
         }
         if well && !self.live.mistake.is_empty() {
             eprintln!("{}", plain(&self.live.mistake));

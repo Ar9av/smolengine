@@ -114,6 +114,81 @@ fn effects_change_nothing_but_the_picture() {
     }
 }
 
+/// What is heard is worked out from the world each time, so loops end with their thing, and never twice.
+#[test]
+fn sounds_have_places_and_loops_end_with_their_things() {
+    let json = r##"{ "smolengine": 1, "name": "T", "controls": { "gone": "G", "next": "N", "hush": "H", "win": "W" }, "look": { "follow": "ear" },
+        "sounds": { "hum": { "sound": "sine 100 .5", "loop": true, "far": 10, "volume": 0.5 }, "music": { "sound": "sine 300 1", "loop": true }, "ping": "sine 880 .1" },
+        "kinds": { "ear": { "body": "none" }, "car": { "shape": "box 1 1 1", "body": "moving" } },
+        "levels": { "a": [{ "kind": "ear", "at": [0, 0, 0] }, { "kind": "car", "at": [-12, 0, 0] }], "b": [{ "kind": "ear", "at": [0, 0, 0] }] }, "first": "a" }"##;
+    let rules = r#"fn ear_start(g, me) { sound("music"); }
+        fn ear_tick(g, me) { if pressed("next") { level("b"); } if pressed("win") { win(); } }
+        fn car_tick(g, me) { me.vx = 6; sound(me, "hum", 1.0 + tick() / 60.0);
+            if pressed("gone") { sound(me, "ping"); remove(me); } if pressed("hush") { hush("music"); } }"#;
+    let start = || Live::new(json, rules, None).unwrap();
+    let after = |l: &mut Live, seconds: f64| {
+        let mut events = Vec::new();
+        (0..(seconds * 60.0) as u32).for_each(|_| events.extend(l.advance(1.0 / 60.0)));
+        l.heard(&events)
+    };
+    let tap = |l: &mut Live, key: &str| {
+        l.key(key, true);
+        let now = after(l, 1.0 / 60.0);
+        l.key(key, false);
+        now
+    };
+    let mut l = start();
+    let [_, on] = after(&mut l, 0.1);
+    assert!(on.len() == 1 && on[0].sides == [1.0; 2], "the car is 11 away, and heard up to 10: {on:?}");
+    let [_, left] = after(&mut l, 0.8);
+    let [_, near] = after(&mut l, 1.1);
+    let of = |all: &[smolengine::audio::Voice]| *all.iter().find(|v| v.sound == 0).unwrap();
+    let (far, close) = (of(&left), of(&near));
+    assert!(far.sides[0] > far.sides[1] * 3.0 && far.sides[0] < 0.1, "{far:?}");
+    assert!(close.sides[0] > 0.45 && close.sides[1] > 0.45 && close.pitch > far.pitch + 0.8, "{close:?}");
+    let [_, right] = after(&mut l, 0.8);
+    assert!(of(&right).sides[1] > of(&right).sides[0] * 2.0, "{right:?}");
+    // Back in time, the same loops are on.
+    let then = l.sim.snapshot();
+    let [starts, on] = tap(&mut l, "G");
+    assert!(starts.len() == 1 && starts[0].sides[1] > starts[0].sides[0], "heard from where it was: {starts:?}");
+    assert!(on.len() == 1 && on[0].sound == 1, "{on:?}");
+    l.sim.restore(&then);
+    assert_eq!(l.heard(&[])[1], right);
+    // Music goes on in the next level, also when its rule is called again there.
+    let [starts, on] = tap(&mut l, "N");
+    assert!(starts.is_empty() && on.len() == 1 && on[0].sound == 1);
+    assert_eq!(after(&mut l, 0.5)[1], on);
+    l.restart();
+    assert!(l.heard(&[])[1].is_empty());
+    // After the end only music, and nothing in a pause.
+    let mut l = start();
+    after(&mut l, 2.0);
+    assert!(tap(&mut l, "W")[1].len() == 1 && !l.quiet());
+    let mut l = start();
+    after(&mut l, 2.0);
+    assert!(tap(&mut l, "H")[1].iter().all(|v| v.sound == 0) && !l.quiet());
+    l.toggle_pause();
+    assert!(l.quiet());
+
+    let game = Rc::new(Game::parse(json, rules).unwrap());
+    let r = play(&game, &one("tap hush 30; tap gone 120", 200)).unwrap();
+    for says in [
+        "loop \"hum\" of car at tick 0, 0% to 45% loud, left to middle, 1 to 2.9 times as high",
+        "loop \"music\" at tick 0",
+        "hush \"music\" at tick 30",
+        "sound \"ping\" of car at tick 120, 100% loud",
+    ] {
+        assert!(r.story.iter().any(|s| s.starts_with(says)), "{says}: {:#?}", r.story);
+    }
+    // Only to be heard.
+    let silent = Rc::new(
+        Game::parse(json, &rules.replace(r#"sound(me, "hum", 1.0 + tick() / 60.0);"#, "").replace(r#"sound("music");"#, ""))
+            .unwrap(),
+    );
+    assert_eq!(play(&silent, &one("tap hush 30; tap gone 120", 200)).unwrap().hash, r.hash);
+}
+
 #[test]
 fn the_report_finds_late_keys_and_silent_moments() {
     let things = format!(r#"{HERO}, {{ "kind": "coin", "at": [2, 0.8, 0] }}"#);

@@ -30,6 +30,33 @@ fn player_tick(g, me) {
 
 Sounds are text, or a file in the game's folder: `"sounds": { "hop": "sine 300>600 .1", "hit": "noise .1 + square 200>80 .15", "bell": "assets/bell.wav" }`. Short ones, 0.05 to 0.3 seconds, feel best. Pitch that rises sounds good, pitch that falls sounds bad.
 
+## Sounds with a place, loops and music
+
+`sound(me, "ping")` comes from where the thing is: quieter with distance, left or right as in the picture. `sound("ping")` is the same everywhere. Instead of a text, a sound can be
+
+```json
+"sounds": {
+  "engine": { "sound": "saw 70 .5 + square 35 .5", "loop": true, "far": 40, "volume": 0.6 },
+  "music": { "sound": "assets/theme.wav", "loop": true, "volume": 0.4 }
+}
+```
+
+- `volume` is 0 to 4, default 1. `far` is how far away nobody hears it any more, default 30; half that far it has a quarter of its strength. Distance counts from what the camera follows.
+- `loop` goes on until `hush`. With `sound(me, "engine")` it follows its thing and ends with it. Without a thing it is music: it begins and ends softly, and goes on through all levels and after the end.
+- Calling it again on every tick never doubles a loop. It sets how high and how loud it is now: `sound(me, "engine", 1.5, 0.5)` is 1.5 times as high and half as loud. Other sounds take these two numbers too: `sound(me, "step", 0.9 + random() * 0.2)`.
+- `hush(me, "engine")` ends it, `hush(me)` all loops of a thing, `hush("music")` all with that name.
+- Layers of a loop as long as the longest do not fade, so `sine 110 2 + sine 165 2 + noise .1` is a hum with a tick every two seconds. For a melody take a `.wav` of up to 60 seconds.
+- The 12 loudest loops are heard, so a hall may have a hundred torches that crackle.
+
+```
+fn player_start(g, me) { sound("music"); }
+fn lift_tick(g, me) {
+  if me.vy == 0 { hush(me, "engine"); } else { sound(me, "engine", 0.8 + abs(me.vy) * 0.1); }
+}
+```
+
+You cannot hear it, but `play` says how it was for the player: `loop "engine" of lift at tick 30, 20% to 80% loud, left to middle, 0.8 to 1.1 times as high`.
+
 ## Finding numbers and reasons
 
 `smolengine play <folder> win --vary "player.jump=1.2,1.6" --vary "gravity=15,20"` plays every combination at once and compares how each ends. It takes fields and settings of a kind (`player.speed`, `coin.glow`), `game` fields, `look.fog`, `gravity` and `seed`, and changes no file. Try several seeds when the rules use `random()`.

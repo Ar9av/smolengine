@@ -374,7 +374,7 @@ function draw() {
 
 // ---- Sound
 
-let speaker, loud, sounds = [], voices = [];
+let speaker, loud, sounds = [], voices = [], loops = new Map();
 
 /** Browsers allow sound only after a key or a touch. */
 function wake() {
@@ -388,22 +388,53 @@ function wake() {
   if (speaker.state === 'suspended') speaker.resume();
 }
 
-function play(which) {
-  if (speaker?.state !== 'running') return;
+/** What `advance` in web/player.rs says: the sounds that begin, and the loops that are on. */
+function heard(at) {
+  const starts = u32(at + 4, 1)[0], n = (u32(at, 1)[0] - 1) / 5, whole = u32(at + 8, n * 5), parts = f32(at + 8, n * 5);
+  const all = Array.from({ length: n }, (_, i) => ({ which: whole[i * 5], of: whole[i * 5 + 1], sides: [...parts.subarray(i * 5 + 2, i * 5 + 4)], pitch: parts[i * 5 + 4] }));
+  return [all.slice(0, starts), all.slice(starts)];
+}
+
+/** Begins a sound: one that ends, or a loop that is still silent. */
+function begin({ which, of, sides, pitch }, loop) {
   if (!sounds[which]) {
     const [at, n] = list(engine.sound(which));
-    if (!n) return;
-    sounds[which] = speaker.createBuffer(1, n, 48000);
+    sounds[which] = speaker.createBuffer(1, Math.max(1, n), 48000);
     sounds[which].copyToChannel(f32(at, n), 0);
   }
-  const s = speaker.createBufferSource();
+  const s = speaker.createBufferSource(), both = speaker.createChannelMerger(2);
   s.buffer = sounds[which];
-  s.connect(loud);
-  s.start();
-  // As in src/audio.rs.
-  voices.push(s);
-  s.onended = () => voices = voices.filter((v) => v !== s);
-  if (voices.length > 24) voices.shift().stop();
+  s.playbackRate.value = pitch;
+  s.loop = loop;
+  s.sides = sides.map((v, i) => { const g = speaker.createGain(); g.gain.value = loop ? 0 : v; s.connect(g).connect(both, 0, i); return g.gain; });
+  s.loud = Math.max(...sides);
+  s.onended = () => { both.disconnect(); voices = voices.filter((v) => v !== s); };
+  both.connect(loud);
+  // Ten fires that burn since the start must not sound like one loud fire. All of this is as in src/audio.rs.
+  s.start(0, loop ? of * 0.618 % 1 * s.buffer.duration : 0);
+  return s;
+}
+
+function play([starts, now], quiet) {
+  if (speaker?.state !== 'running') return;
+  const t = speaker.currentTime;
+  loud.gain.setTargetAtTime(quiet ? 0 : 0.5, t, 0.01);
+  for (const v of quiet ? [] : starts) {
+    voices.push(begin(v, false));
+    // The quietest gives way.
+    const least = voices.length > 24 && voices.reduce((a, b) => b.loud < a.loud ? b : a);
+    if (least) { least.stop(); voices = voices.filter((v) => v !== least); }
+  }
+  const on = new Map(now.map((v) => [`${v.of} ${v.which}`, v]));
+  for (const [key, v] of on) if (!loops.has(key)) loops.set(key, begin(v, true));
+  for (const [key, s] of loops) {
+    const v = on.get(key), soft = key.startsWith('0 ') ? 0.25 : 0.02;
+    s.sides.forEach((g, i) => g.setTargetAtTime(v ? v.sides[i] : 0, t, soft));
+    if (v) s.playbackRate.setTargetAtTime(v.pitch, t, 0.02);
+    // What is wanted again before it is silent goes on.
+    s.ends = v ? undefined : s.ends ?? t + soft * 8;
+    if (t > s.ends) { s.stop(); loops.delete(key); }
+  }
 }
 
 // ---- Keys and fingers
@@ -472,7 +503,11 @@ function listen({ controls, aims, turns }) {
   });
   addEventListener('keyup', (e) => key(named(e.code), false));
   addEventListener('blur', () => engine.leave());
-  document.addEventListener('visibilitychange', () => document.hidden && engine.leave());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) engine.leave();
+    // A hidden page gets no pictures, so nobody would tell its loops to end.
+    speaker?.[document.hidden ? 'suspend' : 'resume']();
+  });
   const caught = () => document.pointerLockElement === canvas, fingers = new Map();
   const place = (e) => {
     const box = canvas.getBoundingClientRect(), dots = canvas.width / box.width;
@@ -578,27 +613,27 @@ function pass(now) {
   // Hidden, this runs only when a message comes. Each one lets a tick pass, or both sides could wait for ever.
   const least = document.hidden ? 1000 / 60 : 0;
   if (document.pointerLockElement && !(engine.state() & 16)) document.exitPointerLock();
-  const starts = new Set(list(engine.advance(Math.max(least, now - (before ?? now)) / 1000)));
+  const sound = heard(engine.advance(Math.max(least, now - (before ?? now)) / 1000));
   before = now;
   // ponytail: cannot break off one endless tick; that needs a worker that the page can end.
   if (performance.now() - began > 3000) throw new Error('it asks for more than this computer can do.');
   if (wire?.readyState === 1) send();
   // Whoever goes on alone tells the other one.
   if (wire && !(engine.state() & 8)) { wire.close(); wire = undefined; }
-  return starts;
+  return sound;
 }
 
 function go(now) {
   try {
-    const starts = pass(now);
-    const muted = engine.state() & 2;
-    $('mute').classList.toggle('off', muted);
-    if (!muted) starts.forEach(play);
+    const sound = pass(now), state = engine.state();
+    $('mute').classList.toggle('off', state & 2);
+    play(sound, state & 32);
     const box = `${innerWidth} ${innerHeight} ${devicePixelRatio}`, moment = engine.moment();
     // Fast screens ask for more pictures than there are ticks.
     if (moment !== seen || box !== shape) draw();
     [seen, shape] = [moment, box];
   } catch (e) {
+    speaker?.suspend();
     fail(`The game stopped: ${e instanceof WebAssembly.RuntimeError ? 'it needs more memory than there is, or the player has a mistake.' : e.message}`);
     throw e;
   }

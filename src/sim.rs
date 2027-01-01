@@ -228,6 +228,9 @@ pub struct Show {
     pub turn: [Option<f32>; 2],
     /// How far up it looks. Only in games that ask where players point.
     pub tilt: [Option<f32>; 2],
+    /// The loops that are on, by the thing they come from and the number of the sound: how high, and how loud. What sounds is always
+    /// worked out from this, so nothing goes on after a rewind, a new start or a new level.
+    pub loops: BTreeMap<(Option<u32>, usize), [f32; 2]>,
 }
 
 /// A change of the scene that takes some time.
@@ -1178,7 +1181,10 @@ pub struct Event {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
-    Sound(String),
+    /// Which one, the kind of the thing it comes from and where that was, how high and how loud. For a loop, that it began.
+    Sound(usize, Option<(usize, [f32; 3])>, [f32; 2]),
+    /// A rule ended these loops.
+    Hush(usize),
     Burst(usize),
     Flash(usize),
     Squash(usize),
@@ -1309,6 +1315,11 @@ impl Sim {
         w.show.bursts.retain(|b| now <= b.0 + SPARKS);
         if let Some(level) = w.next_level.take() {
             w.enter(&s.game, &s.shapes, level)?;
+        }
+        if !w.show.loops.is_empty() {
+            let mut loops = std::mem::take(&mut w.show.loops);
+            loops.retain(|(of, _), _| of.is_none_or(|id| w.find(id).is_some()));
+            w.show.loops = loops;
         }
         drop(w);
         if next.is_some() {

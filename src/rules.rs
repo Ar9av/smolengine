@@ -21,6 +21,8 @@ const LONGEST_ARRAY: usize = 10_000;
 pub const LONGEST_LIST: usize = 200;
 /// What can wait for `after`, and what things can be told in one tick.
 const MOST_LATER: usize = 10_000;
+/// Loops that can be on.
+const MOST_LOOPS: usize = 10_000;
 /// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
 pub const MOST_EVENTS: usize = 50_000;
 pub const EVENTS: [&str; 5] = ["start", "tick", "touch", "break", "hear"];
@@ -613,15 +615,65 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.log(What::Created(into));
         Ok(new.into_iter().map(|i| Dynamic::from(Me(i))).collect())
     });
-    let c = s.clone();
-    e.register_fn("sound", move |name: &str| -> Res<()> {
-        let known = c.game.sounds.iter().map(|s| s.0.as_str());
-        if !known.clone().any(|k| k == name) {
-            return Err(unknown("sound", name, known).into());
+    let named = |c: &Shared, name: &str| -> Res<usize> {
+        let known = c.game.sounds.iter().map(|s| s.name.as_str());
+        known.clone().position(|k| k == name).ok_or_else(|| unknown("sound", name, known).into())
+    };
+    let sound = move |c: &Shared, m: Option<Me>, name: &str, how: [Dynamic; 2]| -> Res<()> {
+        let (which, [high, loud]) = (named(c, name)?, how);
+        // An engine that runs a little too fast is no mistake.
+        let how = [(number(&high)? as f32).clamp(0.1, 8.0), (number(&loud)? as f32).clamp(0.0, 4.0)];
+        let (from, new) = {
+            let w = &mut *c.world.borrow_mut();
+            let t = m.map(|m| &w.things[m.0]);
+            let new = !c.game.sounds[which].loops || w.show.loops.insert((t.map(|t| t.id), which), how).is_none();
+            (t.map(|t| (t.kind, t.at)), new)
+        };
+        if c.world.borrow().show.loops.len() > MOST_LOOPS {
+            return Err(format!("more than {MOST_LOOPS} loops are on: end some with hush(me, \"{name}\")").into());
         }
-        c.log(What::Sound(name.into()));
+        if new {
+            c.log(What::Sound(which, from, how));
+        }
         Ok(())
-    });
+    };
+    // How high and how loud may be left out.
+    let usual = || Dynamic::from(1_i64);
+    let c = s.clone();
+    e.register_fn("sound", move |name: &str| sound(&c, None, name, [usual(), usual()]));
+    let c = s.clone();
+    e.register_fn("sound", move |name: &str, high: Dynamic| sound(&c, None, name, [high, usual()]));
+    let c = s.clone();
+    e.register_fn("sound", move |name: &str, high: Dynamic, loud: Dynamic| sound(&c, None, name, [high, loud]));
+    let c = s.clone();
+    e.register_fn("sound", move |m: Me, name: &str| sound(&c, Some(m), name, [usual(), usual()]));
+    let c = s.clone();
+    e.register_fn("sound", move |m: Me, name: &str, high: Dynamic| sound(&c, Some(m), name, [high, usual()]));
+    let c = s.clone();
+    e.register_fn("sound", move |m: Me, name: &str, high: Dynamic, loud: Dynamic| sound(&c, Some(m), name, [high, loud]));
+    let hush = move |c: &Shared, m: Option<Me>, name: Option<&str>| -> Res<()> {
+        let which = name.map(|name| named(c, name)).transpose()?;
+        if let Some(s) = which.map(|i| &c.game.sounds[i]).filter(|s| !s.loops) {
+            return Err(format!("\"{0}\" ends by itself: only a sound with \"loop\": true needs hush", s.name).into());
+        }
+        let ended: std::collections::BTreeSet<usize> = {
+            let w = &mut *c.world.borrow_mut();
+            let id = m.map(|m| w.things[m.0].id);
+            c.steps.set(c.steps.get() + w.show.loops.len() as u64 / 8);
+            let ends = |of: Option<u32>, s: usize| (id.is_none() || of == id) && which.is_none_or(|w| w == s);
+            let ended = w.show.loops.keys().filter(|k| ends(k.0, k.1)).map(|k| k.1).collect();
+            w.show.loops.retain(|k, _| !ends(k.0, k.1));
+            ended
+        };
+        ended.into_iter().for_each(|s| c.log(What::Hush(s)));
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("hush", move |name: &str| hush(&c, None, Some(name)));
+    let c = s.clone();
+    e.register_fn("hush", move |m: Me| hush(&c, Some(m), None));
+    let c = s.clone();
+    e.register_fn("hush", move |m: Me, name: &str| hush(&c, Some(m), Some(name)));
     let c = s.clone();
     e.register_fn("burst", move |m: Me| {
         c.world.borrow_mut().burst(m.0);
@@ -1181,7 +1233,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 51] = [
+const CALLS: [(&str, &str, &[Names]); 52] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1204,7 +1256,8 @@ const CALLS: [(&str, &str, &[Names]); 51] = [
     ("depth", "depth(me)", &[Any]),
     ("blast", "blast(me, 6, 12)", &[Any, Any, Any]),
     ("shatter", "shatter(me, \"chip\")", &[Any, Names::Kind]),
-    ("sound", "sound(\"ping\")", &[Sound]),
+    ("sound", "sound(\"ping\") or sound(me, \"ping\", 1.2, 0.5)", &[Sound, Sound, Any, Any]),
+    ("hush", "hush(me, \"engine\")", &[Sound, Sound]),
     ("burst", "burst(me)", &[Any]),
     ("flash", "flash(me)", &[Any]),
     ("squash", "squash(me, 0.6)", &[Any, Any]),
@@ -1528,7 +1581,8 @@ impl Reading<'_> {
         let shorter = ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell"]
             .contains(&name)
             && given + 1 == args.len()
-            || ["join", "route"].contains(&name) && given == 3;
+            || ["join", "route"].contains(&name) && given == 3
+            || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.
         if args.len() != given && !shorter && !(name == "push" && given == 2) {
             // Lists have their own `remove` and `all`, which take more.
@@ -1550,7 +1604,7 @@ impl Reading<'_> {
         let (what, known): (&str, Vec<&str>) = match names {
             Any => return,
             Control => ("control", g.controls.iter().map(|c| c.0.as_str()).collect()),
-            Sound => ("sound", g.sounds.iter().map(|s| s.0.as_str()).collect()),
+            Sound => ("sound", g.sounds.iter().map(|s| s.name.as_str()).collect()),
             Names::Kind => ("kind", g.kind_names().collect()),
             Names::Move => {
                 let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.name.as_str());
