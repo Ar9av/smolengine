@@ -51,11 +51,12 @@ For a scene that looks close to real, `"style": "real"` in `look` gives a sky wi
 - A camera low enough to see the horizon, like `[2, 2, 5]`, things far away such as hills, and `fog` around 300 for the air between.
 - Sun from the side and low, `[-3, 2, -1]`, a little warm, `#ffe2bd`, and a clear blue `sky`, `#6fa3d8`.
 - Colors of real materials, duller than in a toy: wood `#a07a55`, stone `#8d8a84`, grass `#4f6340`. `rough` 0.8 to 1 for wood, stone and earth; 0.1 to 0.3 only for what is wet, glazed or polished.
-- By night it is darker than the toy style: `sunlight` around `#5a6fb0`.
+- By night it is darker than the toy style: `sunlight` around `#5a6fb0`. A `sky` as dark as `#0c1228` has stars.
 - Sunlight comes back from everything that never moves (`fixed`, `none`, and wide triggers such as water) in its color: a red wall makes its shadow side and the floor beside it red. So paint walls and floors in the colors that the room should have.
 - A closed room is dark, as it should be: give it a lamp (`light`), or leave a side open. Walls thinner than 0.5 can let a little light through.
 - `rough` below 0.3 mirrors what is on the screen: water, tiles, metal. What is outside of the picture is mirrored only as a soft color.
 - With `fog` and a low sun, light falls in stripes between trees and walls, best seen toward the sun.
+- It ends like a film: a wide halo around what glows, darker corners, cool shadows and warm light. So choose colors without that, and judge them in a film.
 - Textures (below) on what is close to the camera. They do more than anything else.
 
 What makes the difference:
@@ -115,9 +116,9 @@ Rules cannot change a pattern. When ice breaks, put another kind in its place: `
 
 ## Smoke, fire, grass
 
-- `"emits": "smoke"` in a kind: also `fire`, `sparks`, `dust` and `spray` (a fountain). Then a size and a color if you like: `"smoke 2 #333333"`. A list gives several: `"emits": ["fire", "smoke .8", "sparks"]`. Give a fire `light` and orange `color` too. It follows the thing and leaves a trail behind it when it moves. A rule turns it down with `me.size`, and off with `me.size = 0`.
+- `"emits": "smoke"` in a kind: also `fire`, `sparks`, `dust`, `spray` (a fountain), `mist` (lies still, some 3 units around), `embers` (glow and drift up) and `leaves` (fall some 5 units down, so put them in the crown of a tree). Then a size and a color if you like: `"smoke 2 #333333"`. A list gives several: `"emits": ["fire", "smoke .8", "sparks"]`. Give a fire `light` and orange `color` too. It follows the thing and leaves a trail behind it when it moves. A rule turns it down with `me.size`, and off with `me.size = 0`.
 - To let smoke come out of a chimney or dust from a wheel, put a kind there that has only `"body": "none"` and `emits`.
-- `"grass": 0.5` on a `fixed` kind whose shape is `hills`, a `box` or a `plane`: grass half a unit high near the camera, in the color of the ground, moved by wind. Other boxes, such as roads and floors, stay free of it, and so do steep hills. Nothing touches it.
+- `"grass": 0.5` on a `fixed` kind whose shape is `hills`, a `box` or a `plane`: grass half a unit high near the camera, in the color of the ground, moved by wind. In the style `real` it reaches 70 units far, gets thinner on the way, and takes up to about 130000 triangles of the budget. Other boxes, such as roads and floors, stay free of it, and so do steep hills. Nothing touches it.
 - Who swims under a `liquid` sees only its color after some 20 units.
 
 All of it is only drawn: rules cannot ask about it, and it never changes how a game ends.

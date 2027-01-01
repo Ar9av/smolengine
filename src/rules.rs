@@ -1525,7 +1525,8 @@ impl Reading<'_> {
             return;
         };
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
-        let shorter = ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell"].contains(&name)
+        let shorter = ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell"]
+            .contains(&name)
             && given + 1 == args.len()
             || ["join", "route"].contains(&name) && given == 3;
         // Lists have a `push` of their own.
