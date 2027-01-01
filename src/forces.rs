@@ -210,7 +210,7 @@ impl World {
         }
     }
 
-    /// What flows now: which thing, the box around it, and how fast it carries what is in it.
+    /// What flows now, the fastest first: which thing, the box around it, and how fast it carries what is in it.
     pub(crate) fn flows(&self, game: &Game, shapes: &Shapes) -> Flows {
         let flows = |k: usize| game.kinds[k].flow != [0.0; 3];
         if !(0..game.kinds.len()).any(flows) {
@@ -221,7 +221,9 @@ impl World {
             let (pose, way) = (t.pose(), Vector::from(game.kinds[t.kind].flow));
             Some((i, shapes[t.kind].as_ref()?.compute_aabb(&pose).loosened(TOUCH), pose.rotation * way))
         });
-        all.collect()
+        let mut all: Flows = all.collect();
+        all.sort_by(|a, b| b.2.length_squared().total_cmp(&a.2.length_squared()));
+        all
     }
 
     /// The fastest flow that a thing is in, or no speed.
@@ -236,8 +238,7 @@ impl World {
             let apart = |other: &SharedShape| distance(&pose, &*shape.0, &t.pose(), &*other.0).is_ok_and(|d| d.distance <= TOUCH);
             near.intersects(&area) && shapes[t.kind].as_ref().is_some_and(apart)
         };
-        let all = flows.iter().filter(inside).map(|f| f.2);
-        all.fold(Vector::ZERO, |a, b| if b.length_squared() > a.length_squared() { b } else { a })
+        flows.iter().find(inside).map_or(Vector::ZERO, |f| f.2)
     }
 
     /// Ties `a` to `b`, at a place or else where `a` is.
