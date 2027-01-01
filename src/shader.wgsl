@@ -469,12 +469,28 @@ fn cloudless(at: vec3f) -> f32 {
   return 1.0 - 0.6 * smoothstep(0.5, 0.66, again(p, 12.0) * 0.6 + again(p, 33.0) * 0.4);
 }
 
-// Rows of blocks: which block, how far it is to its edge, and which row is shifted by how much.
-struct Block { id: vec2f, edge: vec2f }
+// Rows of blocks: which block, how far it is to its edge, and where its middle is from here.
+struct Block { id: vec2f, edge: vec2f, at: vec2f }
 fn block(uv: vec2f, size: vec2f, shift: f32) -> Block {
   let row = floor(uv.y / size.y);
   let at = vec2f(uv.x / size.x + shift * row, uv.y / size.y);
-  return Block(floor(at), (0.5 - abs(fract(at) - 0.5)) * size);
+  let here = fract(at) - 0.5;
+  return Block(floor(at), (0.5 - abs(here)) * size, here * size);
+}
+
+// How much rougher than the rest of it a pattern is here.
+var<private> dull: f32;
+
+// In the style `real`, blocks were laid by hand: each leans its own way and is as smooth as it is, its edges are worn pale, and dirt
+// lies in the joints. How much brighter and higher that makes it. `joint` is 0 in a joint and 1 on a block.
+fn laid(b: Block, uv: vec2f, joint: f32, blur: vec2f, lean: vec2f, worn: f32) -> vec2f {
+  if (g.look.x < 0.5) { return vec2f(1.0, 0.0); }
+  // It goes earlier than the joints, or it would flicker.
+  let fine = 1.0 - smoothstep(0.01, 0.07, max(blur.x, blur.y));
+  let way = vec2f(chance(b.id + 3.0), chance(b.id + 11.0)) - 0.5;
+  let near = 1.0 - smoothstep(0.0, worn * (0.4 + 1.2 * cloud(uv * 9.0)), min(b.edge.x, b.edge.y));
+  dull = (0.4 * (1.0 - joint) + 0.24 * way.x) * fine;
+  return vec2f(1.0 + (0.3 * near * joint - 0.2 * (1.0 - joint)) * fine, joint * (dot(way, b.at * lean) - near * near * worn * 0.16) * fine);
 }
 
 // How far it is to the nearest crack. Cracks run between cells of all sizes and are bent, so none is straight.
@@ -506,7 +522,8 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   if (kind < 1.5) {
     let b = block(uv, vec2f(0.5, 0.25), 0.5);
     let joint = min(smoothstep(0.01, 0.015 + blur.x, b.edge.x), smoothstep(0.01, 0.015 + blur.y, b.edge.y));
-    return vec2f(mix(mix(0.55, 0.85 + 0.3 * chance(b.id), joint), 0.92, far), joint * 0.012 * (1.0 - far));
+    let by = laid(b, uv, joint, blur, vec2f(0.14), 0.03);
+    return vec2f(mix(mix(0.55, 0.85 + 0.3 * chance(b.id), joint), 0.92, far) * by.x, joint * 0.012 * (1.0 - far) + by.y);
   }
   if (kind < 2.5) {
     let wave = sin(uv * PI) / max(blur * PI, vec2f(0.001));
@@ -522,19 +539,23 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
     let inside = round - length(corner);
     let stone = smoothstep(0.0, 0.02 + max(blur.x, blur.y), inside);
     let worn = 0.88 + 0.24 * cloud(uv * 11.0);
-    return vec2f(mix(mix(0.4, (0.72 + 0.5 * by) * worn, stone), 0.85, far), smoothstep(0.0, 0.1, inside) * 0.022 * (1.0 - far));
+    let own = laid(b, uv, stone, blur, vec2f(0.2), 0.0001);
+    let dome = smoothstep(0.0, 0.1, inside) * 0.022 + 0.014 * g.look.x * (1.0 - dot(b.at, b.at) * 8.0) * stone;
+    return vec2f(mix(mix(0.4, (0.72 + 0.5 * by) * worn, stone), 0.85, far) * own.x, dome * (1.0 - far) + own.y);
   }
   if (kind < 5.5) {
     let b = block(uv, vec2f(2.4, 0.3), 0.37);
     let joint = min(smoothstep(0.004, 0.012 + blur.x, b.edge.x), smoothstep(0.004, 0.012 + blur.y, b.edge.y));
     let grain = cloud(vec2f(uv.x * 2.0 + 9.0 * b.id.y, uv.y * 34.0)) * 0.22 * (1.0 - far);
-    return vec2f(mix(mix(0.4, 0.78 + 0.3 * chance(b.id) + grain, joint), 0.95, far), joint * 0.012 * (1.0 - far));
+    let by = laid(b, uv, joint, blur, vec2f(0.008, 0.1), 0.02);
+    return vec2f(mix(mix(0.4, 0.78 + 0.3 * chance(b.id) + grain, joint), 0.95, far) * by.x, joint * (0.012 + 0.004 * grain * g.look.x) * (1.0 - far) + by.y);
   }
   if (kind < 6.5) {
     // Floor tiles, square and flat, none quite like the next.
     let b = block(uv, vec2f(0.5), 0.0);
     let joint = min(smoothstep(0.006, 0.01 + blur.x, b.edge.x), smoothstep(0.006, 0.01 + blur.y, b.edge.y));
-    return vec2f(mix(mix(0.55, 0.94 + 0.12 * chance(b.id), joint), 0.97, far), joint * 0.006 * (1.0 - far));
+    let by = laid(b, uv, joint, blur, vec2f(0.04), 0.012);
+    return vec2f(mix(mix(0.55, 0.94 + 0.12 * chance(b.id), joint), 0.97, far) * by.x, joint * 0.006 * (1.0 - far) + by.y);
   }
   if (kind > 10.5) {
     // Roof tiles: every row lies on the one below.
@@ -542,7 +563,8 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
     let down = fract(uv.y / 0.3);
     let side = smoothstep(0.0, 0.03 + blur.x, b.edge.x);
     let shade = (0.7 + 0.35 * chance(b.id)) * mix(0.55, 1.0, smoothstep(0.0, 0.3, down)) * mix(0.7, 1.0, side);
-    return vec2f(mix(shade, 0.8, far), (down * 0.05 + side * 0.01) * (1.0 - far));
+    let by = laid(b, uv, side, blur, vec2f(0.14), 0.02);
+    return vec2f(mix(shade, 0.8, far) * by.x, (down * 0.05 + side * 0.01) * (1.0 - far) + by.y);
   }
   if (kind < 7.5) {
     let blades = cloud(uv * vec2f(22.0, 13.0)) * (1.0 - far) + 0.5 * far;
@@ -565,6 +587,7 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
       let open = min(smoothstep(thick - soft, thick + 0.012 + soft, wide), mix(0.6, 1.0, smoothstep(0.004 - soft, 0.012 + soft, thin)));
       bright = mix(0.16, bright * mix(1.12, 0.9, smoothstep(thick, thick + 0.12, wide)), open);
       high += open * 0.03 * (1.0 - far);
+      dull = 0.4 * (1.0 - open) * (1.0 - far);
     }
     return vec2f(bright, high);
   }
@@ -881,7 +904,7 @@ fn leaf(in: Lit) -> vec2f {
     n = normalize((right * bend.x - down * bend.y) / long + plain * sqrt(max(1.0 - dot(bend, bend), 0.01)));
   } else if (g.look.x > 0.5 && !is_land) {
     color *= 0.82 + 0.36 * worn;
-    rough = clamp(rough * (0.8 + 0.4 * worn), 0.03, 1.0);
+    rough = clamp(rough * (0.8 + 0.4 * worn) + dull, 0.03, 1.0);
   }
 
   var dark = 1.0;

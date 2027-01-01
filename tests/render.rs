@@ -544,3 +544,28 @@ fn a_beam_is_a_cone() {
         );
     }
 }
+
+/// Blocks are not flat: near by, light from the left and from the right finds other sides of them. Far away they are calm.
+#[test]
+fn patterns_have_relief_near_by_and_are_calm_far_away() {
+    for pattern in ["bricks", "cobbles", "planks", "tiles", "shingles"] {
+        let see = |x: f32, far: f32| {
+            let wall = format!(
+                r##""wall": {{ "shape": "box 500 500 1", "color": "#999999", "pattern": "{pattern}", "body": "none" }}"##
+            );
+            let mut game = game(r#", "style": "real""#, &wall, &format!(r#"{{ "kind": "wall", "at": [0, 0, {far}] }}"#), "");
+            Rc::get_mut(&mut game).unwrap().look.sun = [x, 1.0, 1.0];
+            look(&game, &Extra::default())
+        };
+        let differ = |far: f32| -> Option<f32> {
+            let (a, b) = (see(-3.0, far)?, see(3.0, far)?);
+            let places = || (10..90).flat_map(|x| (10..90).map(move |y| (x as f32 / 100.0, y as f32 / 100.0)));
+            let light = |p: &Picture, (x, y)| p.at(x, y)[1] as f32;
+            // The whole wall may be a little brighter from one side.
+            let mean = places().map(|p| light(&a, p) - light(&b, p)).sum::<f32>() / 6400.0;
+            Some(places().map(|p| (light(&a, p) - light(&b, p) - mean).abs()).sum::<f32>() / 6400.0)
+        };
+        let (Some(near), Some(far)) = (differ(5.0), differ(-200.0)) else { return };
+        assert!(near > 2.0 && far < near / 2.0, "{pattern}: {near} near by, {far} far away");
+    }
+}
