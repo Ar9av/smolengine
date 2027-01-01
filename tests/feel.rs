@@ -219,7 +219,10 @@ fn shots_glide_from_one_to_the_next_and_back_to_the_player() {
     for t in 1..400 {
         let (eye, target) = seen[t];
         assert!(eye.is_finite() && (eye - target).length() > 5.0, "{t}: {eye} {target}");
-        assert!(apart(t - 1, t) < 1.5 || t == 200, "{t}: {} to {eye}", seen[t - 1].0);
+        // Half a turn in 30 ticks is 9 degrees in the fastest one.
+        let turned = (target - eye).normalize().dot((seen[t - 1].1 - seen[t - 1].0).normalize());
+        let calm = apart(t - 1, t) < 1.5 && (target - seen[t - 1].1).length() < 1.5 && turned > 9.5f32.to_radians().cos();
+        assert!(calm || t == 200, "{t}: {:?} to {eye} {target}", seen[t - 1]);
     }
     assert!(apart(199, 200) > 10.0 && near(200, [5.0, 5.0, 5.0]), "{:?}", seen[200]);
 }

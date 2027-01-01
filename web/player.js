@@ -633,7 +633,9 @@ function go(now) {
     if (moment !== seen || box !== shape) draw();
     [seen, shape] = [moment, box];
   } catch (e) {
-    speaker?.suspend();
+    // Nobody tells them to end any more, and the next key would wake them up.
+    loops.forEach((s) => s.stop());
+    loops.clear();
     fail(`The game stopped: ${e instanceof WebAssembly.RuntimeError ? 'it needs more memory than there is, or the player has a mistake.' : e.message}`);
     throw e;
   }

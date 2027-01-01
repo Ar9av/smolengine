@@ -421,6 +421,8 @@ mod tests {
         let (inside, jump) = (steepest(&recorded), (recorded[0] - recorded[recorded.len() - 1]).abs());
         assert!(jump > 0.3, "{jump}");
         seam(&mut recorded, RATE);
+        let wind = sound("noise 1", RATE, true).unwrap();
+        assert!(wind.iter().all(|v| v.is_finite()) && wind[47000..].iter().any(|v| v.abs() > 0.5), "wind does not fade either");
         let hum = sound("sine 441.3 .1 + sine 220>330 .1", RATE, true).unwrap();
         assert!(hum.len() == 4800 && hum[2400..].iter().any(|v| v.abs() > 0.5), "it does not fade");
         for (samples, inside) in [(hum, 0.06), (recorded, inside + jump / 200.0)] {
