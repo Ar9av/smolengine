@@ -253,7 +253,7 @@ fn two_computers_play_in_the_same_world() {
 #[ignore]
 fn a_browser_plays_along() {
     let read = |f: &str| std::fs::read(f).unwrap();
-    let pages = ["index.html", "player.js", "shaders.js", "engine.bin"].map(|f| (f, read(&format!("target/web/player/{f}"))));
+    let pages = ["index.html", "player.js", "shaders.bin", "engine.bin"].map(|f| (f, read(&format!("target/web/player/{f}"))));
     // Longer than the game of the folder, and random() decides something in every tick.
     let json = r##"{ "smolengine": 1, "name": "Two boxes", "controls": { "left": "A", "right": "D", "jump": "Space", "left2": "Left",
         "right2": "Right", "jump2": "Up" }, "game": { "sum": 0.0 }, "look": { "camera": [0, 6, 16] }, "kinds": {

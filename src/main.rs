@@ -301,12 +301,12 @@ fn finished(folder: &str, out: &mut Out) -> Result<(Rc<Game>, pack::Files), Vec<
 
 /// The files of the player for the browser: beside this program, or where web/build.sh puts them.
 fn player() -> Result<Vec<(&'static str, Vec<u8>)>, Vec<String>> {
-    const NAMES: [&str; 4] = ["index.html", "player.js", "shaders.js", "engine.bin"];
+    const NAMES: [&str; 4] = ["index.html", "player.js", "shaders.bin", "engine.bin"];
     #[allow(long_running_const_eval)]
     const STAMP: u32 = smolengine::link::stamp(&[
         include_bytes!("../web/index.html"),
         include_bytes!("../web/player.js"),
-        include_bytes!("../web/shaders.js"),
+        include_bytes!("../web/shaders.json"),
     ]);
     let beside = std::env::current_exe().ok().and_then(|me| Some(me.parent()?.join("player")));
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/web/player");
@@ -314,8 +314,12 @@ fn player() -> Result<Vec<(&'static str, Vec<u8>)>, Vec<String>> {
     let build = concat!("sh ", env!("CARGO_MANIFEST_DIR"), "/web/build.sh");
     let found = beside.iter().chain([&built]).find_map(|folder| read(folder).ok());
     let found = found.ok_or_else(|| vec![format!("the player for the browser is not built yet; run once: {build}")])?;
+    // How well they are packed differs between computers, so the shaders count as they were: between 10 bytes and 8 of gzip.
+    let packed = &found[2].1;
+    let shaders = packed.get(10..packed.len().saturating_sub(8)).unwrap_or_default();
+    let shaders = miniz_oxide::inflate::decompress_to_vec_with_limit(shaders, 16 << 20).unwrap_or_default();
     // An old one would play alone and say nothing.
-    if smolengine::link::stamp(&[&found[0].1, &found[1].1, &found[2].1]) != STAMP {
+    if smolengine::link::stamp(&[&found[0].1, &found[1].1, &shaders]) != STAMP {
         return Err(vec![format!(
             "the player for the browser is not of this version; run: {build}, and build smolengine again too"
         )]);

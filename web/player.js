@@ -1,5 +1,4 @@
 // Runs a game in the browser. The engine works out everything as numbers; this passes keys in and draws what comes out.
-import shaders from './shaders.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('game');
@@ -7,7 +6,7 @@ const SHADOW = 2048, LAMP = 512, BLOOM = 180, SAMPLES = 4;
 
 // ---- The engine
 
-let engine;
+let engine, shaders;
 const u32 = (at, n) => new Uint32Array(engine.memory.buffer, at, n);
 const f32 = (at, n) => new Float32Array(engine.memory.buffer, at, n);
 const list = (at) => u32(at + 4, u32(at, 1)[0]);
@@ -597,7 +596,8 @@ function go(now) {
 addEventListener('hashchange', () => location.reload());
 try {
   if (!gl) throw new Error('This browser cannot draw 3D pictures (it has no WebGL 2).');
-  const [zipped, packed] = await Promise.all([load('engine.bin'), game()]);
+  const [zipped, drawn, packed] = await Promise.all([load('engine.bin'), load('shaders.bin'), game()]);
+  shaders = JSON.parse(new TextDecoder().decode(await unzip(drawn, 'gzip', 16 << 20)));
   engine = (await WebAssembly.instantiate(await unzip(zipped, 'gzip', 64 << 20))).instance.exports;
   give(packed);
   const ok = engine.start(crypto.getRandomValues(new Uint32Array(1))[0] >>> 12);

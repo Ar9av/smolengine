@@ -204,7 +204,7 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 |---|---|---|
 | Mac program, stripped | 5.87 MB | 6 MB |
 | Linux program, one file | 5.86 MB | 6 MB |
-| Web build, gzipped | 1.92 MB | 2 MB |
+| Web build, gzipped | 1.56 MB | 2 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 0.7 ms | 4 ms |
