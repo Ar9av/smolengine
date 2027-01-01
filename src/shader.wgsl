@@ -937,7 +937,8 @@ struct Puff {
   @location(0) uv: vec2f,
   @location(1) @interpolate(flat) color: vec4f, // w: opacity
   @location(2) @interpolate(flat) air: vec4f,   // what is in between; w: how much
-  @location(3) @interpolate(flat) more: vec2f,  // how lumpy it is, below 0 for a drop; and which one
+  @location(3) @interpolate(flat) more: vec4f,  // how lumpy it is, below 0 for a drop, 2 for a leaf; which one; how `deep` counts
+  @location(4) place: vec4f,                    // on the screen; z: how large it is
 }
 
 // A flat spot that faces the eye. Its light is worked out once for all of it.
@@ -962,8 +963,12 @@ struct Puff {
   }
   // Not in front of the eye itself, where it would cover everything.
   let near = select(smoothstep(0.4, 2.5, far), smoothstep(0.5, 1.5, far), drop);
-  return Puff(g.view * vec4f(world, 1.0), uv, vec4f(color + t.color.rgb * t.color.w, t.surface.x * near), vec4f(air, foggy(-way)),
-    vec2f(t.turn.y, t.turn.x * 7.0));
+  // From a depth on the screen to a distance, see `shown`.
+  let w = vec3f(g.view[0].w, g.view[1].w, g.view[2].w);
+  let a = dot(vec3f(g.view[0].z, g.view[1].z, g.view[2].z), w) / dot(w, w);
+  let place = g.view * vec4f(world, 1.0);
+  return Puff(place, uv, vec4f(color + t.color.rgb * t.color.w, t.surface.x * near), vec4f(air, foggy(-way)),
+    vec4f(t.turn.y, t.turn.x * 7.0, a, g.view[3].z - a * g.view[3].w), vec4f(place.xy, t.surface.z, place.w));
 }
 
 @fragment fn puff_fs(in: Puff) -> @location(0) vec4f {
@@ -971,7 +976,15 @@ struct Puff {
   let ball = edge * edge;
   let lumpy = ball * smoothstep(0.15, 0.75, cloud(in.uv * 1.7 + in.more.y) * 0.65 + cloud(in.uv * 4.1 + in.more.y) * 0.35 + 0.2 * edge);
   let line = (1.0 - abs(in.uv.x)) * (1.0 - in.uv.y * in.uv.y);
-  let shape = select(mix(min(ball * 2.5, 1.0), lumpy, max(in.more.x, 0.0)), line, in.more.x < 0.0);
+  var shape = select(mix(min(ball * 2.5, 1.0), lumpy, clamp(in.more.x, 0.0, 1.0)), line, in.more.x < 0.0);
+  if (in.more.x > 1.5) { shape = clamp((0.5 - 0.5 * in.uv.x * in.uv.x - abs(in.uv.y)) * 8.0, 0.0, 1.0); }
+  // No line where it meets the ground or a wall.
+  if (g.look.x > 0.5 && in.more.x >= 0.0) {
+    let size = vec2f(textureDimensions(deep));
+    let at = (in.place.xy / in.place.w * vec2f(0.5, -0.5) + 0.5) * size;
+    let there = in.more.w / (textureLoad(deep, vec2i(clamp(at, vec2f(0.0), size - 1.0)), 0).x - in.more.z);
+    shape *= smoothstep(0.0, 1.0, (there - in.place.w) / in.place.z);
+  }
   return vec4f(mix(in.color.rgb, in.air.rgb, in.air.w), in.color.w * shape);
 }
 

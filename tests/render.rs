@@ -481,3 +481,18 @@ fn the_real_style_looks_like_a_film() {
     assert!(fades(&dull) > 2 * fades(&toy) + 8, "its corners are darker: {} {}", fades(&toy), fades(&dull));
     assert!(bright.light(0.6, 0.5) > dull.light(0.6, 0.5) + 30, "what glows has a wide halo");
 }
+
+#[test]
+fn smoke_is_soft_where_it_meets_a_wall() {
+    let kinds = r##""red": { "emits": "dust 4 #ff0000", "body": "none" }, "wall": { "shape": "box 40 40 1", "color": "#606060", "body": "none" }"##;
+    // So near that all of it that is in front of the wall is close to it.
+    let see = |look_: &str| {
+        look(
+            &game(look_, kinds, r#"{ "kind": "red", "at": [0, 0, 0.4] }, { "kind": "wall", "at": [0, 0, -0.5] }"#, ""),
+            &Extra::default(),
+        )
+    };
+    let (Some(toy), Some(real)) = (see(""), see(r#", "style": "real""#)) else { return };
+    let red = |p: &Picture| (40..60).map(|x| p.at(x as f32 / 100.0, 0.5)).map(|c| c[0] - c[1]).sum::<i32>() / 20;
+    assert!(red(&real) + 5 < red(&toy), "{} {}", red(&toy), red(&real));
+}

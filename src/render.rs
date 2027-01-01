@@ -33,6 +33,7 @@ struct Canvas {
     to_noisy: BindGroup,
     to_sky: BindGroup,
     to_corners: BindGroup,
+    to_puffs: BindGroup,
     thing_groups: [BindGroup; 3],
     to_seen: BindGroup,
     bright: TextureView,
@@ -74,7 +75,6 @@ pub struct Renderer {
     clear_pipe: RenderPipeline,
     sky_pipe: RenderPipeline,
     puff_pipe: RenderPipeline,
-    puff_group: BindGroup,
     bright_pipe: RenderPipeline,
     blur_pipe: RenderPipeline,
     final_pipe: RenderPipeline,
@@ -391,7 +391,6 @@ impl Renderer {
         let ground = ground(&device, &queue, &Maps::default());
         let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe];
         let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &ground[0]);
-        let puff_group = group(&device, &puff_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
         let no_bounces = bounces(&device, &queue, None);
@@ -427,7 +426,6 @@ impl Renderer {
             clear_pipe,
             sky_pipe,
             puff_pipe,
-            puff_group,
             bright_pipe,
             blur_pipe,
             final_pipe,
@@ -538,6 +536,11 @@ impl Renderer {
                 d,
                 &self.sky_pipe,
                 &[(0, self.globals.as_entire_binding()), (3, BindingResource::TextureView(&corners))],
+            ),
+            to_puffs: group(
+                d,
+                &self.puff_pipe,
+                &[(0, self.globals.as_entire_binding()), (4, BindingResource::TextureView(&deep))],
             ),
             to_corners: group(d, &self.smooth_pipe, &[(3, BindingResource::TextureView(&noisy))]),
             thing_groups: [&self.thing_pipe, &self.hide_pipe, &self.clear_pipe].map(|pipe| {
@@ -677,7 +680,7 @@ impl Renderer {
             for (which, glow) in &p.puffs {
                 pass.set_blend_constant(Color { a: f64::from(*glow), ..Color::TRANSPARENT });
                 pass.set_pipeline(&self.puff_pipe);
-                pass.set_bind_group(0, &self.puff_group, &[]);
+                pass.set_bind_group(0, &c.to_puffs, &[]);
                 pass.draw_indexed(self.shapes.meshes[game.kinds.len() + 1].clone(), 0, which.clone());
             }
         }

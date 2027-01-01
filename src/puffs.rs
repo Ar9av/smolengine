@@ -38,11 +38,13 @@ pub struct Form {
     speed: [f32; 3],
     /// How far from the middle it begins.
     wide: f32,
+    /// How far it drifts to and fro.
+    sways: f32,
     glow: f32,
     opacity: f32,
 }
 
-pub const FORMS: [Form; 5] = [
+pub const FORMS: [Form; 8] = [
     Form {
         name: "smoke",
         color: 0x8a8a90,
@@ -51,6 +53,7 @@ pub const FORMS: [Form; 5] = [
         grows: [0.25, 1.3],
         speed: [1.3, 0.3, 0.1],
         wide: 0.15,
+        sways: 0.0,
         glow: 0.0,
         opacity: 0.34,
     },
@@ -62,6 +65,7 @@ pub const FORMS: [Form; 5] = [
         grows: [0.42, 0.1],
         speed: [1.9, 0.25, 0.0],
         wide: 0.25,
+        sways: 0.0,
         glow: 2.2,
         opacity: 0.5,
     },
@@ -73,6 +77,7 @@ pub const FORMS: [Form; 5] = [
         grows: [0.05, 0.02],
         speed: [3.2, 1.4, 5.0],
         wide: 0.08,
+        sways: 0.0,
         glow: 5.0,
         opacity: 1.0,
     },
@@ -84,6 +89,7 @@ pub const FORMS: [Form; 5] = [
         grows: [0.25, 1.0],
         speed: [0.5, 0.7, 0.3],
         wide: 0.3,
+        sways: 0.0,
         glow: 0.0,
         opacity: 0.3,
     },
@@ -95,8 +101,45 @@ pub const FORMS: [Form; 5] = [
         grows: [0.1, 0.35],
         speed: [5.0, 1.1, 9.0],
         wide: 0.1,
+        sways: 0.0,
         glow: 0.0,
         opacity: 0.55,
+    },
+    Form {
+        name: "mist",
+        color: 0xc4ccd2,
+        many: 16,
+        life: 9.0,
+        grows: [1.1, 2.0],
+        speed: [0.04, 0.1, 0.0],
+        wide: 3.0,
+        sways: 0.0,
+        glow: 0.0,
+        opacity: 0.16,
+    },
+    Form {
+        name: "embers",
+        color: 0xff7a2a,
+        many: 18,
+        life: 3.5,
+        grows: [0.035, 0.015],
+        speed: [1.0, 0.2, 0.0],
+        wide: 0.4,
+        sways: 0.25,
+        glow: 5.0,
+        opacity: 1.0,
+    },
+    Form {
+        name: "leaves",
+        color: 0xc07a28,
+        many: 14,
+        life: 6.0,
+        grows: [0.11, 0.11],
+        speed: [-0.8, 0.1, 0.0],
+        wide: 1.6,
+        sways: 0.5,
+        glow: 0.0,
+        opacity: 1.0,
     },
 ];
 
@@ -141,7 +184,7 @@ struct Puff {
     glow: f32,
     opacity: f32,
     turn: f32,
-    /// 0 is a soft ball, 1 is as lumpy as smoke.
+    /// 0 is a soft ball, 1 is as lumpy as smoke, 2 is a leaf.
     lumps: f32,
 }
 
@@ -187,19 +230,22 @@ fn rising(t: &Thing, n: u32, e: &Emits, size: f32, now: u32) -> impl Iterator<It
         // Large smoke rises higher, but not faster than it should.
         let up = f.speed[0] * (0.7 + 0.6 * c) * age - f.speed[2] * age * age / 2.0;
         let way = around * (f.wide * b.sqrt() + f.speed[1] * (0.4 + d) * age) + Vec3::Y * up;
+        let sway = Vec3::new((age * 1.9 + c * TAU).sin(), 0.0, (age * 1.3 + d * TAU).sin()) * f.sways;
         // It was given off where the thing was then.
-        let at = at - vel * age + way * size;
+        let at = at - vel * age + (way + sway) * size;
         // It comes softly and goes softly.
         let shows = (part * 8.0).min(1.0) * (1.0 - part).min(0.6) / 0.6;
         let half = (f.grows[0] + (f.grows[1] - f.grows[0]) * part) * (0.8 + 0.4 * d) * size;
+        let leaf = f.name == "leaves";
         Puff {
             at,
-            size: [half; 2],
+            // Leaves turn over as they fall.
+            size: [half, if leaf { half * (0.25 + 0.75 * (age * 3.0 + a * TAU).sin().abs()) } else { half }],
             color,
             glow: f.glow * (1.0 - 0.7 * part),
             opacity: f.opacity * shows,
             turn: b * TAU + age * (c - 0.5),
-            lumps: f32::from(u8::from(f.grows[1] > 0.3 || f.glow > 0.0 && f.grows[0] > 0.2)),
+            lumps: if leaf { 2.0 } else { f32::from(u8::from(f.grows[1] > 0.3 || f.glow > 0.0 && f.grows[0] > 0.2)) },
         }
     })
 }
@@ -563,6 +609,21 @@ mod tests {
     }
 
     #[test]
+    fn leaves_fall_embers_rise_and_mist_lies() {
+        let heights = |emits: &str| {
+            let s = sim("", &format!(r#""a": {{ "emits": "{emits}" }}"#), r#"{ "kind": "a", "at": [0, 0, 0] }"#);
+            let all = puffs(&s.shared.game, &s.world(), 300, Vec3::Z * 30.0, false).0;
+            let y = |t: &[f32; 16]| t[1];
+            let all = all.as_chunks::<16>().0;
+            (all.iter().map(y).fold(0.0, f32::min), all.iter().map(y).fold(0.0, f32::max))
+        };
+        let (leaves, embers, mist) = (heights("leaves"), heights("embers"), heights("mist"));
+        assert!(leaves.0 < -3.0 && leaves.1 <= 0.0, "{leaves:?}");
+        assert!(embers.0 >= 0.0 && embers.1 > 2.0, "{embers:?}");
+        assert!(mist.0 >= 0.0 && mist.1 < 1.0, "{mist:?}");
+    }
+
+    #[test]
     fn grass_grows_beside_the_road_only() {
         let kinds = r#""field": { "shape": "box 40 1 40", "body": "fixed", "grass": 0.5 }, "road": { "shape": "box 4 .2 40", "body": "fixed" }"#;
         let s = sim("", kinds, r#"{ "kind": "field", "at": [0, 0, 0] }, { "kind": "road", "at": [0, 0.5, 0], "turn": 90 }"#);
@@ -605,7 +666,10 @@ mod tests {
     #[test]
     fn mistakes_say_what_to_write() {
         for wrong in ["", "smok", "smoke x", "smoke 900", "smoke 1 #12345", "fire NaN"] {
-            assert!(parse(wrong).unwrap_err().contains("must be one of smoke, fire, sparks, dust, spray"), "{wrong}");
+            assert!(
+                parse(wrong).unwrap_err().contains("must be one of smoke, fire, sparks, dust, spray, mist, embers, leaves"),
+                "{wrong}"
+            );
         }
         assert_eq!(parse("smoke 2 #ffffff").map(|e| (e.size, e.color)), Ok((2.0, [1.0; 3])));
         let said = |kind: &str| {
