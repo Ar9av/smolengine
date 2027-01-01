@@ -273,7 +273,12 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
         // Smoke is drawn like what can be seen through, but all at once: 256 more tells them apart.
         let puffs =
             picture.puffs.iter().map(|(which, _)| (&p.shapes.meshes[p.live.sim.shared.game.kinds.len() + 1], which.clone()));
-        out.extend([picture.clear.len() + picture.puffs.len(), usize::from(picture.grass)]);
+        out.extend([picture.clear.len() + picture.puffs.len(), usize::from(picture.grass), picture.lamps.len()]);
+        // First the shadows of lamps: which side, and then as the rest.
+        for (side, mesh, things) in &picture.lamps {
+            let mesh = &p.shapes.meshes[*mesh];
+            out.extend([*side, mesh.start, mesh.end, things.start, things.end].map(|n| n as usize));
+        }
         let solid = picture.draws.iter().map(|(mesh, things)| (mesh, things.clone()));
         for (mesh, things) in solid.chain(clear).map(|(mesh, things)| (&p.shapes.meshes[*mesh], things)).chain(puffs) {
             out.extend([mesh.start, mesh.end, things.start, things.end].map(|n| n as usize));

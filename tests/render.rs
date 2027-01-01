@@ -95,6 +95,45 @@ fn things_throw_shadows() {
     assert!((under.1 - open.1).abs() < 5, "beside the roof nothing changes");
 }
 
+/// A lamp in the middle of a room, and something in front of each wall.
+#[test]
+fn lamps_throw_shadows_to_all_sides() {
+    let see = |shadows: bool, from: f32, hills: bool| {
+        let kinds = format!(
+            r##""wall": {{ "shape": "box 6 1 6", "color": "#cccccc", "body": "fixed" }}, "side": {{ "shape": "box 1 6 6", "color": "#cccccc", "body": "fixed" }},
+            "back": {{ "shape": "box 6 6 1", "color": "#cccccc", "body": "fixed" }}, "small": {{ "shape": "box .6 .6 .6", "body": "fixed" }},
+            "far": {{ "shape": "{}", "body": "fixed" }},
+            "lamp": {{ "shape": "box .1 .1 .1", "color": "#ffffff", "light": 8, "shadows": {shadows}, "body": "none" }}"##,
+            if hills { "hills 40 2 40 3" } else { "box 9 1 9" }
+        );
+        let z = -from.signum();
+        let things = format!(
+            r#"{{ "kind": "lamp", "at": [0, 0, 0] }}, {{ "kind": "wall", "at": [0, 3.5, 0] }}, {{ "kind": "wall", "at": [0, -3.5, 0] }},
+            {{ "kind": "side", "at": [3.5, 0, 0] }}, {{ "kind": "side", "at": [-3.5, 0, 0] }}, {{ "kind": "back", "at": [0, 0, {}] }},
+            {{ "kind": "small", "at": [1.5, 0, 0] }}, {{ "kind": "small", "at": [-1.5, 0, 0] }}, {{ "kind": "small", "at": [0, 1.5, 0] }},
+            {{ "kind": "small", "at": [0, -1.5, 0] }}, {{ "kind": "small", "at": [0.75, 0.75, {}] }}, {{ "kind": "far", "at": [0, -60, 0] }}"#,
+            3.5 * z,
+            1.5 * z
+        );
+        let mut g = (*game(r##", "sky": "#000000", "sunlight": "#000000""##, &kinds, &things, "")).clone();
+        g.look.camera = Some([0.0, 0.0, from]);
+        look(&Rc::new(g), &Extra::default())
+    };
+    for (from, hills) in [(10.0, false), (-10.0, false), (10.0, true)] {
+        let (Some(open), Some(shady)) = (see(false, from, hills), see(true, from, hills)) else { return };
+        let right = if from > 0.0 { 0.5 + 0.0785 } else { 0.5 - 0.0785 };
+        for (x, y) in [(0.704, 0.5), (0.296, 0.5), (0.5, 0.862), (0.5, 0.138), (right, 0.361)] {
+            let (open, shady) = (open.light(x, y), shady.light(x, y));
+            assert!(open > 100 && shady < open / 2, "from {from}, hills {hills}, at {x} {y}: {open} {shady}");
+        }
+        // Between them the light comes through, also where two sides of the lamp meet.
+        for (x, y) in [(0.42, 0.64), (0.58, 0.64), (0.5, 0.61), (0.66, 0.74), (0.34, 0.3)] {
+            let (open, shady) = (open.light(x, y), shady.light(x, y));
+            assert!((open - shady).abs() < 12, "from {from}, hills {hills}, at {x} {y}: {open} {shady}");
+        }
+    }
+}
+
 #[test]
 fn glow_light_and_fog_do_what_they_say() {
     let wall = |color: &str, extra: &str| {

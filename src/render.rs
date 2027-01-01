@@ -3,7 +3,7 @@
 
 use crate::bounce::Bounce;
 pub use crate::picture::{Extra, button_at, camera};
-use crate::picture::{Globals, Picture, SHADOW_SIZE, Shapes};
+use crate::picture::{Globals, LAMP_SIZE, Picture, SHADOW_SIZE, Shapes};
 use crate::sim::World;
 use crate::texture::Layers;
 use crate::world::Game;
@@ -59,6 +59,7 @@ pub struct Renderer {
     bounces: (Option<usize>, TextureView),
     shadow_pipe: RenderPipeline,
     shadow_far_pipe: RenderPipeline,
+    shadow_lamp_pipe: RenderPipeline,
     seen_pipe: RenderPipeline,
     corner_pipe: RenderPipeline,
     smooth_pipe: RenderPipeline,
@@ -73,7 +74,7 @@ pub struct Renderer {
     final_pipe: RenderPipeline,
     rect_pipe: RenderPipeline,
     copy_pipe: RenderPipeline,
-    shadow_groups: [BindGroup; 2],
+    shadow_groups: [BindGroup; 3],
     sky_group: BindGroup,
     shapes: Shapes,
     corners: Buffer,
@@ -191,10 +192,12 @@ fn shadow_group(d: &Device, pipe: &RenderPipeline, globals: &Buffer, bones: &Tex
     group(d, pipe, &[(0, globals.as_entire_binding()), (10, BindingResource::TextureView(&bones))])
 }
 
-/// Hills have a second shadow map beside the first, for what is further away.
+/// Hills have a second shadow map beside the first, for what is further away. Then come those of the lamps.
 fn shadow(d: &Device, game: &Game) -> TextureView {
-    let wide = if game.kinds.iter().any(|k| k.land.is_some()) { 2 } else { 1 };
-    texture(d, (SHADOW_SIZE * wide, SHADOW_SIZE), DEPTH, 1, TextureUsages::TEXTURE_BINDING).create_view(&Default::default())
+    let suns = if game.kinds.iter().any(|k| k.land.is_some()) { 2 } else { 1 };
+    let lamps = if game.kinds.iter().any(|k| k.shadows) { 6 } else { 0 };
+    texture(d, (SHADOW_SIZE * suns + LAMP_SIZE * lamps, SHADOW_SIZE), DEPTH, 1, TextureUsages::TEXTURE_BINDING)
+        .create_view(&Default::default())
 }
 
 fn buffer(d: &Device, size: usize, usage: BufferUsages) -> Buffer {
@@ -287,6 +290,7 @@ impl Renderer {
         };
         let shadow_pipe = make("shadow_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
         let shadow_far_pipe = make("shadow_far_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
+        let shadow_lamp_pipe = make("shadow_lamp_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
         let seen_pipe = make("thing_vs", Some("seen_fs"), LIGHT, &solid, Some(CompareFunction::Less), None);
         let corner_pipe = make("screen_vs", Some("corner_fs"), LIGHT, &[], None, None);
         let smooth_pipe = make("screen_vs", Some("smooth_fs"), LIGHT, &[], None, None);
@@ -322,7 +326,8 @@ impl Renderer {
             ..linear
         });
         let bones = bones(&device, [0; 2]);
-        let shadow_groups = [&shadow_pipe, &shadow_far_pipe].map(|pipe| shadow_group(&device, pipe, &globals, &bones));
+        let shadow_groups =
+            [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe].map(|pipe| shadow_group(&device, pipe, &globals, &bones));
         let puff_group = group(&device, &puff_pipe, &[(0, globals.as_entire_binding())]);
         let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
@@ -350,6 +355,7 @@ impl Renderer {
             bounces: (None, no_bounces),
             shadow_pipe,
             shadow_far_pipe,
+            shadow_lamp_pipe,
             seen_pipe,
             corner_pipe,
             smooth_pipe,
@@ -391,8 +397,8 @@ impl Renderer {
         self.holds = buffer(&self.device, self.shapes.holds.len() * 8, BufferUsages::VERTEX);
         self.queue.write_buffer(&self.holds, 0, self.shapes.holds.as_flattened());
         self.bones = bones(&self.device, self.shapes.bones);
-        self.shadow_groups =
-            [&self.shadow_pipe, &self.shadow_far_pipe].map(|pipe| shadow_group(&self.device, pipe, &self.globals, &self.bones));
+        self.shadow_groups = [&self.shadow_pipe, &self.shadow_far_pipe, &self.shadow_lamp_pipe]
+            .map(|pipe| shadow_group(&self.device, pipe, &self.globals, &self.bones));
         self.indices = buffer(&self.device, indices.len() * 4, BufferUsages::INDEX);
         self.queue.write_buffer(&self.corners, 0, bytemuck::cast_slice(corners));
         self.queue.write_buffer(&self.indices, 0, bytemuck::cast_slice(indices));
@@ -520,6 +526,15 @@ impl Renderer {
                 pass.set_pipeline(pipe);
                 pass.set_bind_group(0, &self.shadow_groups[i], &[]);
                 some(&mut pass, solid);
+            }
+            if !p.lamps.is_empty() {
+                pass.set_pipeline(&self.shadow_lamp_pipe);
+                pass.set_bind_group(0, &self.shadow_groups[2], &[]);
+            }
+            for (side, kind, which) in &p.lamps {
+                let (x, y) = (SHADOW_SIZE * maps as u32 + side % 6 * LAMP_SIZE, side / 6 * LAMP_SIZE);
+                pass.set_viewport(x as f32, y as f32, LAMP_SIZE as f32, LAMP_SIZE as f32, 0.0, 1.0);
+                pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, which.clone());
             }
         }
         // Only the real style has mirrors and darkens corners.

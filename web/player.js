@@ -3,7 +3,7 @@ import shaders from './shaders.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('game');
-const SHADOW = 2048, BLOOM = 180, SAMPLES = 4;
+const SHADOW = 2048, LAMP = 512, BLOOM = 180, SAMPLES = 4;
 
 // ---- The engine
 
@@ -91,11 +91,11 @@ function prepare() {
   // Light brighter than white needs these; without them it is cut off at white, which is still a picture.
   half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? gl.RGBA16F : gl.RGBA8;
   pipes = Object.fromEntries(Object.entries({
-    shadow: ['shadow_vs'], further: ['shadow_far_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], puff: ['puff_vs', 'puff_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
+    shadow: ['shadow_vs'], further: ['shadow_far_vs'], lamp: ['shadow_lamp_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], puff: ['puff_vs', 'puff_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
     blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], rect: ['rect_vs', 'rect_fs'],
   }).map(([name, parts]) => [name, program(...parts)]));
   buffers = Object.fromEntries(['corners', 'holds', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
-  shade(1);
+  shade(1, 0);
   size = [0, 0];
 
   const [corners, cornerCount, indices, indexCount, side, count, color, relief, holds, ...room] = list(engine.shapes());
@@ -135,14 +135,14 @@ function prepare() {
   bounced = -1;
 }
 
-/** One shadow map, or two beside each other. */
-function shade(maps) {
+/** One shadow map, or two beside each other, and then those of the lamps if there are any. */
+function shade(maps, lamps) {
   if (shadow) { gl.deleteTexture(shadow); gl.deleteFramebuffer(shadowFrame); }
-  shadow = texture(gl.DEPTH_COMPONENT32F, SHADOW * maps, SHADOW, gl.LINEAR);
+  shadow = texture(gl.DEPTH_COMPONENT32F, SHADOW * maps + LAMP * 6 * lamps, SHADOW, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
   shadowFrame = frame(null, shadow);
-  shadows = maps;
+  shadows = [maps, lamps];
 }
 
 let layers, bones, bounces, bounced, many, light, bright, bloom, picture, deep, noisy, corners;
@@ -195,7 +195,8 @@ function draw() {
   const box = canvas.getBoundingClientRect(), dots = Math.min(2, devicePixelRatio || 1);
   const [wide, high] = [box.width, box.height].map((n) => Math.max(1, Math.round(n * dots)));
   resize(wide, high);
-  const [globals, globalCount, things, thingCount, rects, rectCount, pose, poseCount, clear, grass, ...rest] = list(engine.draw(wide, high));
+  const [globals, globalCount, things, thingCount, rects, rectCount, pose, poseCount, clear, grass, lamps, ...more] = list(engine.draw(wide, high));
+  const rest = more.slice(lamps * 5);
   // The light that bounces changes only with the level. Styles without it get one dark point.
   const [level, x, y, z, at] = list(engine.bounces());
   gl.activeTexture(gl.TEXTURE8);
@@ -214,13 +215,15 @@ function draw() {
 
   // The last draws can be seen through, and each has its glow after all of them.
   const count = (rest.length - clear) / 4, solid = count - clear;
+  const one = (from, to, first, last) => {
+    [2, 3, 4, 5].forEach((place, n) => gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 64, first * 64 + n * 16));
+    gl.drawElementsInstanced(gl.TRIANGLES, to - from, gl.UNSIGNED_INT, from * 4, last - first);
+  };
   const some = (i, end, before) => {
     for (; i < end; i++) {
       const [from, to, first, last] = rest.slice(i * 4, i * 4 + 4);
       before?.(rest[count * 4 + i - solid] / 255);
-      if (last === first) continue;
-      [2, 3, 4, 5].forEach((place, n) => gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 64, first * 64 + n * 16));
-      gl.drawElementsInstanced(gl.TRIANGLES, to - from, gl.UNSIGNED_INT, from * 4, last - first);
+      if (last !== first) one(from, to, first, last);
     }
   };
   gl.disable(gl.BLEND);
@@ -233,7 +236,8 @@ function draw() {
   for (const place of [1, 3, 4, 9]) put(place, null);
   // These numbers are `look` in the globals: hills have a second shadow map, and only the real style has mirrors.
   const [real, , hills] = f32(globals, globalCount).slice(192, 195), maps = hills ? 2 : 1;
-  if (shadows !== maps) shade(maps);
+  // The room for lamps stays once there was one.
+  if (shadows[0] !== maps || lamps && !shadows[1]) shade(maps, lamps ? 1 : shadows[1]);
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFrame);
   gl.clear(gl.DEPTH_BUFFER_BIT);
   gl.enable(gl.POLYGON_OFFSET_FILL);
@@ -243,6 +247,12 @@ function draw() {
     gl.useProgram(pipe);
     some(0, solid - grass);
   });
+  if (lamps) gl.useProgram(pipes.lamp);
+  for (let i = 0; i < lamps; i++) {
+    const [side, ...what] = more.slice(i * 5, i * 5 + 5);
+    gl.viewport(maps * SHADOW + side % 6 * LAMP, Math.floor(side / 6) * LAMP, LAMP, LAMP);
+    one(...what);
+  }
   gl.disable(gl.POLYGON_OFFSET_FILL);
   put(1, shadow);
   layers.forEach((t, i) => { gl.activeTexture(gl.TEXTURE5 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); });

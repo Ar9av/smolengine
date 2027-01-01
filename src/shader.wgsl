@@ -1,6 +1,6 @@
 // Every shader of the engine. The set is fixed and built before the first frame, so none can compile during play.
 
-struct Light { at: vec3f, reach: f32, color: vec3f, pad: f32 } // the color holds how bright it is
+struct Light { at: vec3f, reach: f32, color: vec3f, line: f32 } // the color holds how bright it is; line: 1 more than that of its shadows, or 0
 
 struct Globals {
   view: mat4x4f,
@@ -105,6 +105,30 @@ fn held(t: Thing) -> mat3x4f {
   return g.sun_far * vec4f(rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz, 1.0);
 }
 
+// Which of its six sides a lamp sees something through: +x, -x, +y, -y, +z or -z.
+fn side(way: vec3f) -> i32 {
+  let far = abs(way);
+  if (far.x >= far.y && far.x >= far.z) { return select(0, 1, way.x < 0.0); }
+  if (far.y >= far.z) { return select(2, 3, way.y < 0.0); }
+  return select(4, 5, way.z < 0.0);
+}
+
+// A place as seen through one side: to the right, up, how deep, and how far away. A little more than the side is seen, for soft
+// edges. Each side is a square of LAMP texels.
+const LAMP = 512.0;
+fn aside(way: vec3f, side: i32, reach: f32) -> vec4f {
+  let axis = side / 2;
+  let far = way[axis] * select(1.0, -1.0, (side & 1) == 1);
+  return vec4f(vec2f(way[(axis + 1) % 3], way[(axis + 2) % 3]) * (1.0 - 6.0 / LAMP), (far - 0.05) * max(reach, 0.1) / (max(reach, 0.1) - 0.05), far);
+}
+
+// The color of the thing holds which lamp and which side this is for.
+@vertex fn shadow_lamp_vs(t: Thing) -> @builtin(position) vec4f {
+  let world = rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz;
+  let lamp = i32(t.color.x);
+  return aside(world - g.lights[lamp].at, i32(t.color.y), g.lights[lamp].reach);
+}
+
 // How much of the sky clouds hide. They lie in one layer, so they get smaller toward the horizon.
 fn cloudy(dir: vec3f) -> f32 {
   let at = dir.xz / (max(dir.y, 0.0) + 0.12) * 1.3 + g.sunlight.w * 0.004;
@@ -146,15 +170,18 @@ fn sky(dir: vec3f) -> vec3f {
 // Even noise: neighbors differ much, and a few of them together have every value.
 fn scatter(pixel: vec2f) -> f32 { return fract(52.9829189 * fract(dot(floor(pixel), vec2f(0.06711056, 0.00583715)))); }
 
-// The two shadow maps lie side by side.
-fn half_map() -> vec2f { return vec2f(select(1.0, 0.5, g.look.z > 0.5), 1.0); }
+// The shadow maps lie side by side: one or two squares for the sun, then six small ones in a line for each lamp.
+fn half_map() -> vec2f {
+  let size = vec2f(textureDimensions(shadow_map));
+  return vec2f(size.y / size.x, 1.0);
+}
 
 // Further away than the first map reaches. 1 where there is no second one.
 fn sunlit_far(world: vec3f, normal: vec3f) -> f32 {
   if (g.look.z < 0.5) { return 1.0; }
   let texel = 2.0 / (length(vec3f(g.sun_far[0].x, g.sun_far[1].x, g.sun_far[2].x)) * f32(textureDimensions(shadow_map).y));
   let p = g.sun_far * vec4f(world + normal * texel * 2.0, 1.0);
-  let uv = vec2f(p.x * 0.25 + 0.75, 0.5 - p.y * 0.5);
+  let uv = vec2f(p.x * 0.5 + 1.5, 0.5 - p.y * 0.5) * half_map();
   let bias = 1.5 * texel * length(vec3f(g.sun_far[0].z, g.sun_far[1].z, g.sun_far[2].z));
   var sum = 0.0;
   for (var i = 0; i < 4; i++) {
@@ -185,6 +212,31 @@ fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
   let edge = smoothstep(0.9, 1.0, max(abs(p.x), abs(p.y)));
   if (edge == 0.0) { return sum / f32(many); }
   return mix(sum / f32(many), sunlit_far(world, normal), edge);
+}
+
+// How much of the light of a lamp comes here. `many` places are asked, turned by `first`.
+fn lamplit(i: i32, world: vec3f, normal: vec3f, first: f32, many: i32) -> f32 {
+  let line = g.lights[i].line;
+  if (line < 0.5) { return 1.0; }
+  let far = length(world - g.lights[i].at);
+  // Away from the surface by about a texel, which is wider further away.
+  let way = world + normal * (0.01 + far * 6.0 / LAMP) - g.lights[i].at;
+  let to = side(way);
+  let p = aside(way, to, g.lights[i].reach);
+  let size = vec2f(textureDimensions(shadow_map));
+  let corner = vec2f((1.0 + g.look.z) * size.y + f32(to) * LAMP, (line - 1.0) * LAMP);
+  let at = (vec2f(p.x, -p.y) / p.w * 0.5 + 0.5) * LAMP;
+  // Half a texel deep, as the depth counts it there.
+  let near = p.z / p.w - 0.05 * (0.002 + 0.002 * p.w) / (p.w * p.w);
+  var sum = 0.0;
+  var turn = vec2f(cos(first), sin(first));
+  for (var k = 0; k < many; k++) {
+    // Never into the picture of another side.
+    let spot = clamp(at + turn * sqrt((f32(k) + 0.5) / f32(many)) * 2.0, vec2f(1.0), vec2f(LAMP - 1.0));
+    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, (corner + spot) / size, near);
+    turn = vec2f(turn.x * -0.737369 - turn.y * 0.675490, turn.x * 0.675490 - turn.y * 0.737369);
+  }
+  return sum / f32(many);
 }
 
 // Light from one direction on a surface, by the usual GGX model.
@@ -407,7 +459,8 @@ fn foggy(far: f32) -> f32 {
   for (var i = 0; i < i32(g.sky.w); i++) {
     let to = g.lights[i].at - in.world;
     let far = length(to);
-    light += lamp(i, far) * (max(dot(n, to / max(far, 0.001)), 0.0) / PI + 0.04);
+    let here = lamp(i, far);
+    if (here.r + here.g + here.b > 0.0) { light += here * (max(dot(n, to / max(far, 0.001)), 0.0) * lamplit(i, in.world, n, 0.0, 1) / PI + 0.04); }
   }
   light += soft(in.world + n * 0.75 / max(g.low.w, 0.001), n).rgb;
   let away = in.world - g.eye.xyz;
@@ -530,8 +583,10 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
     let to = g.lights[i].at - in.world;
     let far = length(to);
     let here = lamp(i, far);
-    light += shine(n, v, to / max(far, 0.001), color, metal, rough) * here;
-    lamps += here;
+    if (here.r + here.g + here.b > 0.0) {
+      light += shine(n, v, to / max(far, 0.001), color, metal, rough) * here * lamplit(i, in.world, plain, scatter(in.screen.xy) * 2.0 * PI, 6);
+      lamps += here;
+    }
   }
   // The sky lights everything a little, more from above, and mirrors in smooth surfaces.
   let day = max(g.sunlight.r, max(g.sunlight.g, g.sunlight.b));

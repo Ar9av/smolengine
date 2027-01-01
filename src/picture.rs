@@ -17,9 +17,15 @@ use rapier3d::math::Rotation;
 use rapier3d::parry::bounding_volume::Aabb;
 use rapier3d::parry::query::{Ray, RayCast};
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 pub const SHADOW_SIZE: u32 = 2048;
+/// One of the six sides of a lamp, in texels of the shadow map. The same as in shader.wgsl.
+pub const LAMP_SIZE: u32 = 512;
+/// Lamps that throw shadows at the same time: as many lines as fit beside the map of the sun.
+const MOST_SHADY: usize = (SHADOW_SIZE / LAMP_SIZE) as usize;
 /// ponytail: only the lights nearest to the camera's target shine. More would need a list per part of the screen.
 const MOST_LIGHTS: usize = 16;
 /// Names on the screen at once. More could not be read, and would need a very large buffer.
@@ -294,6 +300,8 @@ pub struct Picture {
     pub draws: Vec<(usize, Range<u32>)>,
     /// Whether the last of them is grass, which throws no shadows and is not mirrored.
     pub grass: bool,
+    /// What throws the shadows of lamps: which side of which one (six for each), which mesh, and for which of the things.
+    pub lamps: Vec<(u32, usize, Range<u32>)>,
     /// What one can see through: which mesh, which thing, and how much it glows. The furthest comes first.
     pub clear: Vec<(usize, u32, f32)>,
     /// Smoke and the like, drawn last: which things, and how much they glow.
@@ -342,7 +350,13 @@ impl Picture {
         let mut bones: Vec<f32> = Vec::new();
         let line = shapes.bones[0] * 12;
         let mut first = vec![None; game.kinds.len()];
+        // Where each thing is in `things`, for the shadows of lamps.
+        let placed = RefCell::new(BTreeMap::new());
+        let shady = globals.lights.iter().any(|l| l[7] > 0.0);
         let mut add = |things: &mut Vec<f32>, t: &Thing| {
+            if shady {
+                placed.borrow_mut().insert(t.id, things.len() as u32 / 16);
+            }
             let p = paint(game, t);
             let [glow, _, _, size, opacity, arc] = p.looks;
             let [wide, high] = squashed(t, now);
@@ -454,6 +468,52 @@ impl Picture {
             (t.kind, things.len() as u32 / 16 - 1, paint(game, t).looks[0].min(1.0))
         });
         let clear = clear.collect();
+        let mut lamps: Vec<(u32, usize, Range<u32>)> = Vec::new();
+        for (i, l) in globals.lights.iter().enumerate().filter(|l| l.1[7] > 0.0 && !shapes.counting) {
+            let (from, reach) = (Vec3::from([l[0], l[1], l[2]]), l[3]);
+            // A lamp does not stand in its own light, and neither does who carries it.
+            let holds = |t: &Thing| {
+                let at = t.pose().inverse_transform_point(from);
+                game.kinds[t.kind].body == Body::Character && at.abs().cmple(shapes.half[t.kind]).all()
+            };
+            let own = |t: &Thing| holds(t) || paint(game, t).looks[1] > 0.0 && lamp_at(game, t).distance_squared(from) < 1e-6;
+            let mut sides = [const { Vec::<(usize, u32)>::new() }; 6];
+            for t in w.things.iter().filter(|t| t.alive && game.kinds[t.kind].land.is_none() && !shapes.meshes[t.kind].is_empty())
+            {
+                let [.., size, opacity, _] = paint(game, t).looks;
+                let (way, radius) = (Vec3::from(t.at) - from, shapes.half[t.kind].length() * 1.3 * size);
+                if size <= 0.0 || opacity < 1.0 || way.length() > reach + radius || own(t) || covers(t) {
+                    continue;
+                }
+                for (side, all) in sides.iter_mut().enumerate() {
+                    let axis = side / 2;
+                    let far = way[axis] * [1.0, -1.0][side % 2] + radius * std::f32::consts::SQRT_2;
+                    if far > way[(axis + 1) % 3].abs().max(way[(axis + 2) % 3].abs()) {
+                        // What is not in view has no place among the things yet.
+                        let known = placed.borrow().get(&t.id).copied();
+                        let n = known.unwrap_or_else(|| {
+                            add(&mut things, t);
+                            things.len() as u32 / 16 - 1
+                        });
+                        all.push((t.kind, n));
+                    }
+                }
+            }
+            for (side, mut all) in sides.into_iter().enumerate() {
+                all.sort_unstable();
+                for (kind, n) in all {
+                    // The same once more, and its color says for what.
+                    let to = things.len() as u32 / 16;
+                    things.extend_from_within(n as usize * 16..n as usize * 16 + 16);
+                    things[to as usize * 16 + 8..][..2].copy_from_slice(&[i as f32, side as f32]);
+                    let line = (l[7] as u32 - 1) * 6 + side as u32;
+                    match lamps.last_mut() {
+                        Some((s, k, which)) if *s == line && *k == kind && which.end == to => which.end += 1,
+                        _ => lamps.push((line, kind, to..to + 1)),
+                    }
+                }
+            }
+        }
         let (from, (numbers, bright)) = (things.len() as u32 / 16, puffs::puffs(game, w, now, eye, water.is_some()));
         things.extend(&numbers);
         let (middle, to) = (from + bright as u32, things.len() as u32 / 16);
@@ -470,6 +530,7 @@ impl Picture {
             bones,
             draws,
             grass: grass.is_some(),
+            lamps,
             clear,
             puffs,
             rects: flat.rects.iter().map(place).collect(),
@@ -487,6 +548,11 @@ impl Picture {
         let kinds = all.iter().map(|a| shapes.kinds[a.0]).collect::<std::collections::BTreeSet<_>>().len();
         (kinds, all.iter().map(|(mesh, n)| shapes.meshes[*mesh].len() / 3 * n).sum())
     }
+}
+
+/// Where the light of a thing comes from.
+fn lamp_at(game: &Game, t: &Thing) -> Vec3 {
+    Vec3::from(t.at) + t.pose().rotation * (Vec3::from(game.kinds[t.kind].lamp) * paint(game, t).looks[3])
 }
 
 /// How a thing looks now.
@@ -545,12 +611,14 @@ fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4
         far(a.at).total_cmp(&far(b.at)).then(a.id.cmp(&b.id))
     });
     let mut lights = [[0.0; 8]; MOST_LIGHTS];
+    let mut lines = 1..=MOST_SHADY;
     for (to, t) in lights.iter_mut().zip(&shining) {
         let p = paint(game, t);
-        let [_, reach, bright, size, ..] = p.looks;
-        let at = Vec3::from(t.at) + t.pose().rotation * (Vec3::from(game.kinds[t.kind].lamp) * size);
+        let [_, reach, bright, ..] = p.looks;
+        let at = lamp_at(game, t);
         let [r, g, b] = linear(p.color).map(|c| c * bright);
-        *to = [at.x, at.y, at.z, reach, r, g, b, 0.0];
+        let line = Some(t).filter(|t| game.kinds[t.kind].shadows).and_then(|_| lines.next()).unwrap_or(0);
+        *to = [at.x, at.y, at.z, reach, r, g, b, line as f32];
     }
     Globals {
         view: view.to_cols_array(),

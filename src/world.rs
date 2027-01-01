@@ -116,6 +116,8 @@ pub struct Kind {
     pub emits: Vec<Emits>,
     /// How high grass grows on it. 0: none.
     pub grass: f32,
+    /// Whether its light throws shadows.
+    pub shadows: bool,
     pub wheels: Option<Wheels>,
     /// The movements of its model.
     pub figure: Option<Figure>,
@@ -1010,9 +1012,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 24] = [
+        const KNOWN: [&str; 25] = [
             "shape", "parts", "model", "moves", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough",
             "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
+            "shadows",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1135,6 +1138,13 @@ impl Reader {
             liquid: self.number(&format!("{at}.liquid"), v.get("liquid"), 0.0, 0.0, 100.0),
             emits: self.emits(&format!("{at}.emits"), v.get("emits")),
             grass: self.number(&format!("{at}.grass"), v.get("grass"), 0.0, 0.0, 5.0),
+            shadows: match v.get("shadows") {
+                None => false,
+                Some(s) => s.as_bool().unwrap_or_else(|| {
+                    self.say(&format!("{at}.shadows"), "must be true or false: whether the light of this kind throws shadows");
+                    false
+                }),
+            },
             wheels: None,
             shape,
             model,

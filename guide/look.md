@@ -96,7 +96,7 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 |---|---|---|
 | `color` | `"#ff8a3d"` | gray without it |
 | `glow` | 0 to 100, default 0 | shines by itself with a halo; 1 is a lit window, 3 a lamp. It does not light other things |
-| `light` | 0 to 100, default 0 | lights things up to this far away, in its color. The 16 nearest to what the camera follows count; they throw no shadows |
+| `light` | 0 to 100, default 0 | lights things up to this far away, in its color. The 16 nearest to what the camera follows count. With `"shadows": true` beside it, everything that is not see-through throws shadows in its light: for the 4 nearest such lamps, as it costs time. Hills throw none |
 | `bright` | 0 to 20, default 1 | how strong that light is |
 | `size` | 0 to 100, default 1 | drawn that much larger; what others touch stays |
 | `opacity` | 0 to 1, default 1 | 0.5 is like colored glass, 0 cannot be seen |
