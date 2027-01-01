@@ -46,6 +46,9 @@ fn bomb_tick(g, me) {
 - `motor(me, 90)` turns a hinge by 90 degrees a second, or moves a slide by so many units. `motor(me, 90, "to")` goes to that angle or place, counted from where they were joined, and stays there: `fn door_touch(g, me, other) { motor(me, 90, "to"); }`
 - `mass`: a cube of 1 unit has 1. `spin(me, x, y, z)` in degrees a second.
 - `liquid` on a `trigger` is water, 1 to 3 times as heavy as things usually are: at 2 they float half under. A `plane` is deep all the way down. `depth(me)` is how far the middle of something is under water, or 0, so a character can swim: `if depth(me) > 0 { me.vy = 1; }`.
+- `push(me, 0, 30, 0)` is a force for this tick, so call it on each: a crate of 1 unit begins to rise above 20, its weight. For `dynamic` things.
+- `"gravity": 0.3` in a kind makes it fall slower, or with -0.1 rise, as a part of the game's gravity. For `dynamic` things and characters, which still jump as high as they say.
+- `"flow": [3, 0, 0]` in a `trigger` carries all that is loose, and characters, at that speed: `"river": { "shape": "plane 60 10", "body": "trigger", "liquid": 2, "pattern": "water", "flow": [3, 0, 0] }`. Without `liquid` it is wind: a flat box on a floor is a conveyor belt, and a high one with `[0, 8, 0]` lifts who steps in. It turns with the thing. Up to 30 each way.
 - `blast(me, 8, 20)` throws what is loose within 8 units, with a speed of up to 20, and gives a list of all that was hit.
 - `shatter(me, "brick")` puts as many bricks in its place as fit, up to 200, and gives the list.
 

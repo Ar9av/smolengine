@@ -1,10 +1,11 @@
 //! What holds things together and moves them besides falling: joints and motors, wheels, water, blasts, and things that break.
 
 use crate::mesh;
-use crate::sim::{DT, Shapes, Thing, World};
+use crate::sim::{DT, Shapes, TOUCH, Thing, World};
 use crate::world::{Body, Game, Value};
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 use rapier3d::math::{Pose, Rotation, Vector};
+use rapier3d::parry::query::distance;
 use rapier3d::prelude::*;
 
 /// Joints in a world, and things that one breaks into.
@@ -24,6 +25,19 @@ pub struct Car {
 /// How to write each joint, for messages.
 const JOINTS: &str = "\"weld\", \"ball\", \"ball 40\" or \"hinge y -90 90\" (degrees), \"hinge y\", \"slide x\", \"slide x 0 4\", \"rope 3\" or \"spring 3\", and \"weld break 50\" for one that breaks";
 
+/// Things that flow, the boxes around them, and the speeds of what is in them.
+pub(crate) type Flows = Vec<(usize, Aabb, Vector)>;
+
+/// How much faster a flow makes something in a tick, until that goes along with it. Strong enough to lift it, and to drag it
+/// over a floor.
+pub(crate) fn along(speed: Vector, flow: Vector, gravity: f32) -> Vector {
+    if flow.length() < 0.01 {
+        return Vector::ZERO;
+    }
+    let way = flow.normalize();
+    way * (flow.length() - speed.dot(way)).clamp(0.0, (gravity * 2.0 + 10.0) * DT)
+}
+
 impl World {
     /// Puts four wheels under a new thing.
     pub fn add_wheels(&mut self, game: &Game, shapes: &Shapes, i: usize) -> Result<(), String> {
@@ -33,7 +47,7 @@ impl World {
         drive.index_forward_axis = 2;
         // Per kilogram, as the vehicle code multiplies by the weight. It settles where the wheels were put.
         let low = TRAVEL * 0.4;
-        let stiff = game.gravity.max(1.0) / 4.0 / low;
+        let stiff = game.pull(t.kind).max(1.0) / 4.0 / low;
         let tuning = WheelTuning {
             suspension_stiffness: stiff,
             suspension_compression: stiff.sqrt() * 0.6,
@@ -82,6 +96,7 @@ impl World {
             let Some(i) = self.find(car.id) else { continue };
             let t = &mut self.things[i];
             let (Some(w), Some(body)) = (&game.kinds[t.kind].wheels, t.body) else { continue };
+            let gravity = game.pull(t.kind);
             let [gas, steer] = t.drive.take().unwrap_or([0.0; 2]);
             let p = &mut self.physics.0;
             let b = &p.bodies[body];
@@ -89,7 +104,7 @@ impl World {
             let against = gas * speed < 0.0 && speed.abs() > 0.5;
             let pull = if against { 0.0 } else { gas * 10.0 * w.grip * (1.0 - (speed / w.speed).abs()).max(0.0) };
             // Without the pedal it rolls out, and then stands still, on a slope too.
-            let brake = game.gravity.max(1.0) * if against || gas == 0.0 && speed.abs() < 1.0 { 0.9 } else { 0.25 };
+            let brake = gravity.max(1.0) * if against || gas == 0.0 && speed.abs() < 1.0 { 0.9 } else { 0.25 };
             // At a high speed the same turn would throw it over.
             let most = 0.6 / (1.0 + speed.abs() / 14.0);
             for (n, wheel) in car.drive.wheels_mut().iter_mut().enumerate() {
@@ -107,7 +122,7 @@ impl World {
             if gas == 0.0 && speed.abs() < 0.5 && on_ground > 1 {
                 let b = &mut p.bodies[body];
                 let ahead = *b.rotation() * Vector::Z;
-                b.apply_impulse(ahead * (game.gravity * ahead.y * DT - ahead.dot(b.linvel())) * b.mass(), true);
+                b.apply_impulse(ahead * (gravity * ahead.y * DT - ahead.dot(b.linvel())) * b.mass(), true);
             }
         }
         cars.retain(|c| self.find(c.id).is_some());
@@ -193,6 +208,36 @@ impl World {
                 b.apply_impulse_at_point((lift - slower) * under * DT / 4.0, at, true);
             }
         }
+    }
+
+    /// What flows now: which thing, the box around it, and how fast it carries what is in it.
+    pub(crate) fn flows(&self, game: &Game, shapes: &Shapes) -> Flows {
+        let flows = |k: usize| game.kinds[k].flow != [0.0; 3];
+        if !(0..game.kinds.len()).any(flows) {
+            return Vec::new();
+        }
+        let all = self.things.awake().map(|i| (i, &self.things[i])).filter(|(_, t)| t.alive && flows(t.kind));
+        let all = all.filter_map(|(i, t)| {
+            let (pose, way) = (t.pose(), Vector::from(game.kinds[t.kind].flow));
+            Some((i, shapes[t.kind].as_ref()?.compute_aabb(&pose).loosened(TOUCH), pose.rotation * way))
+        });
+        all.collect()
+    }
+
+    /// The fastest flow that a thing is in, or no speed.
+    pub(crate) fn flow(&self, game: &Game, shapes: &Shapes, flows: &Flows, i: usize) -> Vector {
+        let Some((pose, shape)) = (!flows.is_empty()).then(|| self.outside(shapes, i)).flatten() else { return Vector::ZERO };
+        let area = shape.compute_aabb(&pose);
+        let inside = |(n, near, _): &&(usize, Aabb, Vector)| {
+            let t = &self.things[*n];
+            if game.kinds[t.kind].liquid > 0.0 {
+                return self.surface(game, shapes, *n, pose.translation).is_some_and(|top| top > area.mins.y);
+            }
+            let apart = |other: &SharedShape| distance(&pose, &*shape.0, &t.pose(), &*other.0).is_ok_and(|d| d.distance <= TOUCH);
+            near.intersects(&area) && shapes[t.kind].as_ref().is_some_and(apart)
+        };
+        let all = flows.iter().filter(inside).map(|f| f.2);
+        all.fold(Vector::ZERO, |a, b| if b.length_squared() > a.length_squared() { b } else { a })
     }
 
     /// Ties `a` to `b`, at a place or else where `a` is.
@@ -375,6 +420,13 @@ impl World {
             all.filter(|n| *n != i && self.things[*n].alive && test(&self.things[*n]) && near(&self.things[*n])).collect();
         all.sort_unstable();
         all
+    }
+
+    /// Pushes a thing for this tick. Its weight is its mass times gravity.
+    pub fn force(&mut self, i: usize, force: [f32; 3]) {
+        if let Some(b) = self.things[i].body.and_then(|b| self.physics.0.bodies.get_mut(b)) {
+            b.add_force(force.into(), true);
+        }
     }
 
     /// Everything closer than `radius`. What is loose flies off, the faster the closer it is.

@@ -11,6 +11,20 @@ fn first_tick(rule: &str) -> Result<(), String> {
 }
 
 #[test]
+fn the_strongest_pushes_and_joints_do_not_stop_the_physics() {
+    let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "a": { "shape": "sphere .01", "body": "dynamic", "mass": 0.001, "gravity": -10 },
+        "b": { "shape": "box 500 500 500", "body": "trigger", "liquid": 100, "flow": [30, -30, 30] }, "h": { "shape": "box 1 1 1", "body": "character", "gravity": 10 } },
+        "gravity": 1000, "levels": { "l": [{ "kind": "a", "at": [0, 0, 0] }, { "kind": "a", "at": [1, 0, 0] }, { "kind": "h", "at": [3, 0, 0] }, { "kind": "b", "at": [0, 0, 0] }] } }"#;
+    let rules = r#"fn a_start(g, me) { let o = nearest(me, "a"); join(me, o, "hinge x break 1000000"); join(me, o, "ball 1"); motor(me, 1000, "to"); }
+        fn a_tick(g, me) { for i in 0..1000 { push(me, 1000000, 1000000, -1000000); } } fn a_break(g, me, other) { join(me, other, "rope 1000 break 0.001"); }"#;
+    let sim = Sim::new(&Rc::new(Game::parse(json, rules).unwrap()), 1, 0).unwrap();
+    for _ in 0..200 {
+        sim.step(Keys::default()).unwrap();
+    }
+    assert!(sim.world().things.iter().all(|t| t.at.iter().chain(&t.vel).all(|n| n.is_finite())), "{:?}", sim.world().things);
+}
+
+#[test]
 fn messages_cannot_grow_without_end() {
     let two = |rule: &str| {
         let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "a": { "body": "none" } },

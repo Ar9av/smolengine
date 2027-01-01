@@ -1,7 +1,7 @@
 //! Joints and motors, cars, water, blasts, and things that break.
 use smolengine::play::Inputs;
 use smolengine::sim::Sim;
-use smolengine::world::Game;
+use smolengine::world::{Game, Value};
 use std::rc::Rc;
 
 /// A wide floor whose top is at 0.
@@ -193,6 +193,54 @@ fn light_things_swim_level_and_heavy_ones_sink() {
 }
 
 #[test]
+fn a_push_is_a_force_and_things_can_have_their_own_gravity() {
+    let kinds = r#""light": { "shape": "box 1 1 1", "body": "dynamic", "gravity": 0.25 }, "balloon": { "shape": "sphere .5", "body": "dynamic", "gravity": -0.1 },
+        "hero": { "shape": "capsule .4 1.6", "body": "character", "gravity": 0.25 }"#;
+    let things = r#"{ "kind": "light", "at": [0, 9, 0] }, { "kind": "balloon", "at": [3, 9, 0] }, { "kind": "hero", "at": [6, 9, 0] },
+        { "kind": "crate", "at": [9, 9, 0] }, { "kind": "crate", "at": [12, 39, 0] }, { "kind": "hero", "at": [15, 0.81, 0] }"#;
+    // The first crate is held against its weight of 20. The second is pushed once, in the tick in which it begins.
+    let rules = r#"fn crate_tick(g, me) { if me.x == 9 { push(me, 0, 20, 0); } else if tick() == 0 { push(me, 0, 0, 600); } }
+        fn hero_tick(g, me) { if me.x == 15 { jump(me, "gas", 2); g.n = max(g.n, me.y); } }"#;
+    let s = sim(kinds, things, rules);
+    run(&s, "tap gas", 60);
+    let fell = |i: usize| 9.0 - at(&s, i)[1];
+    // Half of 20 * 0.25, after one second.
+    assert!((fell(1) - 2.5).abs() < 0.1 && (fell(3) - 2.5).abs() < 0.1, "{} {}", fell(1), fell(3));
+    assert!((fell(2) + 1.0).abs() < 0.1 && fell(4).abs() < 0.01, "{} {}", fell(2), fell(4));
+    assert!((s.world().things[5].vel[2] - 10.0).abs() < 0.01, "600 for a sixtieth of a second: {:?}", s.world().things[5].vel);
+    run(&s, "", 60);
+    let Value::Float(high) = s.world().game[0] else { panic!() };
+    assert!((high - 2.81).abs() < 0.03, "a jump is as high as it says: {high}");
+}
+
+#[test]
+fn flows_carry_what_is_in_them() {
+    let kinds = r#""belt": { "shape": "box 40 .2 2", "body": "trigger", "flow": [3, 0, 0] }, "up": { "shape": "box 4 30 4", "body": "trigger", "flow": [0, 6, 0] },
+        "river": { "shape": "plane 60 10", "body": "trigger", "liquid": 2, "flow": [0, 0, 2] }, "wall": { "shape": "box 1 4 4", "body": "fixed" },
+        "hero": { "shape": "capsule .4 1.6", "body": "character" }"#;
+    let things = r#"{ "kind": "belt", "at": [0, 0.1, 0] }, { "kind": "crate", "at": [0, 0.5, 0] }, { "kind": "hero", "at": [-4, 0.81, 0] },
+        { "kind": "belt", "at": [0, 0.1, 20], "turn": 180 }, { "kind": "crate", "at": [0, 0.5, 20] }, { "kind": "hero", "at": [-4, 0.81, 20] },
+        { "kind": "wall", "at": [-8, 2, 20] }, { "kind": "up", "at": [60, 15, 0] }, { "kind": "crate", "at": [60, 1, 0] }, { "kind": "hero", "at": [61.5, 1, 0] },
+        { "kind": "river", "at": [0, 4, 60], "turn": 90 }, { "kind": "crate", "at": [0, 4, 60] }, { "kind": "hero", "at": [0, 1, 64] }"#;
+    let rules = "fn hero_tick(g, me) { me.vx = 0; if depth(me) > 0 { me.vy = 1; } }";
+    let s = sim(kinds, things, rules);
+    run(&s, "", 120);
+    let near = |i: usize, place: [f32; 3], off: f32| {
+        let at = at(&s, i);
+        assert!((0..3).all(|n| (at[n] - place[n]).abs() < off), "{i} is at {at:?}, not at {place:?}");
+    };
+    near(2, [5.6, 0.5, 0.0], 0.3);
+    near(3, [2.0, 0.81, 0.0], 0.05);
+    near(5, [-5.6, 0.5, 20.0], 0.3);
+    // Carried against a wall, and not through it.
+    near(6, [-7.1, 0.81, 20.0], 0.05);
+    assert!(at(&s, 9)[1] > 10.0 && at(&s, 10)[1] > 10.0, "{:?} {:?}", at(&s, 9), at(&s, 10));
+    near(12, [3.8, 4.0, 60.0], 0.3);
+    let [x, y, _] = at(&s, 13);
+    assert!((x - 4.0).abs() < 0.1 && y > 2.0, "a swimmer goes up by itself, and along with the river: {x} {y}");
+}
+
+#[test]
 fn a_blast_throws_what_is_loose_and_walls_break_into_pieces() {
     let kinds = r#""wall": { "shape": "box 4 2 1", "body": "fixed" }, "brick": { "shape": "box 1 .5 1", "body": "dynamic" }"#;
     let things =
@@ -243,10 +291,15 @@ fn mistakes_say_what_to_write() {
     wrong(X, PAIR, "fn crate_break(g, me) {}", "write it as fn crate_break(g, me, other)");
     wrong(X, PAIR, &each("drive(me, 1, 0);"), "has no \"wheels\"");
     wrong(X, PAIR, &each(r#"spin(nearest(me, "post"), 0, 9, 0);"#), "spin needs the body");
+    wrong(X, PAIR, &each(r#"push(nearest(me, "post"), 0, 9, 0);"#), "push needs the body");
+    wrong(X, PAIR, &each("push(me, 0.0 / 0.0, 0, 0);"), "not finite");
     wrong(X, PAIR, &each(r#"shatter(nearest(me, "post"), "floor");"#), "cannot break into floor");
     wrong(X, PAIR, &each("while true { join(me, nearest(me, \"post\"), \"rope 3\"); }"), "already 5000 joints");
     let car = |wheels: &str| format!(r#""bus": {{ "shape": "box 1 1 1", "body": "dynamic", "wheels": {wheels} }}"#);
     wrong(&car(r#"{ "kind": "tyre", "at": [1, 0, 1] }"#), PAIR, "", "did you mean \"tire\"?");
     wrong(&car(r#"{ "kind": "post", "at": [1, 0, 1] }"#), PAIR, "", "must have a \"cylinder\"");
+    wrong(r#""x": { "shape": "box 1 1 1", "body": "fixed", "gravity": 2 }"#, PAIR, "", "nothing else falls");
+    wrong(r#""x": { "shape": "box 1 1 1", "body": "fixed", "flow": [1, 0, 0] }"#, PAIR, "", "needs the body \"trigger\"");
+    wrong(r#""x": { "shape": "box 1 1 1", "body": "trigger", "flow": [99, 0, 0] }"#, PAIR, "", "each from -30 to 30");
     wrong(r#""x": { "shape": "box 1 1 1", "body": "fixed", "mass": 3 }"#, PAIR, "", "needs the body \"dynamic\"");
 }

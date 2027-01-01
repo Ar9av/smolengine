@@ -106,15 +106,15 @@ impl Shared {
     }
 
     /// The speed for a jump of this height.
-    fn leap(&self, height: &Dynamic) -> Res<f32> {
+    fn leap(&self, gravity: f32, height: &Dynamic) -> Res<f32> {
         let n = number(height)?;
         if !(0.01..=1000.0).contains(&n) {
             return Err(format!("a jump rises by 0.01 to 1000 units, not {n}").into());
         }
-        if self.game.gravity < 0.01 {
+        if gravity < 0.01 {
             return Err("without gravity a jump has no height: set me.vy instead".into());
         }
-        Ok(leap(self.game.gravity, n as f32))
+        Ok(leap(gravity, n as f32))
     }
 
     fn kind(&self, name: &str) -> Res<usize> {
@@ -415,7 +415,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.register_fn("jump", move |m: Me, name: &str, height: Dynamic| -> Res<bool> {
         action(&c, name)?;
-        let speed = c.leap(&height)?;
+        let speed = c.leap(c.game.pull(c.world.borrow().things[m.0].kind), &height)?;
         let mut w = c.world.borrow_mut();
         let kind = &c.game.kinds[w.things[m.0].kind];
         if kind.body != Body::Character {
@@ -425,7 +425,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         Ok(w.jump(m.0, control, c.keys.borrow().pressed.iter().any(|k| k == name), speed))
     });
     let c = s.clone();
-    e.register_fn("leap", move |height: Dynamic| c.leap(&height).map(f64::from));
+    e.register_fn("leap", move |height: Dynamic| c.leap(c.game.gravity, &height).map(f64::from));
     let c = s.clone();
     e.register_fn("ray", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
         let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
@@ -572,6 +572,13 @@ fn engine(s: &Rc<Shared>) -> Engine {
         loose(&c, "spin", m)?;
         let speed = |v: &Dynamic| within("spin", v, -5000.0, 5000.0);
         c.world.borrow_mut().spin(m.0, [speed(&x)?, speed(&y)?, speed(&z)?]);
+        Ok(())
+    });
+    let c = s.clone();
+    e.register_fn("push", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<()> {
+        loose(&c, "push", m)?;
+        let force = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
+        c.world.borrow_mut().force(m.0, force);
         Ok(())
     });
     let c = s.clone();
@@ -1142,7 +1149,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 48] = [
+const CALLS: [(&str, &str, &[Names]); 49] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1160,6 +1167,7 @@ const CALLS: [(&str, &str, &[Names]); 48] = [
     ("cut", "cut(me)", &[Any]),
     ("motor", "motor(me, 90) or motor(me, 45, \"to\")", &[Any, Any, Any]),
     ("spin", "spin(me, 0, 90, 0)", &[Any, Any, Any, Any]),
+    ("push", "push(me, 0, 30, 0)", &[Any, Any, Any, Any]),
     ("drive", "drive(me, 1, 0)", &[Any, Any, Any]),
     ("depth", "depth(me)", &[Any]),
     ("blast", "blast(me, 6, 12)", &[Any, Any, Any]),
@@ -1476,7 +1484,8 @@ impl Reading<'_> {
         let shorter = ["look", "win", "act", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell"].contains(&name)
             && given + 1 == args.len()
             || ["join", "route"].contains(&name) && given == 3;
-        if args.len() != given && !shorter {
+        // Lists have a `push` of their own.
+        if args.len() != given && !shorter && !(name == "push" && given == 2) {
             // Lists have their own `remove` and `all`, which take more.
             if !in_language(name) || given < args.len() {
                 self.out.push(line(at, format!("{name} takes {} values, not {given}: write {form}", args.len())));

@@ -3,7 +3,7 @@
 
 use crate::aim::Aim;
 use crate::figure::Motion;
-use crate::forces::Car;
+use crate::forces::{Car, along};
 use crate::land::{self, Land};
 use crate::mesh;
 use crate::play::Keys;
@@ -520,7 +520,7 @@ impl World {
             Body::None | Body::Trigger | Body::Soft => None,
             Body::Fixed => Some(RigidBodyBuilder::fixed()),
             Body::Moving | Body::Character => Some(RigidBodyBuilder::kinematic_position_based()),
-            Body::Dynamic => Some(RigidBodyBuilder::dynamic()),
+            Body::Dynamic => Some(RigidBodyBuilder::dynamic().gravity_scale(k.gravity)),
         };
         if let (Some(b), Some(shape)) = (builder, &shapes[kind]) {
             let mut collider =
@@ -584,6 +584,13 @@ impl World {
     /// Moves everything, and returns where each thing that is awake was before.
     fn advance(&mut self, game: &Game, shapes: &Shapes) -> Vec<(usize, [f32; 3])> {
         let was = self.things.awake().map(|i| (i, self.things[i].at)).collect();
+        let flows = self.flows(game, shapes);
+        for i in self.things.awake().take_while(|_| !flows.is_empty()).collect::<Vec<_>>() {
+            if self.things[i].alive && matches!(game.kinds[self.things[i].kind].body, Body::Dynamic | Body::Soft) {
+                let speed = Vector::from(self.things[i].vel);
+                self.things[i].vel = (speed + along(speed, self.flow(game, shapes, &flows, i), game.gravity)).into();
+            }
+        }
         let physics = &mut self.physics.0;
         for t in self.things.awake_mut().filter(|t| t.alive) {
             let body = game.kinds[t.kind].body;
@@ -633,15 +640,22 @@ impl World {
         }
         let physics = &mut self.physics.0;
         for t in self.things.awake_mut().filter(|t| t.alive && game.kinds[t.kind].body == Body::Dynamic) {
-            if let Some(b) = t.body.and_then(|b| physics.bodies.get(b)) {
+            if let Some(body) = t.body
+                && let Some(b) = physics.bodies.get(body)
+            {
+                let pushed = b.user_force() != Vector::ZERO;
                 (t.at, t.vel, t.rot) = (b.translation().into(), b.linvel().into(), Some(b.rotation().to_array()));
                 let ahead = *b.rotation() * Vector::Z;
                 t.turn = libm::atan2f(ahead.x, ahead.z).to_degrees();
+                if pushed {
+                    physics.bodies[body].reset_forces(false);
+                }
             }
         }
         for i in self.things.awake().collect::<Vec<_>>() {
             if self.things[i].alive && game.kinds[self.things[i].kind].body == Body::Character {
-                self.walk(i, game, shapes);
+                let flow = self.flow(game, shapes, &flows, i);
+                self.walk(i, game, shapes, flow);
             }
         }
         for t in self.things.awake_mut().filter(|t| t.alive) {
@@ -861,8 +875,9 @@ impl World {
 
     /// Moves a character: it falls, slides along walls, climbs small steps, rides lifts and pushes loose things.
     /// Written here because the physics engine's own controller let a character that stands still sink into the floor.
+    /// A flow carries it along, whatever speed its rules give it.
     /// ponytail: nothing crushes a character yet. A lift carries it through a ceiling, and closing walls squeeze it out.
-    fn walk(&mut self, i: usize, game: &Game, shapes: &Shapes) {
+    fn walk(&mut self, i: usize, game: &Game, shapes: &Shapes, flow: Vector) {
         let ride = self.things[i].ride.and_then(|id| self.find(id));
         let mut ride: Vector = ride.map_or(Vector::ZERO, |n| self.things[n].vel.into());
         let t = &mut self.things[i];
@@ -878,9 +893,13 @@ impl World {
             // It just jumped. The ground may still push it, but no longer carries it up or down.
             ride.y = 0.0;
         }
-        t.vel[1] -= game.gravity * DT;
+        t.vel[1] -= game.pull(t.kind) * DT;
+        if flow != Vector::ZERO {
+            t.vel[1] += along(t.vel.into(), Vector::Y * flow.y, game.gravity).y;
+        }
         let velocity = Vector::from(t.vel);
-        let (from, by) = (t.pose(), velocity * DT);
+        let flow = Vector::new(flow.x, 0.0, flow.z);
+        let (from, by) = (t.pose(), (velocity + flow) * DT);
         let flat = Vector::new(by.x, 0.0, by.z);
 
         // Small steps, so that a fast character cannot pass through a wall.
@@ -918,7 +937,7 @@ impl World {
         }
         t.at = pose.translation.into();
         // Its own steps, not those of a lift, and none at a wall.
-        let own = (pose.translation - from.translation) / DT - ride;
+        let own = (pose.translation - from.translation) / DT - ride - flow;
         t.motion.speed = libm::hypotf(own.x, own.z);
         let id = ground.map(|c| physics.colliders[c].user_data as u32);
         let lift = id.and_then(|id| self.find(id)).map_or(0.0, |n| self.things[n].vel[1].max(0.0));

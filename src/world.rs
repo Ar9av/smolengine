@@ -118,6 +118,10 @@ pub struct Kind {
     pub mass: Option<f32>,
     /// How heavy this water is. What is lighter for its size swims. 0: no water.
     pub liquid: f32,
+    /// How strongly gravity pulls it, as a part of that of the game.
+    pub gravity: f32,
+    /// How fast what is inside goes along, and where to, seen from the thing.
+    pub flow: [f32; 3],
     /// Smoke and the like.
     pub emits: Vec<Emits>,
     /// How high grass grows on it. 0: none.
@@ -321,6 +325,8 @@ const PATTERNS: [&str; 13] = [
     "bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water", "grain", "cracks", "shingles", "land",
     "leaves",
 ];
+/// Faster than this, a flow would carry things through walls.
+const MOST_FLOW: f32 = 30.0;
 /// The number of the pattern "land".
 const LAND: f32 = 12.0;
 /// The pattern of the first texture, as in shader.wgsl.
@@ -338,6 +344,11 @@ impl Game {
         let (mut r, root) = Reader::open("game.json", json)?;
         let game = Self { rules: rules.to_string(), aims: crate::aim::asks(rules), ..r.game(&root, load) };
         r.finish(game)
+    }
+
+    /// How much faster a kind falls with each second.
+    pub fn pull(&self, kind: usize) -> f32 {
+        self.gravity * self.kinds[kind].gravity
     }
 
     /// Whether a control has this key.
@@ -1075,10 +1086,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 27] = [
+        const KNOWN: [&str; 29] = [
             "shape", "parts", "model", "moves", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough",
             "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff",
+            "shadows", "pins", "stiff", "gravity", "flow",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1226,11 +1237,21 @@ impl Reader {
             ("mass", Body::Dynamic),
             ("wheels", Body::Dynamic),
             ("liquid", Body::Trigger),
+            ("flow", Body::Trigger),
         ] {
             if v.get(key).is_some() && body != Some(needs) && !(key == "mass" && body == Some(Body::Soft)) {
                 let name = BODIES.iter().find(|b| b.1 == needs).map_or("", |b| b.0);
                 self.say(&format!("{at}.{key}"), format!("needs the body \"{name}\""));
             }
+        }
+        if v.get("gravity").is_some() && !matches!(body, Some(Body::Dynamic | Body::Character)) {
+            self.say(&format!("{at}.gravity"), "needs the body \"dynamic\" or \"character\": nothing else falls");
+        }
+        let what = format!("[x, y, z], how fast it carries what is inside each way, each from -{MOST_FLOW} to {MOST_FLOW}");
+        let mut flow = self.numbers(&format!("{at}.flow"), v.get("flow"), [0.0; 3], &what);
+        if flow.iter().any(|n| n.abs() > MOST_FLOW) {
+            self.say(&format!("{at}.flow"), format!("must be {what}"));
+            flow = [0.0; 3];
         }
         let mass = v.get("mass").map(|m| self.number(&format!("{at}.mass"), Some(m), 1.0, 0.001, 1e6));
         let bounce = self.number(&format!("{at}.bounce"), v.get("bounce"), 0.0, 0.0, 1.0);
@@ -1241,6 +1262,8 @@ impl Reader {
             name: name.to_string(),
             mass,
             soft,
+            gravity: self.number(&format!("{at}.gravity"), v.get("gravity"), 1.0, -10.0, 10.0),
+            flow,
             liquid: self.number(&format!("{at}.liquid"), v.get("liquid"), 0.0, 0.0, 100.0),
             emits: self.emits(&format!("{at}.emits"), v.get("emits")),
             grass: self.number(&format!("{at}.grass"), v.get("grass"), 0.0, 0.0, 5.0),
