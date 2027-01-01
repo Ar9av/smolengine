@@ -107,7 +107,7 @@ Unreal was not installed or run for this table: its numbers come from the linked
 | | Smolengine | Unreal Engine 5.9 |
 |---|---|---|
 | Looks | One sun and up to four lamps with shadows, patterns and PNG pictures, smoke, fire, rain, snow and grass. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
-| What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act. Hills up to 4 km wide with as many as 100,000 trees and stones, cars, joints with motors, water to swim in, walls that break, cloth, jelly, aiming with the mouse, saved progress, and chasers that find a way around walls. A simple editor for levels | **Far more**: a full editor for everything, characters whose feet find the ground and whose faces move, far larger worlds, consoles, a store with ready-made things |
+| What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act. Hills up to 40 km wide with millions of trees and stones, of which up to 100,000 around the player are there at once, cars, joints with motors, water to swim in, walls that break, cloth, jelly, aiming with the mouse, saved progress, and chasers that find a way around walls. A simple editor for levels | **Far more**: a full editor for everything, characters whose feet find the ground and whose faces move, worlds larger still and far richer, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.5 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
 | Making the web page | 53 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
@@ -138,14 +138,14 @@ On an Apple M4 Pro with 24 GB, on 2027-01-01, with [tests/bench.mjs](tests/bench
 
 A game has 16.7 ms for each tick and its picture.
 
-| In a browser (Chromium without a window) | last-light | [pier](games/pier), style close to real | [valley-run](games/valley-run), a large world in the same style | [moth-watch](games/moth-watch), cloth and lamps with shadows | pier with photographed wood and stone |
-|---|---|---|---|---|---|
-| Travels over the network | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 3.2 MB |
-| First picture at 10 Mbit/s | 1.5 s | 1.6 s | 1.8 s | 1.6 s | 3.2 s |
-| A tick and its picture at 1920 x 1080 | 3.0 ms | 9.3 ms | 8.4 ms | 6.3 ms | 8.4 ms |
-| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 65 MB | 12 MB | 42 MB |
+| In a browser (Chromium without a window) | last-light | [pier](games/pier), style close to real | [valley-run](games/valley-run), a large world in the same style | [moth-watch](games/moth-watch), cloth and lamps with shadows | [wide](tests/wide), a forest of 41 by 41 km | pier with photographed wood and stone |
+|---|---|---|---|---|---|---|
+| Travels over the network | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 3.2 MB |
+| First picture at 10 Mbit/s | 1.6 s | 1.7 s | 1.9 s | 1.7 s | 2.2 s | 3.2 s |
+| A tick and its picture at 1920 x 1080 | 2.8 ms | 9.6 ms | 8.3 ms | 6.3 ms | 9.0 ms | 8.4 ms |
+| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 49 MB | 12 MB | 93 MB | 42 MB |
 
-The last column is from the day before, when the player was 0.3 MB smaller. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass.
+The last column is from the day before, when the player was 0.3 MB smaller. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time.
 
 A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 70 KB.
 
@@ -177,7 +177,7 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 | [rules.rs](src/rules.rs) | Runs `game.rhai`, and reads it first to find mistakes that would rarely run |
 | [sim.rs](src/sim.rs) | The world as a value you can copy, movement, physics and touching |
 | [run.rs](src/run.rs) | `check` and `play`, with a report in words |
-| [land.rs](src/land.rs), [route.rs](src/route.rs) | Hills from one line of text, and ways around walls for chasers |
+| [land.rs](src/land.rs), [sow.rs](src/sow.rs), [route.rs](src/route.rs) | Hills from one line of text, forests on them, and ways around walls for chasers |
 | [find.rs](src/find.rs) | Searches for the keys that make something true |
 | [why.rs](src/why.rs), [vary.rs](src/vary.rs), [feel.rs](src/feel.rs) | Which rule changed a value, which number is best, and what feels late or silent |
 | [aim.rs](src/aim.rs), [saved.rs](src/saved.rs) | Where a player points, and what a game keeps when it is closed |

@@ -57,9 +57,9 @@ pub fn cell(many: f32, apart: f32) -> Option<f32> {
     Some(apart / high)
 }
 
-/// How many things there are at most of those that have so many for each unit of area.
-pub fn nearby(many: f32) -> f32 {
-    many * PI * (STAYS as f32 * SQUARE).powi(2)
+/// How many things there are at once, at most, of so many in so much area.
+pub fn nearby(many: f32, area: f32) -> f32 {
+    many * (PI * (STAYS as f32 * SQUARE).powi(2) / area).min(1.0)
 }
 
 impl Sown {
@@ -68,8 +68,13 @@ impl Sown {
         let [from_x, from_z, to_x, to_z] = self.area;
         let low = square.map(|n| n as f32 * SQUARE);
         let inside = |x: f32, z: f32| [(x, low[0]), (z, low[1])].iter().all(|(n, low)| (*low..low + SQUARE).contains(n));
-        let cells = [(low[0], from_x), (low[1], from_z)]
-            .map(|(low, from)| [low, low + SQUARE].map(|n| ((n - from) / self.cell).floor() as i32));
+        let cells = [(low[0], from_x, to_x), (low[1], from_z, to_z)]
+            .map(|(low, from, to)| [low.max(from), (low + SQUARE).min(to)].map(|n| ((n - from) / self.cell).floor() as i32));
+        let close = |t: &&[f32; 3]| {
+            let far = (t[0] - low[0] - SQUARE / 2.0).abs().max((t[1] - low[1] - SQUARE / 2.0).abs());
+            far < SQUARE / 2.0 + t[2] + self.apart
+        };
+        let taken: Vec<&[f32; 3]> = self.taken.iter().filter(close).collect();
         let number = |n: u32, c: i32, r: i32| chance(self.seed.wrapping_mul(8).wrapping_add(n), c, r);
         let place = |c: i32, r: i32| {
             (from_x + (c as f32 + number(0, c, r)) * self.cell, from_z + (r as f32 + number(1, c, r)) * self.cell)
@@ -86,10 +91,10 @@ impl Sown {
                 let (a, b) = place(c + i, r + k);
                 (number(2, c + i, r + k), c + i, r + k) > first && (a - x).powi(2) + (b - z).powi(2) < self.apart.powi(2)
             };
-            let free = |t: &[f32; 3]| (t[0] - x).powi(2) + (t[1] - z).powi(2) > (t[2] + self.apart).powi(2);
+            let free = |t: &&[f32; 3]| (t[0] - x).powi(2) + (t[1] - z).powi(2) > (t[2] + self.apart).powi(2);
             let high = land.at(x, z).is_some_and(|h| (self.high[0]..=self.high[1]).contains(&(h + up)));
             let around = (-1..=1).flat_map(|i| (-1..=1).map(move |k| (i, k)));
-            if !high || !self.taken.iter().all(free) || around.into_iter().any(loses) || !land.grows(x, z) {
+            if !high || !taken.iter().all(free) || around.into_iter().any(loses) || !land.grows(x, z) {
                 continue;
             }
             let size = self.sizes[0] + (self.sizes[1] - self.sizes[0]) * number(4, c, r);
@@ -167,6 +172,8 @@ impl World {
                     }
                 }
             }
+            // Those that went do not count any more.
+            self.things.sweep();
         }
         let around = eyes.iter().flat_map(|e| {
             (-REACH..=REACH).flat_map(move |x| (-REACH..=REACH).map(move |z| (x, z))).map(move |(x, z)| [e[0] + x, e[1] + z])

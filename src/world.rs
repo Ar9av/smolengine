@@ -362,15 +362,18 @@ const MOST_CORNERS: usize = 1_000_000;
 /// Kinds of hills in a game, and things in all levels together.
 const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
-/// The same for what grows on wide hills: how many things of a kind there are for each unit of area.
-fn crowded(kinds: &[Kind], dense: &[(f32, usize)]) -> bool {
+/// How many kinds of plants can grow on wide hills.
+const MOST_SOWN: usize = 100;
+/// The same for what grows on wide hills: how many things there are at once, and for each unit of area, of which kind.
+fn crowded(kinds: &[Kind], dense: &[(f32, f32, usize)]) -> bool {
     let wide = |k: usize| {
         let k = &kinds[k];
         let around = sim::shape(k.shape.as_ref().filter(|_| k.body == Body::Fixed)?)?.compute_local_bounding_sphere();
         Some(around.radius * 2.0)
     };
-    let all: Vec<(f32, f32)> = dense.iter().filter_map(|d| Some((d.0, wide(d.1)?))).collect();
-    let pairs = all.iter().flat_map(|a| all.iter().map(move |b| sow::nearby(a.0) * b.0 * (a.1 + b.1).powi(2)));
+    let all: Vec<[f32; 3]> = dense.iter().filter_map(|d| Some([d.0, d.1, wide(d.2)?])).collect();
+    // Around each one of the first, as many of the second as fit there.
+    let pairs = all.iter().flat_map(|a| all.iter().map(move |b| a[0] * (b[1] * (a[2] + b[2]).powi(2)).min(b[0])));
     pairs.sum::<f32>() / 2.0 > 1e7
 }
 
@@ -1340,7 +1343,7 @@ impl Reader {
         let wide = |k: usize| feet.get(k).map_or(0.0, |f| f[1].max(f[2]));
         let taken: Vec<[f32; 3]> = places.iter().map(|p| [p.at[0], p.at[2], wide(p.kind)]).filter(|t| t[2] < 20.0).collect();
         let taken = Arc::new(taken);
-        let mut dense: Vec<(f32, usize)> = Vec::new();
+        let mut dense: Vec<(f32, f32, usize)> = Vec::new();
         for (i, v) in list.iter().enumerate().filter(|(_, v)| v.get("scatter").is_some()) {
             let at = name(i);
             let mut one = v.clone();
@@ -1370,17 +1373,24 @@ impl Reader {
                 let mut area = area;
                 (0..4).for_each(|n| area[n] = area[n].clamp(whole[n % 2], whole[n % 2 + 2]));
                 let area = [area[0].min(area[2]), area[1].min(area[3]), area[0].max(area[2]), area[1].max(area[3])];
-                let many = many as f32 / ((area[2] - area[0]) * (area[3] - area[1])).max(1.0);
-                let Some(cell) = sow::cell(many, apart) else {
+                let (many, size) = (many as f32, ((area[2] - area[0]) * (area[3] - area[1])).max(1.0));
+                let Some(cell) = sow::cell(many / size, apart) else {
                     self.say(&at, "so many never find a place: less \"apart\" or a larger \"in\" makes room");
                     continue;
                 };
                 if !matches!(kinds[like.kind].body, Body::Fixed | Body::None) {
                     self.say(&at, "on hills this wide, only what has the body \"fixed\" or \"none\" can be scattered");
                 }
+                if kinds[like.kind].land.is_some() {
+                    self.say(&at, "hills cannot be scattered");
+                }
+                if dense.len() == MOST_SOWN {
+                    self.say(&at, format!("on hills this wide, the limit is {MOST_SOWN} times \"scatter\""));
+                    return places;
+                }
                 let (paint, feet) = (kinds[like.kind].paint, feet.get(like.kind).copied().unwrap_or_default());
                 let (seed, taken) = (seed as u32, taken.clone());
-                dense.push((many, like.kind));
+                dense.push((sow::nearby(many, size), many / size, like.kind));
                 let sown = Sown { like, paint, seed, area, apart, cell, high, sizes, feet, taken };
                 self.sown.last_mut().expect("each level has one").push(sown);
                 continue;
@@ -1427,7 +1437,7 @@ impl Reader {
         }
         if places.len() > MOST_PLACES {
             self.say(at, format!("holds {} things, and the limit is {MOST_PLACES}", places.len()));
-        } else if dense.iter().map(|d| sow::nearby(d.0)).sum::<f32>() > MOST_PLACES as f32 {
+        } else if dense.iter().map(|d| d.0).sum::<f32>() > MOST_PLACES as f32 {
             self.say(at, format!("has more than {MOST_PLACES} things within 1100 units of a player: \"scatter\" fewer"));
         } else if piled(kinds, &places) || crowded(kinds, &dense) {
             self.say(at, "has too many solid things inside of each other: give them more room, or use the body \"none\"");

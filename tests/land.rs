@@ -241,9 +241,14 @@ fn mistakes_with_wide_forests_are_reported() {
         ("fixed", "20000000, \"apart\": 9", "", "so many never find a place"),
         ("fixed", "20000000, \"in\": [0, 0, 9000, 9000], \"apart\": 1", "", "within 1100 units"),
         ("fixed", "30000000", "", "scatter"),
+        // Dense, but not many.
+        ("fixed", "3000, \"in\": [0, 0, 100, 100], \"apart\": 1", "", ""),
+        ("fixed", "90000, \"in\": [0, 0, 99, 99], \"apart\": 0.1", "", "inside of each other"),
         ("fixed", "1000, \"in\": [22000, 0, 24000, 9]", "", "so many never find a place"),
     ] {
+        let begin = std::time::Instant::now();
         let said = said(body, scatter, rules);
+        assert!(begin.elapsed().as_secs_f32() < 3.0, "{scatter} took {:?}", begin.elapsed());
         assert!(if says.is_empty() { said.is_empty() } else { said.contains(says) }, "{body} {scatter} {rules}: {said}");
     }
 }
@@ -294,4 +299,13 @@ fn a_wide_forest_comes_back_as_it_was_left() {
     s.restore(&then);
     run(&s, "", 1000);
     assert_eq!(s.world().hash(), hash);
+    // Put elsewhere, all around it is there at once, and here too when it comes back.
+    let put = |x: f32| {
+        s.shared.world.borrow_mut().things[1].at[0] = x;
+        run(&s, "", 2);
+    };
+    put(12000.0);
+    assert!(near().0.len() <= 2 && near().1 > first.1 / 2, "{}", near().1);
+    put(-9000.0);
+    assert!(near().0 == left.0);
 }
