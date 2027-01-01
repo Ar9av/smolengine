@@ -659,10 +659,10 @@ fn leaf(in: Lit) -> vec2f {
   let own = in.ground.y - select(0.0, 2.0, needles);
   let far = length(p);
   // Two rounds of pointed leaves, the second one shorter and in front.
-  let around = (atan2(p.y, p.x) + own * 17.0) * select(2.5, 5.5, needles);
+  let around = (atan2(p.y, p.x) + own * 17.0) * select(2.5, 8.5, needles);
   let long = abs(cos(around));
   let short = abs(cos(around + 1.3)) * 0.72;
-  let edge = select(0.12 + 0.88 * max(long, short), 0.25 + 0.75 * max(long * long, short * short), needles);
+  let edge = select(0.12 + 0.88 * max(long, short), 0.2 + 0.8 * max(long * long, short * short), needles);
   if (far > edge) { return vec2f(-1.0); }
   // Each leaf is brighter along its middle, and darker where it begins.
   return vec2f(far, (0.55 + 0.55 * far) * (0.86 + 0.24 * select(long, short / 0.72, short > long)) * (0.62 + 0.28 * own));

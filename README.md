@@ -106,7 +106,7 @@ Unreal was not installed or run for this table: its numbers come from the linked
 
 | | Smolengine | Unreal Engine 5.9 |
 |---|---|---|
-| Looks | One sun and up to four lamps with shadows, patterns and PNG pictures, smoke, fire, rain, snow and grass. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
+| Looks | One sun and up to four lamps with shadows, patterns and PNG pictures, smoke, fire, rain, snow and grass, and trees with leaves and needles. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
 | What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act. Hills up to 40 km wide with millions of trees and stones, of which up to 100,000 around the player are there at once, cars, joints with motors, water to swim in, walls that break, cloth, jelly, aiming with the mouse, saved progress, and chasers that find a way around walls. A simple editor for levels | **Far more**: a full editor for everything, characters whose feet find the ground and whose faces move, worlds larger still and far richer, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.5 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
@@ -142,10 +142,10 @@ A game has 16.7 ms for each tick and its picture.
 |---|---|---|---|---|---|---|
 | Travels over the network | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 3.2 MB |
 | First picture at 10 Mbit/s | 1.6 s | 1.7 s | 1.9 s | 1.7 s | 2.2 s | 3.2 s |
-| A tick and its picture at 1920 x 1080 | 2.8 ms | 9.6 ms | 8.3 ms | 6.3 ms | 9.9 ms | 8.4 ms |
-| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 49 MB | 12 MB | 93 MB | 42 MB |
+| A tick and its picture at 1920 x 1080 | 2.9 ms | 10.3 ms | 9.0 ms | 6.7 ms | 9.9 ms | 8.4 ms |
+| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 50 MB | 12 MB | 93 MB | 42 MB |
 
-The last column is from the day before, when the player was 0.3 MB smaller. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time: those within about a kilometer, drawn up to 900 units away.
+The last column is from the day before, when the player was 0.3 MB smaller and trees had no leaves of their own. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time: those within about a kilometer, drawn up to 900 units away.
 
 A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 70 KB.
 
@@ -203,8 +203,8 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 | Limit | Now | Limit |
 |---|---|---|
 | Mac program, stripped | 5.87 MB | 6 MB |
-| Linux program, one file | 5.85 MB | 6 MB |
-| Web build, gzipped | 1.88 MB | 2 MB |
+| Linux program, one file | 5.86 MB | 6 MB |
+| Web build, gzipped | 1.92 MB | 2 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 0.7 ms | 4 ms |

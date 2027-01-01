@@ -586,11 +586,16 @@ impl Picture {
             let far = |at: [f32; 3]| (Vec3::from(at) - eye).length_squared();
             far(b.at).total_cmp(&far(a.at)).then(a.id.cmp(&b.id))
         });
-        let clear = seen_through.iter().map(|t| {
+        let mut clear = Vec::new();
+        for t in seen_through {
             add(&mut things, t);
-            (t.kind, things.len() as u32 / 16 - 1, paint(game, t).looks[0].min(1.0))
-        });
-        let clear = clear.collect();
+            let (which, glow) = (things.len() as u32 / 16 - 1, paint(game, t).looks[0].min(1.0));
+            // Its leaves first, as they hide the crown behind them.
+            if shapes.leafy[t.kind] != t.kind && (Vec3::from(t.at) - eye).length() < LEAFY {
+                clear.push((shapes.leafy[t.kind], which, glow));
+            }
+            clear.push((t.kind, which, glow));
+        }
         let mut lamps: Vec<(u32, usize, Range<u32>)> = Vec::new();
         for (i, l) in globals.lights.iter().enumerate().filter(|l| l.1[7] > 0.0 && !shapes.counting) {
             let (from, reach) = (Vec3::from([l[0], l[1], l[2]]) + middle, l[3]);
