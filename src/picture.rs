@@ -62,8 +62,10 @@ const MOST_FIGURES: usize = 512;
 const MIDDLES: f32 = 4096.0;
 /// So many kinds of plants color the ground that is too far away to draw them, in each level.
 const WOODS: usize = 4;
-/// Beams that are seen in fog, at once.
-const MOST_BEAMS: usize = 16;
+/// The last of them, which shine less and less.
+const LAST_LIGHTS: usize = 40;
+/// Beams that are seen in fog, at once. The last of them less and less.
+const MOST_BEAMS: usize = 24;
 const WHITE: [f32; 4] = [1.0; 4];
 /// Behind texts.
 const DARK: [f32; 4] = [0.02, 0.02, 0.06, 0.66];
@@ -735,8 +737,12 @@ impl Picture {
         }
         // Where there is fog, one sees the beams of the nearest lamps in it.
         let beams = |l: &&[f32; 12]| l[11] > 0.0 && game.look.real && globals.eye[3] > 0.0 && water.is_none();
-        let beam = |l: &[f32; 12]| (Vec3::new(l[0], l[1], l[2]) + middle, Vec3::new(l[8], l[9], l[10]), *l);
-        let beams: Vec<_> = globals.lights.iter().filter(beams).take(MOST_BEAMS).map(beam).collect();
+        let beam = |(i, l): (usize, &[f32; 12])| {
+            let mut l = *l;
+            l[4..7].iter_mut().for_each(|c| *c *= ((MOST_BEAMS - i) as f32 / 8.0).min(1.0));
+            (Vec3::new(l[0], l[1], l[2]) + middle, Vec3::new(l[8], l[9], l[10]), l)
+        };
+        let beams: Vec<_> = globals.lights.iter().filter(beams).take(MOST_BEAMS).enumerate().map(beam).collect();
         let (from, (numbers, bright)) = (things.len() as u32 / 16, puffs::puffs(game, w, now, eye, water.is_some(), &beams));
         things.extend(&numbers);
         let (half, to) = (from + bright as u32, things.len() as u32 / 16);
@@ -938,24 +944,22 @@ fn globals(
     let mut shining: Vec<(&Thing, (Vec3, Vec3))> =
         shining.iter().flat_map(|t| lamps_at(game, t).map(one).map(|l| (*t, l))).collect();
     let shady: Vec<_> = shining.iter().filter(|t| game.kinds[t.0.kind].shadows).take(MOST_SHADY + 1).copied().collect();
-    // What is left out must have faded before, or one would see it come and go. Those that are equally far away are not all dark:
-    // each counts as a little further away, by a number of its own.
+    // What is left out must have faded before, or one would see it come and go. The last ones shine less by their place in the line,
+    // as that does not change when more come after them. Those that are equally far away do not all go together: each counts as a
+    // little further away, by a number of its own.
     let fades = |far: f32, end: f32, over: f32| ((end - far) / (end * over).max(1e-6)).clamp(0.0, 1.0);
     let last = |t: &Thing| (far(t) + 1.0) * (1.0 + 0.25 * ((t.id % 1024) as f32 * 0.618_034).fract());
-    let mut end = f32::MAX;
-    if shining.len() > MOST_LIGHTS {
+    if shining.len() > MOST_LIGHTS - LAST_LIGHTS {
         let sides = Seen::new(eye, view, [Mat4::IDENTITY; 2]).sides;
         shining.retain(|(t, (at, _))| sides.iter().all(|s| s.dot(at.extend(1.0)) > -paint(game, t).looks[1]));
-        let mut all: Vec<f32> = shining.iter().map(|t| last(t.0)).collect();
-        all.sort_by(f32::total_cmp);
-        end = all.get(MOST_LIGHTS).copied().unwrap_or(end);
-        shining.retain(|t| last(t.0) < end);
+        shining.sort_by(|(a, _), (b, _)| last(a).total_cmp(&last(b)).then(a.id.cmp(&b.id)));
+        shining.truncate(MOST_LIGHTS);
     }
     let mut lights = [[0.0; 12]; MOST_LIGHTS];
-    for (to, (t, (at, way))) in lights.iter_mut().zip(&shining) {
+    for (i, (to, (t, (at, way)))) in lights.iter_mut().zip(&shining).enumerate() {
         let p = paint(game, t);
         let [_, reach, bright, ..] = p.looks;
-        let [r, g, b] = linear(p.color).map(|c| c * bright * fades(last(t), end, 0.2));
+        let [r, g, b] = linear(p.color).map(|c| c * bright * ((MOST_LIGHTS - i) as f32 / LAST_LIGHTS as f32).min(1.0));
         let whole = fades(far(t), shady.get(MOST_SHADY).map_or(f32::MAX, |t| far(t.0)), 0.1);
         let line =
             shady[..shady.len().min(MOST_SHADY)].iter().position(|s| (s.0.id, s.1.0) == (t.id, *at)).filter(|_| whole > 0.001);
@@ -1308,38 +1312,50 @@ mod tests {
         assert!(cells(&[]).1.is_empty());
     }
 
-    /// Who walks past more lamps than can shine sees none of them, and no shadow, come or go at once.
+    /// Who walks past more lamps than can shine sees none of them, and no shadow, come or go at once. From high above all are in view,
+    /// and from near the ground sometimes more and sometimes fewer than can shine.
     #[test]
     fn lamps_fade_before_they_are_left_out() {
         let lamp = |i: i32| format!(r#", {{ "kind": "lamp", "at": [{}, 1, {}] }}"#, (i % 30 - 15) * 5, i / -30 * 5);
-        let json = format!(
-            r##"{{ "smolengine": 1, "name": "T", "look": {{ "camera": [0, 300, 200], "follow": "me" }},
-            "kinds": {{ "me": {{ "body": "none" }}, "lamp": {{ "body": "none", "color": "#ffffff", "light": 9, "shadows": true }} }},
-            "levels": {{ "a": [ {{ "kind": "me", "at": [0, 1, 0] }} {} ] }} }}"##,
-            (0..600).map(lamp).collect::<String>()
-        );
-        let game = Rc::new(Game::parse(&json, "fn me_tick(g, me) { me.vx = 3.0; me.vz = -2.0; }").unwrap());
-        let (sim, mut shapes) = (Sim::new(&game, 1, 0).unwrap(), Shapes::new(&game));
-        // How bright each lamp is, and how much of its shadow there is, by where it stands.
-        let mut see = || {
-            sim.step(Keys::default()).unwrap();
-            let g = Picture::new(&game, &mut shapes, &sim.world(), (320, 180), &Extra::default()).globals;
-            let shade = |l: &[f32; 12]| if l[7] == 0.0 { 0.0 } else { 1.0 - l[7].fract() };
-            let all = g.lights[..g.sky[3] as usize].iter().map(|l| ([l[0], l[2]].map(|n| n.round() as i32), [l[4], shade(l)]));
-            all.collect::<BTreeMap<_, _>>()
-        };
-        let mut before = see();
-        let (mut least, mut most) = (1.0f32, 0.0f32);
-        for tick in 0..240 {
-            let now = see();
-            assert!(now.len() == MOST_LIGHTS, "{}", now.len());
-            for at in now.keys().chain(before.keys()) {
-                let [a, b] = [&before, &now].map(|all| all.get(at).copied().unwrap_or_default());
-                assert!((a[0] - b[0]).abs() < 0.12 && (a[1] - b[1]).abs() < 0.25, "tick {tick}, {at:?}: {a:?} {b:?}");
-                (least, most) = (least.min(b[0]), most.max(b[0]));
+        for (camera, all_in_view) in [("[0, 300, 200]", true), ("[0, 9, 14]", false)] {
+            let json = format!(
+                r##"{{ "smolengine": 1, "name": "T", "look": {{ "camera": {camera}, "follow": "me" }},
+                "kinds": {{ "me": {{ "body": "none" }}, "lamp": {{ "body": "none", "color": "#ffffff", "light": 9, "shadows": true }} }},
+                "levels": {{ "a": [ {{ "kind": "me", "at": [0, 1, 0] }} {} ] }} }}"##,
+                (0..if all_in_view { 600 } else { 390 }).map(lamp).collect::<String>()
+            );
+            let game = Rc::new(Game::parse(&json, "fn me_tick(g, me) { me.vx = 3.0; me.vz = -2.0; }").unwrap());
+            let (sim, mut shapes) = (Sim::new(&game, 1, 0).unwrap(), Shapes::new(&game));
+            // How bright each lamp is, and how much of its shadow there is, by where it stands.
+            let mut see = || {
+                sim.step(Keys::default()).unwrap();
+                let g = Picture::new(&game, &mut shapes, &sim.world(), (320, 180), &Extra::default()).globals;
+                let shade = |l: &[f32; 12]| if l[7] == 0.0 { 0.0 } else { 1.0 - l[7].fract() };
+                let all =
+                    g.lights[..g.sky[3] as usize].iter().map(|l| ([l[0], l[2]].map(|n| n.round() as i32), [l[4], shade(l)]));
+                all.collect::<BTreeMap<_, _>>()
+            };
+            let mut before = see();
+            let (mut least, mut most, mut full, mut free) = (1.0f32, 0.0f32, 0, 0);
+            for tick in 0..900 {
+                let now = see();
+                *if now.len() == MOST_LIGHTS { &mut full } else { &mut free } += 1;
+                for at in now.keys().chain(before.keys()) {
+                    let [a, b] = [&before, &now].map(|all| all.get(at).copied());
+                    // What is beside the view reaches nothing in it.
+                    let (Some(a), Some(b)) = (if all_in_view { (a.or(Some([0.0; 2])), b.or(Some([0.0; 2]))) } else { (a, b) })
+                    else {
+                        continue;
+                    };
+                    assert!(
+                        (a[0] - b[0]).abs() < 0.16 && (a[1] - b[1]).abs() < 0.25,
+                        "{camera}, tick {tick}, {at:?}: {a:?} {b:?}"
+                    );
+                    (least, most) = (least.min(b[0]), most.max(b[0]));
+                }
+                before = now;
             }
-            before = now;
+            assert!(least < 0.1 && most == 1.0 && full > 9 && (free > 9) != all_in_view, "{least} {most} {full} {free}");
         }
-        assert!(least < 0.1 && most == 1.0, "{least} {most}");
     }
 }
