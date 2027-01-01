@@ -293,7 +293,6 @@ fn the_worst_roads_are_refused_or_cost_little() {
         (|i: usize| [(i % 2) as f32 * 120.0, i as f32], |i: usize| [(i % 2) as f32 * 9000.0, i as f32 * 400.0 - 9000.0]);
     let side_by_side: Vec<String> =
         (0..30).map(|i| format!(r#"{{ "through": [[-2400, {0}], [2400, {0}]], "wide": 1 }}"#, i * 200 - 3000)).collect();
-    let start = std::time::Instant::now();
     for hills in ["2000 50 2000 3", "40960 50 40960 3"] {
         for (lines, says) in [
             (many("roads", 29, &line(&spot, r#", "wide": 500"#)), "close together"),
@@ -317,6 +316,7 @@ fn the_worst_roads_are_refused_or_cost_little() {
         ] {
             let lines =
                 if lines.contains("rivers") { lines } else { lines + r#", "rivers": [{ "through": [[0, 0], [50, 9]] }]"# };
+            let start = std::time::Instant::now();
             let said = open(hills, &lines).and_then(|game| {
                 let sim = Sim::new(&game, 1, 0).map_err(|e| e.join("\n"))?;
                 Picture::new(&game, &mut Shapes::new(&game), &sim.world(), (100, 100), &Extra::default());
@@ -326,10 +326,10 @@ fn the_worst_roads_are_refused_or_cost_little() {
             });
             let said = said.err().unwrap_or_default();
             assert!(if says.is_empty() { said.is_empty() } else { said.contains(says) }, "{hills}: {says}: {said}");
-            println!("{hills} {says} {:?}", start.elapsed());
+            // A second when optimised. Small computers that run this without that need twelve.
+            assert!(start.elapsed().as_secs() < 25, "{hills}: {says}: {:?}", start.elapsed());
         }
     }
-    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
     let wrong = |kinds: &str| {
         Game::parse(&format!(r#"{{ "smolengine": 1, "name": "T", "kinds": {{ {kinds} }}, "levels": {{ "l": [] }} }}"#), "")
             .unwrap_err()

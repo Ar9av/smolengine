@@ -263,7 +263,7 @@ impl Mixer {
         for p in &mut self.playing {
             let Some(s) = self.sounds.get(p.voice.sound).filter(|s| !s.is_empty()) else { continue };
             let most = 1.0 / (SOFT[usize::from(p.voice.of == 0)] * rate);
-            for pair in out.chunks_exact_mut(2) {
+            for pair in out.as_chunks_mut::<2>().0 {
                 if p.loops {
                     p.at %= s.len() as f64;
                 }
@@ -284,7 +284,7 @@ impl Mixer {
         });
         let (wanted, most) = (f32::from(!self.quiet && (self.alone as f32) < ALONE * rate), 1.0 / (0.03 * rate));
         self.alone += out.len() / 2;
-        for pair in out.chunks_exact_mut(2) {
+        for pair in out.as_chunks_mut::<2>().0 {
             self.master += (wanted - self.master).clamp(-most, most);
             // Loud moments are pressed together instead of cut off.
             pair.iter_mut().for_each(|o| *o = (*o * self.master).tanh());
