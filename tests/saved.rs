@@ -49,6 +49,32 @@ fn what_is_saved_stays_and_the_rest_begins_again() {
     assert_eq!((l.mistake.as_str(), fields(&l)), ("", "0|false|3|7|Ann \"x\"|false, true|0.2".to_string()));
 }
 
+/// What is too long is not written, but starting again does not lose it. Nor does a field that is not named for a while.
+#[test]
+fn nothing_is_lost_when_it_is_too_long_or_not_named() {
+    let json = r#"{ "smolengine": 1, "name": "T", "controls": { "walk": "D" }, "game": { "a": [], "b": [], "coins": 0 },
+        "saved": ["a", "b", "coins"], "kinds": { "one": { "body": "none" } }, "levels": { "l": [{ "kind": "one", "at": [0, 0, 0] }] } }"#;
+    let rules = r#"fn one_tick(g, me) { let s = "0123456789012345678901234567890123456789012345678901234567890123456789";
+        if g.a.len() < 130 { g.a.push(s); } else if g.b.len() < 130 { g.b.push(s); } else { g.coins = 40; } }"#;
+    let mut l = Live::new(json, rules, None).unwrap();
+    l.load("");
+    let mut last = String::new();
+    for _ in 0..300 {
+        l.advance(1.0 / 60.0);
+        last = l.saved().unwrap_or(last);
+    }
+    let coins = |l: &Live| l.sim.world().game[2].to_string();
+    assert!(last.len() > 16_000 && last.len() <= smolengine::saved::LONGEST && coins(&l) == "40");
+    l.new_game(2);
+    assert!(l.saved().is_none() && coins(&l) == "40");
+    // Somebody takes the name out of the list, plays, and puts it back.
+    l.edit(&json.replace(r#", "coins"]"#, "]"), "");
+    l.advance(0.1);
+    assert_eq!(coins(&l), "0");
+    l.edit(json, "");
+    assert_eq!(coins(&l), "40");
+}
+
 #[test]
 fn what_does_not_fit_is_left_out() {
     let many = format!(r#"{{"name":"{}"}}"#, "x".repeat(20_000));

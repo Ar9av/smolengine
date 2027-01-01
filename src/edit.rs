@@ -173,6 +173,8 @@ pub struct Editor {
     pointer: (f32, f32),
     size: (u32, u32),
     said: String,
+    /// What is wrong in the file that somebody else wrote. Until it is repaired nothing changes here, as writing would undo their work.
+    wrong: Option<String>,
     moment: u32,
 }
 
@@ -209,6 +211,7 @@ impl Editor {
             pointer: (0.0, 0.0),
             size: (1, 1),
             said: String::new(),
+            wrong: None,
             moment: 0,
             game,
         })
@@ -231,10 +234,17 @@ impl Editor {
     /// What the picture shows besides the level.
     pub fn view(&self) -> Edit {
         let first = match self.chosen.map(|i| self.thing(i)) {
+            _ if self.wrong.is_some() => {
+                format!("Nothing can change until this is repaired: {}", self.wrong.as_deref().unwrap_or_default())
+            }
             _ if !self.said.is_empty() => self.said.clone(),
             Some(t) => {
                 let [x, y, z] = t.at.map(number);
-                format!("{} at {x}, {y}, {z}, turn {}", self.game.kinds[t.kind].name, number(t.turn))
+                format!(
+                    "{} at {x}, {y}, {z}, turn {}",
+                    self.game.kinds[t.kind].name,
+                    number(self.turned(self.chosen.unwrap_or(0)))
+                )
             }
             None => format!("Click something in level {}", self.game.levels[self.level].0),
         };
@@ -249,31 +259,44 @@ impl Editor {
         self.drag = None;
         let made = Game::open(&json, &self.rules, &*self.files).and_then(|game| {
             let shapes = shapes(&game);
-            let world = World::new(&game, &shapes, 1, self.level.min(game.levels.len() - 1)).map_err(|e| vec![e])?;
+            // By name, as there may be another one before it now.
+            let name = &self.game.levels[self.level].0;
+            let level = game.levels.iter().position(|l| l.0 == *name).unwrap_or(game.first);
+            let world = World::new(&game, &shapes, 1, level).map_err(|e| vec![e])?;
             Ok((game, shapes, world))
         });
         match made {
             Ok((game, shapes, world)) => {
                 self.sizes = sizes(&game);
+                // By name, as there may be others before it now.
+                self.kind = self.game.kinds.get(self.kind).and_then(|k| game.kind(&k.name)).unwrap_or(0);
                 (self.game, self.shapes, self.world, self.json) = (Rc::new(game), shapes, world, json);
                 self.level = self.world.level;
-                self.kind = self.kind.min(self.game.kinds.len().saturating_sub(1));
                 self.chosen = self.chosen.filter(|i| *i < self.written().len());
                 self.said.clear();
                 true
             }
             Err(e) => {
                 self.said = e.first().cloned().unwrap_or_default();
-                // What was dragged goes back to where it was.
-                if let Ok(world) = World::new(&self.game, &self.shapes, 1, self.level) {
-                    self.world = world;
-                }
+                self.undrag();
                 false
             }
         }
     }
 
+    /// What was dragged goes back to where it was.
+    fn undrag(&mut self) {
+        self.moment += 1;
+        if let Ok(world) = World::new(&self.game, &self.shapes, 1, self.level) {
+            self.world = world;
+        }
+    }
+
     fn change(&mut self, json: String) -> bool {
+        if self.wrong.is_some() {
+            self.undrag();
+            return false;
+        }
         let before = self.json.clone();
         if json == before || !self.take(json) {
             return false;
@@ -287,14 +310,28 @@ impl Editor {
     }
 
     /// Somebody else changed the files. Going back would undo that too, so there is no way back from here.
-    pub fn changed(&mut self, json: &str, rules: &str) {
+    /// False when there is a mistake in them.
+    pub fn changed(&mut self, json: &str, rules: &str) -> bool {
         let before = std::mem::replace(&mut self.rules, rules.to_string());
-        if self.take(json.to_string()) {
+        let same = json == self.json;
+        if !same {
+            // Another thing may have its number now.
+            self.chosen = None;
+        }
+        let well = self.take(json.to_string());
+        if !well {
+            self.rules = before;
+        } else if !same {
             self.back.clear();
             self.forth.clear();
-        } else {
-            self.rules = before;
         }
+        self.wrong = (!well).then(|| std::mem::take(&mut self.said));
+        well
+    }
+
+    /// Whether something here is not in the file yet.
+    pub fn differs(&self, file: &str) -> bool {
+        self.wrong.is_none() && self.json != file
     }
 
     /// Says something in the first line, until the next change.
@@ -317,6 +354,11 @@ impl Editor {
     fn nth(&self, i: usize) -> usize {
         let before = &self.game.levels[self.level].1[..i];
         i + WHEELS * before.iter().filter(|p| self.game.kinds[p.kind].wheels.is_some()).count()
+    }
+
+    /// As it is written: cloth in the world has no direction of its own.
+    fn turned(&self, i: usize) -> f32 {
+        self.game.levels[self.level].1[i].turn
     }
 
     fn thing(&self, i: usize) -> &Thing {
@@ -526,7 +568,7 @@ impl Editor {
 
     fn rotate(&mut self, by: f32) -> bool {
         let Some(i) = self.chosen else { return false };
-        let turn = (self.thing(i).turn + by).rem_euclid(360.0);
+        let turn = (self.turned(i) + by).rem_euclid(360.0);
         let Some(thing) = self.written().get(i).cloned() else { return false };
         self.change(put(&self.json, &thing, "turn", &number(turn)))
     }
@@ -582,6 +624,9 @@ impl Editor {
 
     /// Goes back to the text before, or forward again.
     fn again(&mut self, forward: bool) -> bool {
+        if self.wrong.is_some() {
+            return false;
+        }
         let from = if forward { &mut self.forth } else { &mut self.back };
         let Some(json) = from.pop() else { return false };
         let now = self.json.clone();
@@ -802,8 +847,33 @@ mod tests {
         assert!(e.key("N", true) || !e.said.is_empty());
         e.changed(GAME, "");
         assert!(e.json() == GAME && !e.key("Z", true) && e.json() == GAME);
-        e.changed("{", "");
-        assert!(e.json() == GAME && !e.view().lines[0].is_empty());
+        // With a mistake in it nothing here may change, or writing would undo what the other one did.
+        assert!(e.key("N", true) && !e.changed("{", ""));
+        for key in ["N", "Z"] {
+            assert!(!e.key(key, true) && e.view().lines[0].starts_with("Nothing can change"), "{:?}", e.view().lines);
+        }
+        assert!(e.changed(GAME, "") && e.key("N", true));
+    }
+
+    /// Another program puts things, levels and kinds before those that are here, and cloth is turned as it is written.
+    #[test]
+    fn what_was_meant_is_found_by_name() {
+        let json = r#"{ "smolengine": 1, "name": "T", "first": "a", "kinds": { "flag": { "shape": "cloth 2 2", "body": "soft" } },
+            "levels": { "a": [{ "kind": "flag", "at": [0, 2, 0], "turn": 45 }], "c": [{ "kind": "flag", "at": [1, 2, 0] }] } }"#;
+        let mut e = Editor::new(json, "", 0, Rc::new(|_| Err(String::new()))).unwrap();
+        e.select(Some(0));
+        for turn in [60, 75, 90] {
+            assert!(e.key("R", true) && e.json().contains(&format!("\"turn\": {turn} ")), "{}", e.json());
+            assert!(e.view().lines[0].ends_with(&format!("turn {turn}")), "{:?}", e.view().lines);
+        }
+        // The same text, or other rules, change nothing here.
+        let now = e.json().to_string();
+        assert!(e.changed(&now, "fn flag_tick(g, me) {}") && e.chosen == Some(0) && e.key("Z", true));
+        let mut e = Editor::new(json, "", 1, Rc::new(|_| Err(String::new()))).unwrap();
+        e.select(Some(0));
+        let more = json.replace(r#""c": ["#, r#""b": [], "c": [{ "kind": "flag", "at": [9, 2, 0] }, "#);
+        assert!(e.changed(&more, "") && !e.key("X", true) && e.json() == more);
+        assert_eq!(e.view().lines[0], "Click something in level c");
     }
 
     #[test]

@@ -44,7 +44,7 @@ fn points<const N: usize>(size: [f32; N], most: usize) -> [usize; N] {
 
 impl Soft {
     /// `stiff` goes from 0 to 1.
-    pub fn new(shape: &str, pins: Option<&str>, stiff: f32, mass: Option<f32>, bounce: f32, friction: f32) -> Option<Self> {
+    pub fn new(shape: &str, pins: Option<&str>, stiff: f32, mass: Option<f32>, friction: f32) -> Option<Self> {
         let (name, n) = mesh::parse(shape).ok()?;
         let (mut mesh, mut holds) = (Mesh::default(), Vec::new());
         let mut corner = |mesh: &mut Mesh, at: Vector, normal: Vector, by: &[(usize, u8)]| {
@@ -159,7 +159,7 @@ impl Soft {
         };
         b.pinned = (0..b.positions.len() as u32).filter(|i| held(&b.positions[*i as usize])).collect();
         let carries = front == Vector::ZERO || name == "sheet" && !b.pinned.is_empty();
-        let collider = ColliderBuilder::ball(0.1).restitution(bounce).friction(friction);
+        let collider = ColliderBuilder::ball(0.1).friction(friction);
         let builder = b
             .mass(mass)
             .particle_radius(SKIN)
@@ -258,6 +258,8 @@ impl World {
             let (by, faster) = (Vector::from(t.at) - at, Vector::from(t.vel) - vel);
             let (many, mass) = (s.num_particles() as f32, s.mass());
             let wind = Vector::from(game.wind);
+            // Light cloth never gets more than the speed of the wind in one tick, or it would begin to shake.
+            let grip = (mass / (soft.volume * 4.4 * DT)).min(1.0);
             let windy = soft.front != Vector::ZERO && wind != Vector::ZERO;
             let (time, mut pushes) = (self.tick as f32 * DT, vec![Vector::ZERO; if windy { s.num_particles() } else { 0 }]);
             if windy {
@@ -292,7 +294,7 @@ impl World {
                 s.apply_impulse(faster, true);
             }
             for (i, push) in pushes.into_iter().enumerate() {
-                s.apply_particle_impulse(i, push * DT, true);
+                s.apply_particle_impulse(i, push * DT * grip, true);
             }
             for (i, (deep, heavy)) in wets.into_iter().enumerate().filter(|w| w.1.0 > 0.0) {
                 let lift = Vector::Y * heavy * soft.volume / many * game.gravity * (deep * 10.0).min(1.0);
@@ -403,13 +405,19 @@ impl World {
                 .min_by(|p, q| far(s, *p, at.into()).total_cmp(&far(s, *q, at.into())))
                 .into_iter()
                 .collect(),
-            None => (0..s.num_particles()).filter(|p| s.particles()[*p].is_pinned()).collect(),
+            // Also those that hang on something already, which then hang on this.
+            None => {
+                let tied = |p: usize| s.particle_attachments().iter().any(|a| a.particle as usize == p);
+                (0..s.num_particles()).filter(|p| s.particles()[*p].is_pinned() || tied(*p)).collect()
+            }
         };
         if all.is_empty() {
             return Err(wrong);
         }
         for p in all {
             s.set_particle_pinned(p, false);
+            // A rule may do this in every tick.
+            s.detach_particle(p);
             s.attach_particle(p, body, &physics.bodies);
         }
         s.wake_up();
@@ -417,6 +425,11 @@ impl World {
     }
 
     /// Takes something soft off everything that holds it.
+    /// How many points of it hang on other things.
+    pub fn tied(&self, t: &Thing) -> usize {
+        t.soft.and_then(|s| self.physics.0.soft_bodies.get(s)).map_or(0, |s| s.particle_attachments().len())
+    }
+
     pub(crate) fn let_go(&mut self, i: usize) {
         let Some(s) = self.things[i].soft.and_then(|s| self.physics.0.soft_bodies.get_mut(s)) else { return };
         for p in 0..s.num_particles() {

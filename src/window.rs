@@ -60,6 +60,8 @@ struct App {
     /// The right button is down, and the mouse turns the eye of the editor.
     turning: bool,
     files: Texts,
+    /// game.json as it could not be written when the editor was left.
+    left: String,
     looked: Instant,
     before: Instant,
     /// No picture before this. Without it, a window that is covered would run flat out.
@@ -143,28 +145,13 @@ impl Screen {
     }
 }
 
-/// Writes what was changed with the mouse, unless somebody else has changed the file since: then that counts.
-fn store(editor: &mut Editor, files: &mut Texts, load: &dyn Fn() -> Result<Texts, Vec<String>>, write: &Write) {
-    if let Ok(now) = load().map_err(drop)
-        && now.0 != files.0
-    {
-        editor.changed(&now.0, &now.1);
-        editor.say("Another program changed game.json at the same time. That is here now, and your last change is not".into());
-        *files = now;
-        return;
-    }
-    match write(editor.json()) {
-        Ok(()) => files.0 = editor.json().to_string(),
-        Err(e) => editor.say(format!("cannot write game.json: {e}")),
-    }
-}
-
 impl App {
     fn new(live: Live, load: Option<Load>, keep: Option<Keep>, write: Option<Write>) -> Result<Self, Vec<String>> {
         let files = load.as_ref().map(|l| l()).transpose()?.unwrap_or_default();
         let mixer = Arc::new(Mutex::new(Mixer::default()));
         let now = Instant::now();
         Ok(Self {
+            left: String::new(),
             live,
             load,
             keep,
@@ -195,6 +182,16 @@ impl App {
     fn toggle_editor(&mut self) {
         self.drawn = None;
         self.turning = false;
+        if self.editor.as_ref().is_some_and(|e| e.differs(&self.files.0)) {
+            // It could not be written before. The second time it is left behind.
+            let mine = self.editor.as_ref().map(|e| e.json().to_string()).unwrap_or_default();
+            self.changed(true);
+            if let Some(editor) = self.editor.as_mut().filter(|_| self.files.0 != mine && self.left != mine) {
+                editor.say(format!("{}. F2 again plays without this change", editor.view().lines[0]));
+                self.left = mine;
+                return;
+            }
+        }
         if self.editor.take().is_some() {
             self.take_over();
             return;
@@ -217,13 +214,28 @@ impl App {
         }
     }
 
-    /// After a change in the editor.
+    /// After a change in the editor: writes it, unless somebody else has changed the file since. Then that counts.
     fn changed(&mut self, yes: bool) {
-        if let (true, Some(editor), Some(load), Some(write)) = (yes, &mut self.editor, &self.load, &self.write) {
-            store(editor, &mut self.files, load, write);
-            if let Some(s) = &mut self.screen {
-                s.renderer.moved();
+        let (true, Some(editor), Some(load), Some(write)) = (yes, &mut self.editor, &self.load, &self.write) else { return };
+        match load() {
+            Ok(now) if now.0 != self.files.0 => {
+                self.take_in(now);
+                if let Some(editor) = &mut self.editor {
+                    editor.say(
+                        "Another program changed game.json at the same time. That is here now, and your last change is not"
+                            .into(),
+                    );
+                }
+                return;
             }
+            Ok(_) => match write(editor.json()) {
+                Ok(()) => self.files.0 = editor.json().to_string(),
+                Err(e) => editor.say(format!("cannot write game.json: {e}")),
+            },
+            Err(e) => editor.say(format!("nothing was written: {}", e.join(" "))),
+        }
+        if let Some(s) = &mut self.screen {
+            s.renderer.moved();
         }
     }
 
@@ -301,15 +313,20 @@ impl App {
         if files == self.files {
             return;
         }
+        self.take_in(files);
+    }
+
+    /// Somebody else has written these files.
+    fn take_in(&mut self, files: Texts) {
         self.files = files;
-        if let Some(editor) = &mut self.editor {
-            editor.changed(&self.files.0, &self.files.1);
-            if let Some(s) = &mut self.screen {
-                s.renderer.load(&editor.game);
-            }
-            return;
+        let Some(editor) = &mut self.editor else { return self.take_over() };
+        if !editor.changed(&self.files.0, &self.files.1) {
+            eprintln!("{}", editor.view().lines[0]);
         }
-        self.take_over();
+        if let Some(s) = &mut self.screen {
+            // There may be other kinds now.
+            s.renderer.load(&editor.game);
+        }
     }
 
     /// Plays what is in the files now.
@@ -515,50 +532,86 @@ impl ApplicationHandler for App {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_change_is_written_unless_somebody_else_was_faster() {
-        use std::{cell::RefCell, rc::Rc};
-        let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "one": { "body": "none" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] } }"#;
-        let disk = Rc::new(RefCell::new(json.to_string()));
-        let mut editor = Editor::new(json, "", 0, Rc::new(|_| Err("none".into()))).unwrap();
+    const ONE: &str = r#"{ "smolengine": 1, "name": "T", "look": { "camera": [0, 0, 10] },
+            "kinds": { "one": { "shape": "box 2 2 2", "body": "fixed" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] } }"#;
+
+    /// A game whose file is only here.
+    fn app() -> (App, std::rc::Rc<std::cell::RefCell<String>>) {
+        let disk = std::rc::Rc::new(std::cell::RefCell::new(ONE.to_string()));
         let (read, written) = (disk.clone(), disk.clone());
-        let load = move || Ok((read.borrow().clone(), String::new(), String::new()));
+        let load: Load = Box::new(move || {
+            let text = read.borrow().clone();
+            if text.is_empty() { Err(vec!["it is gone".into()]) } else { Ok((text, String::new(), String::new())) }
+        });
         let write: Write = Box::new(move |new| {
-            *written.borrow_mut() = new.to_string();
+            written.borrow_mut().replace_range(.., new);
             Ok(())
         });
-        let mut files = load().unwrap();
-        editor.point((0.0, 0.0), (960, 540));
-        assert!(editor.key("N", true), "{:?}", editor.view().lines);
-        store(&mut editor, &mut files, &load, &write);
-        assert!(disk.borrow().len() > json.len() && *disk.borrow() == editor.json() && files.0 == editor.json());
-        // The world with nothing but this is what the other program wrote.
-        let other = json.replace("[0, 0, 0]", "[7, 0, 0]");
+        (App::new(Live::new(ONE, "", None).unwrap(), Some(load), None, Some(write)).unwrap(), disk)
+    }
+
+    #[test]
+    fn a_change_is_written_unless_somebody_else_was_faster() {
+        let (mut app, disk) = app();
+        app.toggle_editor();
+        let press = |app: &mut App, key: &str| {
+            let yes = app.editor.as_mut().unwrap().key(key, true);
+            app.changed(yes);
+            app.editor.as_ref().unwrap().view().lines[0].clone()
+        };
+        press(&mut app, "N");
+        assert!(disk.borrow().len() > ONE.len() && *disk.borrow() == app.files.0);
+        // The other program is faster.
+        let other = ONE.replace("[0, 0, 0]", "[7, 0, 0]");
         disk.borrow_mut().clone_from(&other);
-        assert!(editor.key("Right", true));
-        store(&mut editor, &mut files, &load, &write);
-        assert!(*disk.borrow() == other && editor.json() == other && files.0 == other);
-        assert!(editor.view().lines[0].contains("Another program"));
-        let full: Write = Box::new(|_| Err("the disk is full".into()));
-        assert!(editor.key("N", true));
-        store(&mut editor, &mut files, &load, &full);
-        assert!(editor.view().lines[0].contains("the disk is full") && files.0 == other);
+        assert!(press(&mut app, "N").contains("Another program"));
+        assert!(*disk.borrow() == other && app.editor.as_ref().unwrap().json() == other && app.files.0 == other);
+        // What it writes has a mistake. That stays as it is, whether it was seen before the next change or not.
+        for seen in [false, true] {
+            press(&mut app, "N");
+            let bad = other.replace("fixed", "fixxed");
+            disk.borrow_mut().clone_from(&bad);
+            if seen {
+                app.looked = Instant::now().checked_sub(LOOK).unwrap();
+                app.look();
+            }
+            for key in ["N", "Z", "N"] {
+                let said = press(&mut app, key);
+                assert!(said.contains("fixxed") && *disk.borrow() == bad, "{seen} {key}: {said}");
+            }
+            // Repaired, also with new kinds, it goes on.
+            let more = other.replace(r#""kinds": {"#, r#""kinds": { "a": { "body": "none" },"#);
+            disk.borrow_mut().clone_from(&more);
+            app.looked = Instant::now().checked_sub(LOOK).unwrap();
+            app.look();
+            assert!(press(&mut app, "N").contains("one at") && disk.borrow().len() > more.len());
+            disk.borrow_mut().clone_from(&other);
+            app.looked = Instant::now().checked_sub(LOOK).unwrap();
+            app.look();
+        }
+        disk.borrow_mut().clear();
+        assert!(press(&mut app, "N").contains("it is gone") && disk.borrow().is_empty());
+        disk.borrow_mut().clone_from(&other);
+        app.write = Some(Box::new(|_| Err("the disk is full".into())));
+        assert!(press(&mut app, "N").contains("the disk is full") && app.files.0 == other);
+        // Leaving tells once more, and the second time the change is gone.
+        app.toggle_editor();
+        assert!(app.editor.as_ref().unwrap().view().lines[0].contains("F2 again plays without"));
+        app.toggle_editor();
+        assert!(app.editor.is_none() && *disk.borrow() == other);
+        // A mistake of somebody else does not keep anybody here, and stays.
+        app.toggle_editor();
+        disk.borrow_mut().clone_from(&"{".to_string());
+        app.looked = Instant::now().checked_sub(LOOK).unwrap();
+        app.look();
+        app.toggle_editor();
+        assert!(app.editor.is_none() && *disk.borrow() == "{");
     }
 
     /// The same events as from a real mouse.
     #[test]
     fn a_dragged_thing_ends_in_the_file_and_then_in_the_game() {
-        use std::{cell::RefCell, rc::Rc};
-        let json = r#"{ "smolengine": 1, "name": "T", "look": { "camera": [0, 0, 10] },
-            "kinds": { "one": { "shape": "box 2 2 2", "body": "fixed" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] } }"#;
-        let disk = Rc::new(RefCell::new(json.to_string()));
-        let (read, written) = (disk.clone(), disk.clone());
-        let load: Load = Box::new(move || Ok((read.borrow().clone(), String::new(), String::new())));
-        let write: Write = Box::new(move |new| {
-            written.borrow_mut().replace_range(.., new);
-            Ok(())
-        });
-        let mut app = App::new(Live::new(json, "", None).unwrap(), Some(load), None, Some(write)).unwrap();
+        let (mut app, disk) = app();
         let device_id = DeviceId::dummy();
         let to = |x: f64, y: f64| WindowEvent::CursorMoved { device_id, position: (x, y).into() };
         let button = |state, button| WindowEvent::MouseInput { device_id, state, button };
@@ -572,7 +625,7 @@ mod tests {
             }
         };
         drag(&mut app, 482.0);
-        assert_eq!(*disk.borrow(), json, "less than four pixels is a hand that shakes");
+        assert_eq!(*disk.borrow(), ONE, "less than four pixels is a hand that shakes");
         app.edit(&WindowEvent::MouseWheel {
             device_id,
             delta: MouseScrollDelta::LineDelta(0.0, -5.0),
@@ -585,7 +638,7 @@ mod tests {
         }
         app.editor.as_mut().unwrap().key("Shift", false);
         let text = disk.borrow().clone();
-        assert!(text != json && text.contains(r#""at": [0, 1."#) && text.ends_with(", 0] }] } }"), "{text}");
+        assert!(text != ONE && text.contains(r#""at": [0, 1."#) && text.ends_with(", 0] }] } }"), "{text}");
         // The right button turns the eye, so the same pixel shows something else.
         let before = app.editor.as_ref().unwrap().view().target;
         for e in [button(down, MouseButton::Right), to(680.0, 200.0), button(up, MouseButton::Right), to(480.0, 200.0)] {

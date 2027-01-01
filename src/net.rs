@@ -239,7 +239,10 @@ impl Door {
 
     /// What the host has reached so far, for whoever comes next.
     pub fn offer(&self, saved: String) {
-        *self.saved.lock().unwrap() = saved;
+        // The last ones that are not too long.
+        if saved.len() <= crate::saved::LONGEST {
+            *self.saved.lock().unwrap() = saved;
+        }
     }
 
     /// Somebody new: the link, the level, the seed and the saved values. These are what the guest was told, so both begin alike.
@@ -282,10 +285,7 @@ impl Offer {
             return Err(other("somebody plays already"));
         }
         let seed = self.seed + 1000 * self.guests.fetch_add(1, Ordering::Relaxed);
-        let mut saved = self.saved.lock().unwrap().clone();
-        if saved.len() > crate::saved::LONGEST {
-            saved.clear();
-        }
+        let saved = self.saved.lock().unwrap().clone();
         let list = json!({ "version": version(), "level": self.level, "seed": seed, "saved": saved, "game": self.parts[0].len(),
             "rules": self.parts[1].len(), "files": self.sizes });
         stream.write_all(format!("{list}\n").as_bytes())?;

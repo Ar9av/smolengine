@@ -1,4 +1,23 @@
 //! Smolengine: a tiny, agent-native 3D game engine.
+
+/// The physics engine calls these for jelly, and each system has its own, with other last digits. The build for browsers has
+/// these already. With them, the linker needs no others.
+#[cfg(not(target_family = "wasm"))]
+mod math {
+    #[unsafe(no_mangle)]
+    extern "C" fn powf(x: f32, y: f32) -> f32 {
+        libm::powf(x, y)
+    }
+    #[unsafe(no_mangle)]
+    extern "C" fn expf(x: f32) -> f32 {
+        libm::expf(x)
+    }
+    #[unsafe(no_mangle)]
+    extern "C" fn acosf(x: f32) -> f32 {
+        libm::acosf(x)
+    }
+}
+
 pub mod aim;
 pub mod audio;
 pub mod bounce;

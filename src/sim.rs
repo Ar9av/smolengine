@@ -296,7 +296,11 @@ pub struct Thing {
 }
 
 impl Thing {
+    /// Something soft has no direction of its own, as its points say how it lies.
     pub fn pose(&self) -> Pose {
+        if self.soft.is_some() {
+            return Pose::from_translation(self.at.into());
+        }
         let rotation = self.rot.map_or_else(|| Rotation::from_rotation_y(self.turn.to_radians()), Rotation::from_array);
         Pose::from_parts(self.at.into(), rotation)
     }

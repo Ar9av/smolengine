@@ -183,10 +183,16 @@ fn shelf(game: &str) -> Option<PathBuf> {
 /// Writes beside the file first, so that it is never half a file.
 #[cfg(not(target_env = "musl"))]
 fn put_away(file: &Path, saved: &str) -> std::io::Result<()> {
-    let new = file.with_extension("new");
     fs::create_dir_all(file.parent().unwrap_or(file))?;
-    fs::write(&new, saved)?;
-    fs::rename(new, file)
+    let mode = fs::metadata(file).map(|m| m.permissions()).ok();
+    if mode.as_ref().is_some_and(|m| m.readonly()) {
+        return Err(std::io::Error::other("it may only be read"));
+    }
+    let new = file.with_extension(format!("{}.new", std::process::id()));
+    // Never into a file, or through a link, that is there already: the folder may come from somebody else.
+    let mut beside = fs::File::create_new(&new)?;
+    let done = beside.write_all(saved.as_bytes()).and_then(|()| mode.map_or(Ok(()), |m| beside.set_permissions(m)));
+    done.and_then(|()| fs::rename(&new, file)).inspect_err(|_| drop(fs::remove_file(&new)))
 }
 
 #[cfg(not(target_env = "musl"))]
@@ -213,7 +219,10 @@ fn run_window(folder: &str, level: Option<&str>, host: bool, fresh: bool) -> Res
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |t| t.as_secs() % 100_000);
     println!("seed {seed}, and one more after each F5");
     let shelf = shelf(&first.game);
-    let saved = shelf.as_ref().filter(|_| !fresh).and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
+    if let Some(file) = shelf.as_ref().filter(|f| fresh && f.exists()) {
+        fs::remove_file(file).map_err(|e| vec![format!("cannot forget {}: {e}", file.display())])?;
+    }
+    let saved = shelf.as_ref().and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
     let mut live = if host {
         {
             let pages = player().unwrap_or_else(|e| {
@@ -730,6 +739,22 @@ mod tests {
             assert_eq!(fs::read_to_string(&file).unwrap(), text);
         }
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+        // A file of the player beside it stays, and so does what may only be read.
+        let beside = file.with_extension("new");
+        fs::write(&beside, "mine").unwrap();
+        put_away(&file, "{}").unwrap();
+        let mut mode = fs::metadata(&file).unwrap().permissions();
+        mode.set_readonly(true);
+        fs::set_permissions(&file, mode).unwrap();
+        assert!(put_away(&file, "no").is_err());
+        assert_eq!([&beside, &file].map(|f| fs::read_to_string(f).unwrap()), ["mine", "{}"]);
+        // With somebody else's link in the way nothing is written at all.
+        #[cfg(unix)]
+        {
+            let other = file.with_file_name("b.json");
+            std::os::unix::fs::symlink(&beside, other.with_extension(format!("{}.new", std::process::id()))).unwrap();
+            assert!(put_away(&other, "no").is_err() && fs::read_to_string(&beside).unwrap() == "mine");
+        }
         fs::remove_dir_all(folder).unwrap();
     }
 }

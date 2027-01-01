@@ -25,14 +25,17 @@ pub fn text(game: &Game, values: &[Value]) -> String {
     Json::Object(all.collect::<Map<_, _>>()).to_string()
 }
 
+/// Both, where the newer ones count. A field that game.json does not name for a while is not lost.
+pub fn join(old: &str, new: &str) -> String {
+    let read = |t: &str| serde_json::from_str::<Map<String, Json>>(t).unwrap_or_default();
+    let mut all = read(old);
+    all.extend(read(new));
+    Json::Object(all).to_string()
+}
+
 /// Puts kept values into the fields of a game that begins. What does not fit it any more stays as game.json says, and is told.
 pub fn put(game: &Game, text: &str, values: &mut [Value]) -> Vec<String> {
-    let opened = if text.len() > LONGEST {
-        Err(vec![format!("saved: has more than {LONGEST} bytes")])
-    } else {
-        Reader::open("saved", text)
-    };
-    let (mut r, root) = match opened {
+    let (mut r, root) = match Reader::open("saved", text) {
         Ok(all) => all,
         Err(e) => return e,
     };

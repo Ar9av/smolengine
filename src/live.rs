@@ -53,6 +53,8 @@ pub struct Live {
     pub muted: bool,
     /// What was given to keep the last time.
     kept: String,
+    /// The last value of every field that was ever saved here, also of those that game.json does not name now.
+    once: String,
     /// This is the game of another computer, which keeps what is reached.
     pub lent: bool,
     /// Counts everything that could change the picture.
@@ -96,6 +98,7 @@ impl Live {
             paused: false,
             muted: false,
             kept: String::new(),
+            once: String::new(),
             lent: false,
             moment: 0,
             files,
@@ -384,8 +387,9 @@ impl Live {
 
     /// Begins with what was kept from an earlier game.
     pub fn load(&mut self, saved: &str) {
+        let saved = if saved.len() > saved::LONGEST { "" } else { saved };
         self.sim.put(saved);
-        self.kept = self.now_saved();
+        (self.kept, self.once) = (self.now_saved(), saved.to_string());
     }
 
     /// What to keep now, if that is something else than the last time.
@@ -431,8 +435,8 @@ impl Live {
         let goes_on = json == self.json && !self.broken && now.over.is_none();
         let name = &self.game.levels[now.level].0;
         let level = game.levels.iter().position(|l| l.0 == *name).unwrap_or(game.first);
-        let saved = self.now_saved();
-        self.start(game, level, &saved);
+        self.once = saved::join(&self.once, &self.now_saved());
+        self.start(game, level, &self.once.clone());
         self.wrong_files = !self.mistake.is_empty();
         if self.mistake.is_empty() {
             self.json = json.to_string();

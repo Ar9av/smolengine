@@ -61,7 +61,7 @@ fn bomb_tick(g, me) {
 
 - `"body": "soft"` bends. A `cloth` stands up, width and height; a `sheet` lies, width and depth; a `box` and a `sphere` are jelly. Both sides of cloth are drawn.
 - `pins` stay where they are: `top`, `bottom`, `left`, `right`, and for cloth also `corners` and `edges`. Without them it falls.
-- `stiff` from 0, like rubber, to 1. Default 0.5. `mass`, `bounce` and `friction` work as for others.
+- `stiff` from 0, like rubber, to 1. Default 0.5. `mass` and `friction` work as for others.
 - `join(flag, ship, "weld")` lets the pins go with a thing that has a solid body, and `cut(flag)` lets go of it. Without pins, add the place where it hangs: `x, y, z`.
 - Characters walk through cloth and push it aside. They stand on jelly, and on a sheet with pins. Loose things push and rest on all of it.
 - `me.x`, `me.y`, `me.z` are its middle, and `me.vy = 8` throws all of it. It has no `turn` of its own. Touch rules, `ray`, `blast` and water work.

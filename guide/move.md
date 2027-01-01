@@ -89,7 +89,7 @@ To go on in the last level, keep its name where it is entered: `g.reached = "hal
 
 - Numbers, texts, true or false, and lists can be saved, up to 16 KB. Things cannot.
 - Plays, `find` and links begin with nothing saved, so they give the same result for everybody. To test a later day, a play can have `"saved": { "coins": 40 }`.
-- It stays on the player's own computer: in the browser for each page, or in the folder for programs' data. `smolengine run <folder> --fresh` forgets it.
+- It stays on the player's own computer: in the browser for each page, or in the folder for programs' data, under the `name` of the game. `smolengine run <folder> --fresh` forgets it.
 - With two players, both have what the host saved, and only the host keeps what they reach.
 
 ## Going somewhere

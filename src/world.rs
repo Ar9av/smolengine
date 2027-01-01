@@ -1145,6 +1145,9 @@ impl Reader {
             if v.get("parts").or(v.get("model")).is_some() {
                 self.say(&at, "something soft is drawn as it is bent: leave out \"parts\" and \"model\"");
             }
+            if v.get("bounce").is_some() {
+                self.say(&format!("{at}.bounce"), "does nothing for something soft: \"stiff\" says how it springs back");
+            }
         }
         self.one_of(&format!("{at}.pins"), "place for pins", v.get("pins"), &soft::PINS);
         let stiff = self.number(&format!("{at}.stiff"), v.get("stiff"), 0.5, 0.0, 1.0);
@@ -1170,7 +1173,7 @@ impl Reader {
         let bounce = self.number(&format!("{at}.bounce"), v.get("bounce"), 0.0, 0.0, 1.0);
         let friction = self.number(&format!("{at}.friction"), v.get("friction"), 0.5, 0.0, 10.0);
         let soft = shape.as_ref().filter(|_| body == Some(Body::Soft) && model.is_none());
-        let soft = soft.and_then(|s| Soft::new(s, pins, stiff, mass, bounce, friction)).map(Arc::new);
+        let soft = soft.and_then(|s| Soft::new(s, pins, stiff, mass, friction)).map(Arc::new);
         Kind {
             name: name.to_string(),
             mass,

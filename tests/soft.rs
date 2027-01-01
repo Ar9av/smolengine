@@ -221,6 +221,51 @@ fn soft_things_move_the_same_way_after_a_snapshot() {
     assert_eq!(again.world().hash(), end);
 }
 
+/// Rules may join in every tick, and turning is not for cloth.
+#[test]
+fn joining_again_and_again_ties_each_point_once() {
+    let rules = r#"fn flag_tick(g, me) { let p = nearest(me, "post"); for i in 0..50 { join(me, p, "weld", 0, 5, 0); } seek(me, p, 0); }
+        fn sail_tick(g, me) { join(me, nearest(me, "post"), "weld"); }"#;
+    let kinds =
+        r#""flag": { "shape": "cloth 2 2", "body": "soft" }, "sail": { "shape": "cloth 2 2", "body": "soft", "pins": "top" }"#;
+    let things =
+        r#"{ "kind": "post", "at": [0, 5, 3] }, { "kind": "flag", "at": [0, 4, 0] }, { "kind": "sail", "at": [5, 4, 0] }"#;
+    let s = sim(kinds, things, rules);
+    run(&s, "", 30);
+    let w = s.world();
+    for (i, most) in [(2, 1), (3, 12)] {
+        assert!((1..=most).contains(&w.tied(&w.things[i])), "{}", w.tied(&w.things[i]));
+        assert_eq!(w.things[i].pose().rotation, rapier3d::math::Rotation::IDENTITY);
+    }
+}
+
+/// Light cloth in a strong wind does not shake.
+#[test]
+fn light_cloth_is_not_faster_than_the_wind() {
+    let json = r##"{ "smolengine": 1, "name": "T", "wind": [30, 0, 5], "kinds": { "flag": { "shape": "cloth 2 2", "body": "soft",
+        "mass": 0.01, "pins": "left" } }, "levels": { "a": [{ "kind": "flag", "at": [0, 4, 0] }] } }"##;
+    let s = Sim::new(&Rc::new(Game::parse(json, "").unwrap()), 1, 0).unwrap();
+    for _ in 0..240 {
+        s.step(Default::default()).unwrap();
+        let w = s.world();
+        assert!(w.things[0].vel.iter().all(|v| v.abs() < 45.0), "{:?}", w.things[0].vel);
+    }
+}
+
+/// In another program, too: nothing may hide outside of the copy.
+#[test]
+fn a_copy_goes_on_the_same_way_elsewhere() {
+    let read = |f: &str| std::fs::read_to_string(format!("tests/cloth/{f}")).unwrap();
+    let game = Rc::new(Game::parse(&read("game.json"), &read("game.rhai")).unwrap());
+    let input = Inputs::of(&game, "hold up 30-110; hold right 130-200").unwrap();
+    let play = |s: &Sim, from: u32, to: u32| (from..to).for_each(|t| s.step(input.keys(t)).unwrap());
+    let (first, second) = (Sim::new(&game, 1, 0).unwrap(), Sim::new(&game, 1, 0).unwrap());
+    play(&first, 0, 190);
+    second.restore(&first.snapshot());
+    play(&second, 190, 480);
+    assert_eq!(format!("{:016x}", second.world().hash()), "c85232d8ab966095");
+}
+
 #[test]
 fn mistakes_with_soft_things_are_explained() {
     let it = r#"{ "kind": "it", "at": [0, 2, 0] }, { "kind": "post", "at": [0, 3, 0] }"#;
