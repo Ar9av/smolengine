@@ -442,6 +442,8 @@ impl Live {
             self.json = json.to_string();
             if goes_on {
                 self.sim.restore(&now);
+                // The new rules may have something to do for those that sleep.
+                self.sim.shared.world.borrow_mut().things.wake_all();
             }
         }
     }

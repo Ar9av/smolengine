@@ -203,7 +203,7 @@ impl Flights {
             }
             return;
         }
-        let on = w.things.iter().find(|o| Some(o.id) == t.ride).map_or("the ground", |o| &game.kinds[o.kind].name);
+        let on = t.ride.and_then(|id| w.find(id)).map_or("the ground", |o| &game.kinds[w.things[o].kind].name);
         let far = apart([t.at[0], 0.0, t.at[2]], [f.from[0], 0.0, f.from[2]]);
         // A step down is not worth a line, nor is a new start just above the ground.
         if f.up.is_some_and(|up| !up.starts_with("was put")) || now - f.tick >= 6 {
@@ -348,7 +348,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         }
         let w = sim.world();
         see(&w);
-        for t in &w.things {
+        for t in w.things.awake().map(|i| &w.things[i]) {
             if t.at[1] < -1000.0 && lost_things.insert(t.kind) {
                 r.notes.push(format!("a {} fell out of the world at {}", game.kinds[t.kind].name, seconds(w.tick)));
             }
@@ -356,7 +356,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         let entered = sim.shared.events.borrow().last().is_some_and(|e| e.tick + 1 == w.tick && matches!(e.what, What::Level(_)));
         walk = match walk.take().filter(|_| !entered) {
             None => player(&w),
-            Some(mut k) => match w.things.iter().find(|t| t.id == k.id) {
+            Some(mut k) => match w.find(k.id).map(|i| &w.things[i]) {
                 Some(t) => {
                     k.now = t.at;
                     if !pressing || (0..3).any(|n| (t.at[n] - k.still.1[n]).abs() > 0.05) {
@@ -371,12 +371,12 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
                 None => Some(w.things.iter().find(|t| t.kind == k.kind).map_or(k, |t| watch(t, w.tick))),
             },
         };
-        if let Some(k) = walk.as_ref().filter(|k| changes.contains(&w.tick) && w.things.iter().any(|t| t.id == k.id)) {
+        if let Some(k) = walk.as_ref().filter(|k| changes.contains(&w.tick) && w.find(k.id).is_some()) {
             // A rule or a new level can replace the player, and then this is not one route.
             let new = if whose.replace(k.id) == Some(k.id) { "" } else { "a new one: " };
             path.push(format!("{new}{} {}", w.tick, point(k.now)));
         }
-        flights.see(&sim, walk.as_ref().and_then(|k| w.things.iter().position(|t| t.id == k.id)));
+        flights.see(&sim, walk.as_ref().and_then(|k| w.find(k.id)));
 
         let (draws, corners) = drawn(&w);
         (r.script, r.draws, r.triangles) = (r.script.max(steps), r.draws.max(draws), r.triangles.max(corners));

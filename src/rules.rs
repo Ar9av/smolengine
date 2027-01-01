@@ -78,10 +78,19 @@ impl Shared {
         }
     }
 
-    /// Finds a kind to look through all things for. Looking counts as script steps, or a loop around it could run for minutes.
+    /// Finds a kind to look through all its things. Looking counts as script steps, or a loop around it could run for minutes.
     fn search(&self, name: &str) -> Res<usize> {
-        self.steps.set(self.steps.get() + self.world.borrow().things.len() as u64 / 8);
-        self.kind(name)
+        let kind = self.kind(name)?;
+        let things = &self.world.borrow().things;
+        // Where most of them sleep, only the closest are looked at.
+        let many = things.of(kind).len().min(things.awake().len() + 1000);
+        self.steps.set(self.steps.get() + many as u64 / 8);
+        Ok(kind)
+    }
+
+    /// The same for what looks at all things that are awake. The physics engine finds the others at once.
+    fn look_at_all(&self, parts: u64) {
+        self.steps.set(self.steps.get() + self.world.borrow().things.awake().len() as u64 / parts);
     }
 
     /// The speed for a jump of this height.
@@ -409,7 +418,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("ray", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
         let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
         // Each thing is asked exactly, which costs much more than a look at its place.
-        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64);
+        c.look_at_all(1);
         let hit = c.world.borrow().ray(&c.game, &c.shapes, m.0, way);
         Ok(hit.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
     });
@@ -432,7 +441,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     });
     let spot = |c: &Shared, player: usize| {
         // Each thing is asked, as for a ray.
-        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64);
+        c.look_at_all(1);
         c.world.borrow().spot(&c.game, &c.shapes, player)
     };
     let aimed =
@@ -533,12 +542,12 @@ fn engine(s: &Rc<Shared>) -> Engine {
     });
     let c = s.clone();
     e.register_fn("depth", move |m: Me| {
-        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64 / 8);
+        c.look_at_all(8);
         f64::from(c.world.borrow().depth(&c.game, &c.shapes, m.0))
     });
     let c = s.clone();
     e.register_fn("blast", move |m: Me, radius: Dynamic, speed: Dynamic| -> Res<rhai::Array> {
-        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64 / 4);
+        c.look_at_all(4);
         let (radius, speed) = (within("blast", &radius, 0.1, 1000.0)?, within("blast", &speed, 0.0, 1000.0)?);
         let hit = c.world.borrow_mut().blast(&c.game, m.0, radius, speed);
         Ok(hit.into_iter().map(|i| Dynamic::from(Me(i))).collect())
@@ -662,7 +671,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         Ok(found)
     });
     let sees = |c: &Shared, m: Me, to: Me, degrees: f32| {
-        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64);
+        c.look_at_all(1);
         c.world.borrow().sees(&c.game, &c.shapes, m.0, to.0, degrees)
     };
     let c = s.clone();
@@ -710,15 +719,17 @@ fn engine(s: &Rc<Shared>) -> Engine {
         Ok(Me(me))
     });
     let c = s.clone();
-    e.register_fn("count", move |kind: &str| -> Res<i64> { Ok(c.world.borrow().alive(c.search(kind)?).count() as i64) });
+    e.register_fn("count", move |kind: &str| -> Res<i64> { Ok(c.world.borrow().count(c.search(kind)?) as i64) });
     let c = s.clone();
     e.register_fn("all", move |kind: &str| -> Res<rhai::Array> {
-        Ok(c.world.borrow().alive(c.search(kind)?).map(|i| Dynamic::from(Me(i))).collect())
+        let all: rhai::Array = c.world.borrow().alive(c.search(kind)?).map(|i| Dynamic::from(Me(i))).collect();
+        c.steps.set(c.steps.get() + all.len() as u64 / 8);
+        Ok(all)
     });
     let c = s.clone();
     e.register_fn("nearest", move |m: Me, kind: &str| -> Res<Dynamic> {
         let (kind, w) = (c.search(kind)?, c.world.borrow());
-        let best = w.alive(kind).filter(|i| *i != m.0).min_by(|a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
+        let best = w.nearest(m.0, kind);
         Ok(best.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
     });
     let c = s.clone();

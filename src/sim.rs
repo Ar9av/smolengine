@@ -9,7 +9,8 @@ use crate::mesh;
 use crate::play::Keys;
 use crate::route::Way;
 use crate::rules::{Rules, Shared};
-use crate::world::{Body, Game, Paint, Value, linear};
+use crate::things::Things;
+use crate::world::{Body, Game, Kind, Paint, Value, linear};
 use rapier3d::parry::query::{
     ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, contact, distance,
 };
@@ -293,6 +294,8 @@ pub struct Thing {
     pub(crate) soft: Option<SoftBodyHandle>,
     /// Where something fixed was when the physics engine last heard of it.
     told: Option<([f32; 3], f32)>,
+    /// For how many ticks nothing happened to it, see `Things`.
+    pub(crate) calm: u8,
 }
 
 impl Thing {
@@ -303,6 +306,16 @@ impl Thing {
         }
         let rotation = self.rot.map_or_else(|| Rotation::from_rotation_y(self.turn.to_radians()), Rotation::from_array);
         Pose::from_parts(self.at.into(), rotation)
+    }
+
+    /// Whether nothing happens to it unless somebody writes to it. Its tick rule is another question.
+    fn idle(&self, k: &Kind) -> bool {
+        let still = match k.body {
+            Body::Fixed => self.told == Some((self.at, self.turn)),
+            Body::None => self.vel == [0.0; 3] && self.glide.is_none(),
+            _ => false,
+        };
+        still && self.started && k.figure.is_none()
     }
 }
 
@@ -355,7 +368,7 @@ pub struct World {
     pub over: Option<Over>,
     /// The values of the game's own fields, in the order they are declared.
     pub game: Vec<Value>,
-    pub things: Vec<Thing>,
+    pub things: Things,
     pub show: Show,
     /// Where each of two players points.
     pub aim: [Option<Aim>; 2],
@@ -387,7 +400,7 @@ impl World {
             next_level: None,
             over: None,
             game: game.fields.iter().map(|f| f.1.clone()).collect(),
-            things: Vec::new(),
+            things: Things::default(),
             show: Show::default(),
             aim: [None; 2],
             entered: 0,
@@ -424,6 +437,11 @@ impl World {
         Ok(())
     }
 
+    /// How many things there can be: those of the level, and as many again as rules may make.
+    pub(crate) fn most(&self, game: &Game) -> usize {
+        game.levels[self.level].1.len() + MOST_THINGS
+    }
+
     pub fn add(
         &mut self,
         game: &Game,
@@ -433,8 +451,9 @@ impl World {
         turn: f32,
         fields: Vec<Value>,
     ) -> Result<usize, String> {
-        if self.things.len() >= MOST_THINGS {
-            return Err(format!("there are already {MOST_THINGS} things, a rule may be creating them without end"));
+        let most = self.most(game);
+        if self.things.len() >= most {
+            return Err(format!("there are already {most} things, a rule may be creating them without end"));
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -464,6 +483,7 @@ impl World {
             body: None,
             soft: None,
             told: None,
+            calm: 0,
         };
         let k = &game.kinds[kind];
         if k.land.is_some() {
@@ -509,7 +529,7 @@ impl World {
 
     /// The things of one kind that have not been removed.
     pub fn alive(&self, kind: usize) -> impl Iterator<Item = usize> {
-        self.things.iter().enumerate().filter(move |(_, t)| t.alive && t.kind == kind).map(|(i, _)| i)
+        self.things.of(kind).filter(|i| self.things[*i].alive)
     }
 
     /// Between the centres of two things.
@@ -517,11 +537,11 @@ impl World {
         Vector::from(self.things[a].at).distance(self.things[b].at.into())
     }
 
-    /// Moves everything, and returns where each thing was before.
-    fn advance(&mut self, game: &Game, shapes: &Shapes) -> Vec<[f32; 3]> {
-        let was = self.things.iter().map(|t| t.at).collect();
+    /// Moves everything, and returns where each thing that is awake was before.
+    fn advance(&mut self, game: &Game, shapes: &Shapes) -> Vec<(usize, [f32; 3])> {
+        let was = self.things.awake().map(|i| (i, self.things[i].at)).collect();
         let physics = &mut self.physics.0;
-        for t in self.things.iter_mut().filter(|t| t.alive) {
+        for t in self.things.awake_mut().filter(|t| t.alive) {
             let body = game.kinds[t.kind].body;
             if let Some(g) = &t.glide {
                 let part = (self.tick + 1 - g.start) as f32 / g.ticks as f32;
@@ -563,23 +583,23 @@ impl World {
         self.physics.0.step();
         self.place_wheels();
         self.place_soft(game);
-        for i in 0..if self.lands.is_empty() { 0 } else { self.things.len() } {
-            self.above_ground(i, game);
+        if !self.lands.is_empty() {
+            self.things.awake().collect::<Vec<_>>().into_iter().for_each(|i| self.above_ground(i, game));
         }
         let physics = &mut self.physics.0;
-        for t in self.things.iter_mut().filter(|t| t.alive && game.kinds[t.kind].body == Body::Dynamic) {
+        for t in self.things.awake_mut().filter(|t| t.alive && game.kinds[t.kind].body == Body::Dynamic) {
             if let Some(b) = t.body.and_then(|b| physics.bodies.get(b)) {
                 (t.at, t.vel, t.rot) = (b.translation().into(), b.linvel().into(), Some(b.rotation().to_array()));
                 let ahead = *b.rotation() * Vector::Z;
                 t.turn = libm::atan2f(ahead.x, ahead.z).to_degrees();
             }
         }
-        for i in 0..self.things.len() {
+        for i in self.things.awake().collect::<Vec<_>>() {
             if self.things[i].alive && game.kinds[self.things[i].kind].body == Body::Character {
                 self.walk(i, game, shapes);
             }
         }
-        for t in self.things.iter_mut().filter(|t| t.alive) {
+        for t in self.things.awake_mut().filter(|t| t.alive) {
             let kind = &game.kinds[t.kind];
             if let Some(figure) = &kind.figure {
                 let size = t.paint.unwrap_or(kind.paint).looks[3].max(0.01);
@@ -595,18 +615,21 @@ impl World {
 
     /// What the camera of a player follows.
     pub fn followed(&self, game: &Game, player: usize) -> Option<&Thing> {
-        let follow = |kind: usize| match game.look.follow[player].or(game.look.follow[0]) {
-            Some(k) => k == kind,
-            None => game.kinds[kind].body == Body::Character,
-        };
-        self.things.iter().find(|t| t.alive && follow(t.kind))
+        match game.look.follow[player].or(game.look.follow[0]) {
+            Some(kind) => self.alive(kind).next().map(|i| &self.things[i]),
+            None => self.first_character(game),
+        }
     }
 
     /// What is taken for the player: a body that the camera follows, or else the first character.
     pub fn player(&self, game: &Game) -> Option<&Thing> {
         let body = |t: &&Thing| matches!(game.kinds[t.kind].body, Body::Character | Body::Dynamic | Body::Moving);
-        let first = || self.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character);
-        self.followed(game, 0).filter(body).or_else(first)
+        self.followed(game, 0).filter(body).or_else(|| self.first_character(game))
+    }
+
+    fn first_character(&self, game: &Game) -> Option<&Thing> {
+        let character = |t: &&Thing| t.alive && game.kinds[t.kind].body == Body::Character;
+        self.things.awake().map(|i| &self.things[i]).find(character)
     }
 
     /// A thing by its id. They are in the order in which they were made.
@@ -690,12 +713,20 @@ impl World {
     pub fn ray(&self, game: &Game, shapes: &Shapes, i: usize, way: [f32; 3]) -> Option<usize> {
         let ray = Ray::new(self.things[i].at.into(), way.into());
         let solid = |t: &Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger);
-        let others = self.things.iter().enumerate().filter(|(n, t)| *n != i && solid(t));
-        let hits = others.filter_map(|(n, t)| {
-            let (pose, shape) = self.outside(shapes, n).filter(|_| shapes[t.kind].is_some())?;
-            Some((n, shape.cast_ray(&pose, &ray, 1.0, true)?))
+        self.meets(shapes, &ray, |n, t| n != i && solid(t)).map(|h| h.0)
+    }
+
+    /// The first thing on a way, and how much of the way is before it. What sleeps is where the physics engine knows it.
+    pub(crate) fn meets(&self, shapes: &Shapes, ray: &Ray, test: impl Fn(usize, &Thing) -> bool) -> Option<(usize, f32)> {
+        let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
+        let asleep = fixed.intersect_ray(*ray, 1.0, true).filter_map(|(_, c, _)| self.find(c.user_data as u32));
+        let asleep = asleep.filter(|i| self.things.asleep(*i));
+        let all = self.things.awake().chain(asleep).filter(|n| test(*n, &self.things[*n]));
+        let hits = all.filter_map(|n| {
+            let (pose, shape) = self.outside(shapes, n).filter(|_| shapes[self.things[n].kind].is_some())?;
+            Some((n, shape.cast_ray(&pose, ray, 1.0, true)?))
         });
-        hits.min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
+        hits.min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
     }
 
     /// How far a character is from the closest thing it could stand on, other than the `known` ones, and how far its feet are above
@@ -816,11 +847,11 @@ impl World {
     }
 
     /// Pairs of things that touch, in the order they were created. Only pairs that a touch rule wants.
-    /// `was` is where they were before they moved, because fast things also touch what they passed.
+    /// `was` is where those awake were before they moved, because fast things also touch what they passed.
     /// What is fixed comes from the tree of the physics engine, which knows it after the first tick. With `first` it is not asked.
     fn touching(
         &self,
-        was: &[[f32; 3]],
+        was: &[(usize, [f32; 3])],
         game: &Game,
         shapes: &Shapes,
         wants: impl Fn(usize) -> bool,
@@ -837,6 +868,7 @@ impl World {
             land: bool,
             soft: bool,
         }
+        let was = |i: usize| was.binary_search_by_key(&i, |w| w.0).map_or(self.things[i].at, |n| was[n].1);
         let start = |pose: &Pose, moved: Vector| Pose::from_parts(pose.translation - moved, pose.rotation);
         let solid = |i: usize| {
             let (t, k) = (&self.things[i], &game.kinds[self.things[i].kind]);
@@ -845,7 +877,7 @@ impl World {
             }
             let (pose, shape) = self.outside(shapes, i)?;
             let soft = t.soft.is_some();
-            let moved = if soft { Vector::ZERO } else { pose.translation - Vector::from(was[i]) };
+            let moved = if soft { Vector::ZERO } else { pose.translation - Vector::from(was(i)) };
             let area = shape.compute_swept_aabb(&start(&pose, moved), &pose).loosened(TOUCH);
             Some(Solid { i, pose, moved, shape, area, wants: wants(t.kind), body: k.body, land: k.land.is_some(), soft })
         };
@@ -881,8 +913,8 @@ impl World {
                 out.push((a.i, b.i));
             }
         };
-        let still = |i: usize| !first && game.kinds[self.things[i].kind].body == Body::Fixed && self.things[i].at == was[i];
-        let mut loose: Vec<Solid> = (0..self.things.len()).filter(|i| !still(*i)).filter_map(solid).collect();
+        let still = |i: usize| !first && game.kinds[self.things[i].kind].body == Body::Fixed && self.things[i].at == was(i);
+        let mut loose: Vec<Solid> = self.things.awake().filter(|i| !still(*i)).filter_map(solid).collect();
         let fixed_wants = (0..game.kinds.len()).any(|k| game.kinds[k].body == Body::Fixed && wants(k));
         let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
         for a in loose.iter().filter(|a| !first && (a.wants || fixed_wants)) {
@@ -909,7 +941,8 @@ impl World {
             let (Some(sa), Some(sb)) = (&shapes[a.kind], &shapes[b.kind]) else { return 0.0 };
             way_out((&a.pose(), &**sa), (&b.pose(), &**sb), 0.0).map_or(0.0, |c| -c.1)
         };
-        let still: Vec<_> = self.things.iter().map(|t| t.at).collect();
+        // Before the first tick all are awake.
+        let still: Vec<_> = self.things.awake().map(|i| (i, self.things[i].at)).collect();
         let pairs = self.touching(&still, game, shapes, |_| true, true);
         pairs.into_iter().filter(|&(i, j)| (loose(i) || loose(j)) && solid(i) && solid(j) && depth(i, j) > 0.05).collect()
     }
@@ -931,7 +964,7 @@ impl World {
             b.extend(format!("{:?}", self.later).bytes());
         }
         let mut h = hash(&b);
-        for t in &self.things {
+        for t in self.things.iter() {
             // One thing at a time, because all their texts together can be large.
             b.clear();
             b.extend(t.id.to_le_bytes());
@@ -1044,16 +1077,18 @@ impl Sim {
                 self.rules.later(i, &name)?;
             }
         }
-        let mut i = 0;
+        let mut from = 0;
         // The list can grow while this runs, so that a thing made now also starts now.
-        while i < s.world.borrow().things.len() {
-            if alive(i) && !std::mem::replace(&mut s.world.borrow_mut().things[i].started, true) {
+        while let Some(i) = { s.world.borrow().things.next(from) } {
+            let started = s.world.borrow().things[i].started;
+            if alive(i) && !started {
+                s.world.borrow_mut().things[i].started = true;
                 self.rules.call(0, i, None)?;
             }
             if alive(i) {
                 self.rules.call(1, i, None)?;
             }
-            i += 1;
+            from = i + 1;
         }
         let was = s.world.borrow_mut().advance(&s.game, &s.shapes);
         self.rules.look(|| "movement".into());
@@ -1073,7 +1108,8 @@ impl Sim {
         }
         let mut w = s.world.borrow_mut();
         w.tick += 1;
-        w.things.retain(|t| t.alive);
+        w.things.sweep();
+        w.things.rest(|t| t.idle(&s.game.kinds[t.kind]) && !self.rules.has(t.kind, 1));
         let now = w.tick;
         w.show.bursts.retain(|b| now <= b.0 + SPARKS);
         if let Some(level) = w.next_level.take() {

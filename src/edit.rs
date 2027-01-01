@@ -433,7 +433,8 @@ impl Editor {
         // The wheels of a car come along.
         let (n, by) = (self.nth(i), new - now);
         let many = if self.game.kinds[self.world.things[n].kind].wheels.is_some() { WHEELS } else { 0 };
-        for t in &mut self.world.things[n..=n + many] {
+        for i in n..=n + many {
+            let t = &mut self.world.things[i];
             t.at = (Vector::from(t.at) + by).into();
         }
         self.moment += 1;

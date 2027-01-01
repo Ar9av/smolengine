@@ -1,7 +1,7 @@
 //! What holds things together and moves them besides falling: joints and motors, wheels, water, blasts, and things that break.
 
 use crate::mesh;
-use crate::sim::{DT, MOST_THINGS, Shapes, World};
+use crate::sim::{DT, Shapes, World};
 use crate::world::{Body, Game};
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 use rapier3d::math::{Pose, Rotation, Vector};
@@ -155,7 +155,7 @@ impl World {
         if !(0..game.kinds.len()).any(wet) {
             return Vec::new();
         }
-        (0..self.things.len()).filter(|i| self.things[*i].alive && wet(self.things[*i].kind)).collect()
+        (self.things.awake()).filter(|i| self.things[*i].alive && wet(self.things[*i].kind)).collect()
     }
 
     /// How deep the middle of a thing is under water. 0: it is not.
@@ -168,7 +168,7 @@ impl World {
     /// Lifts what is in water, at four points, so that a raft lies flat.
     fn float(&mut self, game: &Game, shapes: &Shapes) {
         let waters = self.waters(game);
-        for i in 0..if waters.is_empty() { 0 } else { self.things.len() } {
+        for i in self.things.awake().take_while(|_| !waters.is_empty()).collect::<Vec<_>>() {
             let t = &self.things[i];
             if !t.alive || game.kinds[t.kind].body != Body::Dynamic {
                 continue;
@@ -316,13 +316,16 @@ impl World {
         let from = Vector::from(self.things[i].at);
         let solid = |t: &crate::sim::Thing| t.alive && game.kinds[t.kind].shape.is_some() && game.kinds[t.kind].land.is_none();
         let near = |t: &crate::sim::Thing| Vector::from(t.at).distance(from) < radius;
-        let all: Vec<usize> =
-            (0..self.things.len()).filter(|n| *n != i && solid(&self.things[*n]) && near(&self.things[*n])).collect();
+        let asleep = (0..game.kinds.len()).flat_map(|k| self.things.near(k, from.into()));
+        let asleep = asleep.filter(|s| s.0 < radius).flat_map(|s| s.1.all.iter().map(|n| *n as usize));
+        let all = self.things.awake().chain(asleep);
+        let mut all: Vec<usize> = all.filter(|n| *n != i && solid(&self.things[*n]) && near(&self.things[*n])).collect();
+        all.sort_unstable();
         for n in &all {
-            let t = &mut self.things[*n];
-            if !matches!(game.kinds[t.kind].body, Body::Dynamic | Body::Soft) {
+            if !matches!(game.kinds[self.things[*n].kind].body, Body::Dynamic | Body::Soft) {
                 continue;
             }
+            let t = &mut self.things[*n];
             let way = Vector::from(t.at) - from;
             let strength = speed * (1.0 - way.length() / radius);
             // A little upward, or things would only slide over the floor.
@@ -346,8 +349,9 @@ impl World {
             let most = (0..3).max_by_key(|a| many[*a]).unwrap_or(0);
             many[most] -= 1;
         }
-        if self.things.len() + many.iter().product::<usize>() > MOST_THINGS {
-            return Err(format!("there is no room for more than {MOST_THINGS} things"));
+        let most = self.most(game);
+        if self.things.len() + many.iter().product::<usize>() > most {
+            return Err(format!("there is no room for more than {most} things"));
         }
         let (pose, vel, turn) = (self.things[i].pose(), self.things[i].vel, self.things[i].turn);
         let rot = self.things[i].rot;

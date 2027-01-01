@@ -250,7 +250,7 @@ impl World {
 
     /// Before each physics step: what rules did to the place and the speed of soft things, wind, and water.
     pub(crate) fn push_soft(&mut self, game: &Game, shapes: &Shapes) {
-        for i in 0..self.things.len() {
+        for i in self.things.awake().collect::<Vec<_>>() {
             let t = &self.things[i];
             let Some(soft) = game.kinds[t.kind].soft.as_ref().filter(|_| t.alive) else { continue };
             let Some(s) = t.soft.and_then(|s| self.physics.0.soft_bodies.get(s)) else { continue };
@@ -306,7 +306,8 @@ impl World {
     /// After each physics step.
     pub(crate) fn place_soft(&mut self, game: &Game) {
         // The physics engine does not know how soft things meet hills.
-        for i in 0..if self.hills() == 0 { 0 } else { self.things.len() } {
+        let all = self.things.awake().take_while(|_| self.hills() > 0);
+        for i in all.collect::<Vec<_>>() {
             let Some(s) = self.soft(i) else { continue };
             let friction = game.kinds[self.things[i].kind].friction;
             let high = |x: f32, z: f32| self.height(game, x, z);
@@ -330,7 +331,7 @@ impl World {
                 s.set_particle_velocity(n, speed);
             }
         }
-        for t in self.things.iter_mut().filter(|t| t.alive) {
+        for t in self.things.awake_mut().filter(|t| t.alive) {
             if let Some(s) = t.soft.and_then(|s| self.physics.0.soft_bodies.get(s)) {
                 let (at, vel) = whole(s);
                 (t.at, t.vel) = (at.into(), vel.into());

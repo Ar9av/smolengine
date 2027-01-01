@@ -5,6 +5,7 @@ use crate::sim::{Shapes, Thing, World};
 use crate::world::{Body, Game, View};
 use rapier3d::math::{Rotation, Vector};
 use rapier3d::parry::query::Ray;
+use rapier3d::prelude::{Aabb, QueryFilter};
 
 /// How far away is what a player looks at who sees through the eyes of something, or from behind it. So far that only the way counts.
 const FAR: f32 = 10_000.0;
@@ -102,12 +103,7 @@ impl World {
     /// The first thing on a way that a player can point at, and how much of the way is before it.
     pub fn first_on(&self, game: &Game, shapes: &Shapes, from: Vector, way: Vector, not: Option<u32>) -> Option<(usize, f32)> {
         let ray = Ray::new(from, way);
-        let others = self.things.iter().enumerate().filter(|(_, t)| Some(t.id) != not && self.shown(game, t));
-        let hits = others.filter_map(|(n, t)| {
-            let (pose, shape) = self.outside(shapes, n).filter(|_| shapes[t.kind].is_some())?;
-            Some((n, shape.cast_ray(&pose, &ray, 1.0, true)?))
-        });
-        hits.min_by(|a, b| a.1.total_cmp(&b.1))
+        self.meets(shapes, &ray, |_, t| Some(t.id) != not && self.shown(game, t))
     }
 
     /// The place that a player points at, and what is there.
@@ -134,9 +130,13 @@ impl World {
             }
             Some(shape.distance_to_point(&pose, to, false).abs())
         };
-        let all = self.things.iter().enumerate().filter(|(_, t)| self.shown(game, t));
-        let close = all.filter_map(|(n, t)| Some((n, near(n, t)?))).filter(|n| n.1 < CLOSE);
-        Some((to.into(), named.or_else(|| close.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| n.0))))
+        let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
+        let asleep = fixed.intersect_aabb_conservative(Aabb::from_half_extents(to, Vector::splat(CLOSE)));
+        let asleep = asleep.filter_map(|(_, c)| self.find(c.user_data as u32)).filter(|i| self.things.asleep(*i));
+        let all = self.things.awake().chain(asleep).filter(|n| self.shown(game, &self.things[*n]));
+        let close = all.filter_map(|n| Some((n, near(n, &self.things[n])?))).filter(|n| n.1 < CLOSE);
+        let first = || close.min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map(|n| n.0);
+        Some((to.into(), named.or_else(first)))
     }
 
     /// Sends a thing toward a place, at this speed.

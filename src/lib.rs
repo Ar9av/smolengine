@@ -97,6 +97,7 @@ pub mod soft;
 pub mod speaker;
 pub mod text;
 pub mod texture;
+pub mod things;
 #[cfg(not(target_family = "wasm"))]
 pub mod vary;
 pub mod why;
