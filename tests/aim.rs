@@ -213,7 +213,7 @@ fn two_computers_point_each_with_its_own_mouse() {
     let other = Pipe(pipe.1.clone(), pipe.0.clone());
     let mut all = [(pipe, false), (other, true)].map(|(pipe, second)| {
         let mut l = Live::new(&json, rules, None).unwrap();
-        l.welcome(Link::new(Box::new(pipe), second, 3), 0, 5);
+        l.welcome(Link::new(Box::new(pipe), second, 3), 0, 5, "");
         l
     });
     let pass = |all: &mut [Live; 2], ticks: u32| (0..ticks).for_each(|_| all.iter_mut().for_each(|l| drop(l.advance(TICK))));

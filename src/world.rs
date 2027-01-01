@@ -274,6 +274,8 @@ pub struct Game {
     pub gravity: f32,
     pub controls: Vec<(String, Vec<String>)>,
     pub fields: Fields,
+    /// Those of the fields that stay when the game is closed.
+    pub saved: Vec<usize>,
     /// The name and the text of each, which can also be a file in `waves`.
     pub sounds: Vec<(String, String)>,
     pub waves: BTreeMap<String, Vec<u8>>,
@@ -681,7 +683,7 @@ impl Reader {
         }
     }
 
-    fn value(&mut self, at: &str, v: &Json) -> Value {
+    pub fn value(&mut self, at: &str, v: &Json) -> Value {
         match v {
             Json::Bool(b) => Value::Bool(*b),
             Json::String(s) => {
@@ -720,12 +722,13 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 13] = [
+        const KNOWN: [&str; 14] = [
             "smolengine",
             "name",
             "gravity",
             "controls",
             "game",
+            "saved",
             "sounds",
             "look",
             "budget",
@@ -768,6 +771,18 @@ impl Reader {
         }
 
         let fields = self.fields("game", get("game"), &["won", "lost"]);
+        let mut saved = Vec::new();
+        for v in self.list("saved", get("saved")) {
+            let name = self.text("saved", Some(v));
+            match fields.iter().position(|f| f.0 == name) {
+                Some(i) if fields[i].1 == Value::Thing(None) => {
+                    self.say("saved", format!("{name} holds a thing, and things cannot be kept"));
+                }
+                Some(i) if !saved.contains(&i) => saved.push(i),
+                Some(_) => {}
+                None => self.say("saved", unknown("field under \"game\"", name, fields.iter().map(|f| f.0.as_str()))),
+            }
+        }
         let (mut sounds, mut waves, mut seconds) = (Vec::new(), BTreeMap::new(), 0.0);
         for (name, v) in self.object("sounds", get("sounds"), &[]) {
             let at = format!("sounds.{name}");
@@ -897,6 +912,7 @@ impl Reader {
             gravity,
             controls,
             fields,
+            saved,
             sounds,
             waves,
             look,

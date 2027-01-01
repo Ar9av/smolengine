@@ -17,6 +17,8 @@ use smolengine::{
 #[cfg(not(target_env = "musl"))]
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
+#[cfg(not(target_env = "musl"))]
+use std::path::PathBuf;
 use std::{cell::RefCell, fs, path::Path, process::ExitCode, rc::Rc};
 
 mod mcp;
@@ -75,7 +77,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --seconds 300          search for longer than 90 s
       --from \"hold up 2s\"   press this first; also --level and --seed
 
-  smolengine run <folder>                 play it in a window; --level cave starts there
+  smolengine run <folder>                 play it in a window; --level cave starts there, --fresh forgets what was saved
       It reloads when you save. F1 shows names, F5 starts again, P pauses, M turns the sound off.
 
   smolengine run <folder> --host          wait for a second player: a browser, a phone, or the next line
@@ -160,7 +162,34 @@ fn show(r: &Report, out: &mut Out) {
 use smolengine::film::{Film, film as filmed};
 
 #[cfg(not(target_env = "musl"))]
-fn run_window(folder: &str, level: Option<&str>, host: bool) -> Result<bool, Vec<String>> {
+/// Where a game keeps what the player has reached.
+fn shelf(game: &str) -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let all = if cfg!(target_os = "macos") {
+        var("HOME")?.join("Library/Application Support")
+    } else if cfg!(windows) {
+        var("APPDATA")?
+    } else {
+        var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))?
+    };
+    let json: serde_json::Value = serde_json::from_str(game).ok()?;
+    let name = json["name"].as_str()?;
+    // Names can be anything, and two that look alike here are still two games.
+    let plain: String = name.chars().take(40).map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    Some(all.join("smolengine").join(format!("{plain}-{:08x}.json", smolengine::sim::hash(name.as_bytes()) as u32)))
+}
+
+/// Writes beside the file first, so that it is never half a file.
+#[cfg(not(target_env = "musl"))]
+fn put_away(file: &Path, saved: &str) -> std::io::Result<()> {
+    let new = file.with_extension("new");
+    fs::create_dir_all(file.parent().unwrap_or(file))?;
+    fs::write(&new, saved)?;
+    fs::rename(new, file)
+}
+
+#[cfg(not(target_env = "musl"))]
+fn run_window(folder: &str, level: Option<&str>, host: bool, fresh: bool) -> Result<bool, Vec<String>> {
     // The models and sounds that were asked for, to notice when one of them changes.
     let used = Rc::new(RefCell::new(BTreeSet::new()));
     let load = {
@@ -182,6 +211,8 @@ fn run_window(folder: &str, level: Option<&str>, host: bool) -> Result<bool, Vec
     // Both computers would have to change the game in the same tick, so it stays as it is.
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |t| t.as_secs() % 100_000);
     println!("seed {seed}, and one more after each F5");
+    let shelf = shelf(&first.game);
+    let saved = shelf.as_ref().filter(|_| !fresh).and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
     let mut live = if host {
         {
             let pages = player().unwrap_or_else(|e| {
@@ -190,26 +221,34 @@ fn run_window(folder: &str, level: Option<&str>, host: bool) -> Result<bool, Vec
             });
             // Whoever reads this may stop, and the game goes on.
             let say = |s: String| drop(writeln!(std::io::stdout(), "{s}"));
-            net::host(&first.game, &first.rules, level, seed, files, pages, say)?
+            net::host(&first.game, &first.rules, level, seed, &saved, files, pages, say)?
         }
     } else {
         Live::open(&first.game, &first.rules, level, files)?
     };
     if !host {
         live.new_game(seed);
+        live.load(&saved);
     }
     let load: Load = Box::new(load);
-    window::run(live, (!host).then_some(load)).map(|()| true)
+    let keep = shelf.map(|file| -> window::Keep {
+        Box::new(move |saved| {
+            if let Err(e) = put_away(&file, saved) {
+                eprintln!("cannot keep what was reached in {}: {e}", file.display());
+            }
+        })
+    });
+    window::run(live, (!host).then_some(load), keep).map(|()| true)
 }
 
 #[cfg(target_env = "musl")]
-fn run_window(folder: &str, _: Option<&str>, _: bool) -> Result<bool, Vec<String>> {
+fn run_window(folder: &str, _: Option<&str>, _: bool, _: bool) -> Result<bool, Vec<String>> {
     Err(vec![format!("this build has no graphics; smolengine play {folder} tells in words what happens")])
 }
 
 #[cfg(not(target_env = "musl"))]
 fn join_window(address: &str) -> Result<bool, Vec<String>> {
-    window::run(net::join(address)?, None).map(|()| true)
+    window::run(net::join(address)?, None, None).map(|()| true)
 }
 
 #[cfg(target_env = "musl")]
@@ -601,11 +640,12 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
         Some("play") => run_plays(&args[1..], out),
         Some("find") => run_find(&args[1..], out),
         Some("run") => {
-            let host = args.iter().any(|a| a == "--host");
-            match &args[1..].iter().filter(|a| *a != "--host").map(String::as_str).collect::<Vec<_>>()[..] {
-                [folder] => run_window(folder, None, host),
-                [folder, "--level", level] => run_window(folder, Some(level), host),
-                _ => Err(vec!["write: smolengine run <folder>, and if you like --level cave or --host after it".into()]),
+            let has = |flag: &str| args.iter().any(|a| a == flag);
+            let (host, fresh) = (has("--host"), has("--fresh"));
+            match &args[1..].iter().filter(|a| *a != "--host" && *a != "--fresh").map(String::as_str).collect::<Vec<_>>()[..] {
+                [folder] => run_window(folder, None, host, fresh),
+                [folder, "--level", level] => run_window(folder, Some(level), host, fresh),
+                _ => Err(vec!["write: smolengine run <folder>, and if you like --level cave, --fresh or --host after it".into()]),
             }
         }
         Some("join") => match &args[1..] {
@@ -651,7 +691,7 @@ fn main() -> ExitCode {
     let mut out = Out::default();
     #[cfg(not(target_env = "musl"))]
     let done = match packed().filter(|_| args.is_empty()) {
-        Some(game) => run_window(&game, None, false),
+        Some(game) => run_window(&game, None, false, false),
         None => command(&args, &mut out),
     };
     #[cfg(target_env = "musl")]
@@ -665,5 +705,26 @@ fn main() -> ExitCode {
             mistakes.iter().for_each(|m| eprintln!("{}", plain(m)));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(test, not(target_env = "musl")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_reached_has_one_file_for_each_game() {
+        let file = |name: &str| shelf(&format!("{{ \"name\": \"{name}\" }}")).unwrap();
+        let [a, b, up] = ["Ember Steps", "Ember-Steps", "../../x"].map(file);
+        assert!(a != b && a.parent() == b.parent() && up.parent() == a.parent(), "{a:?} {b:?} {up:?}");
+        assert!(a.parent().unwrap().ends_with("smolengine") && shelf("{").is_none());
+        let folder = std::env::temp_dir().join(format!("smolengine-saved-{}", std::process::id()));
+        let file = folder.join("new").join("a.json");
+        for text in ["{\"coins\":1}", "{}"] {
+            put_away(&file, text).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(folder).unwrap();
     }
 }

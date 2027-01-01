@@ -32,7 +32,7 @@ thread_local! {
     static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static OUTPUT: RefCell<String> = const { RefCell::new(String::new()) };
     static LISTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-    static SEED: RefCell<(u64, Option<String>)> = const { RefCell::new((1, None)) };
+    static SEED: RefCell<(u64, Option<String>, String)> = const { RefCell::new((1, None, String::new())) };
     static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
 }
 
@@ -96,7 +96,8 @@ pub extern "C" fn join() -> bool {
     };
     let ok = wrong.is_empty();
     if ok {
-        SEED.set((list["seed"].as_u64().unwrap_or(1), list["level"].as_str().map(str::to_string)));
+        let text = |name: &str| list[name].as_str().map(str::to_string);
+        SEED.set((list["seed"].as_u64().unwrap_or(1), text("level"), text("saved").unwrap_or_default()));
     }
     OUTPUT.set(wrong);
     ok
@@ -106,12 +107,12 @@ pub extern "C" fn join() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn meet(delay: usize) {
     let mail = Rc::new(RefCell::new(Mail::default()));
-    let (seed, level) = SEED.take();
+    let (seed, level, saved) = SEED.take();
     with(|p| {
         let link = Link::new(Box::new(Post(mail.clone())), true, delay.clamp(*DELAY.start(), *DELAY.end()));
         let named = |name: String| p.live.game.levels.iter().position(|l| l.0 == name);
         let level = level.and_then(named).unwrap_or(p.live.game.first);
-        p.live.welcome(link, level, seed);
+        p.live.welcome(link, level, seed, &saved);
         p.mail = mail;
     });
 }
@@ -186,6 +187,20 @@ pub extern "C" fn start(seed: u32) -> bool {
     };
     OUTPUT.set(text);
     ok
+}
+
+/// The text in the room is what the browser has kept from the last time.
+#[unsafe(no_mangle)]
+pub extern "C" fn load() {
+    if let Ok(text) = String::from_utf8(input()) {
+        with(|p| p.live.load(&text));
+    }
+}
+
+/// Whether there is something new to keep, which is the text then.
+#[unsafe(no_mangle)]
+pub extern "C" fn saved() -> bool {
+    with(|p| p.live.saved()).map(|text| OUTPUT.set(text)).is_some()
 }
 
 /// The last text, as an address and a length.

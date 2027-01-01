@@ -2,8 +2,7 @@
 
 use crate::play::Inputs;
 use crate::rules::Watch;
-use crate::run::{Play, level, question};
-use crate::sim::Sim;
+use crate::run::{Play, question};
 use crate::world::Game;
 use std::rc::Rc;
 
@@ -29,7 +28,7 @@ fn rounded(value: &str, by: f64) -> String {
 pub fn why(game: &Rc<Game>, play: &Play, ticks: u32, text: &str) -> Result<Vec<String>, Vec<String>> {
     let fail = |e: String| vec![format!("why: {e}")];
     let input = Inputs::of(game, &play.input)?;
-    let sim = Sim::new(game, play.seed, level(game, play.level.as_deref())?)?;
+    let sim = play.begin(game)?;
     let question = question(&sim, text).map_err(fail)?;
     let start = sim.rules.watch(question).map_err(fail)?;
     let mut out = vec![format!("why {text}: {} at the start", rounded(&start, 100.0))];

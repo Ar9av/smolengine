@@ -12,7 +12,7 @@ Edit, then `smolengine check <folder>`, then `smolengine play <folder> "hold rig
 
 It keeps the keys as `plays/win.json`. Far goals need nearer ones first. `smolengine share <folder> --at <player page>` makes the game a link.
 
-More: `smolengine guide look` (read it to make a game beautiful: light, parts, patterns, moving figures, screen texts), `guide world` (hills, forests, camera behind the player), `guide physics` (cars, joints, water, blasts), `guide move` (jumps, aiming, enemies, timers), `guide feel` (effects, tuning).
+More: `smolengine guide look` (read it to make a game beautiful: light, parts, patterns, moving figures, screen texts), `guide world` (hills, forests, camera behind the player), `guide physics` (cars, joints, water, blasts), `guide move` (jumps, aiming, enemies, timers, saving), `guide feel` (effects, tuning).
 
 ## game.json
 
@@ -105,7 +105,7 @@ fn coin_touch(g, me, other) {
 { "input": "hold right 2s; wait 30; hold left,jump 1s", "until": "over", "expect": ["won", "score == 1"] }
 ```
 
-- Times are ticks (60 a second), or seconds: `2s`. Each step starts when those before it are over, unless it says when: `hold right 0-90`, `tap jump 45`. 
+- Times are ticks (60 a second), or seconds: `2s`. Each step starts after those before it, unless it says when: `hold right 0-90`, `tap jump 45`. 
 - `until` stops the play when true, and fails if it never is; a list must become true in turn. `"over"` means won or lost. `while` must stay true.
 - `expect` must be true at the end. Questions can use game fields, `level`, `won`, `lost`, the first thing of a kind (`player.y > 2`), and `count("coin")`.
-- Also: `seed`, `level`, `ticks` (the most to run).
+- Also: `seed`, `level`, `saved`, `ticks` (the most to run).

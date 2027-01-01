@@ -1,7 +1,7 @@
 //! Measures what an agent cannot feel: how late a key press is seen, and what happens in silence.
 
 use crate::play::{Inputs, Keys, TICKS_PER_SECOND};
-use crate::run::{Play, level};
+use crate::run::Play;
 use crate::sim::{Event, Over, Sim, What};
 use crate::world::{Game, Value, fill};
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,9 +69,7 @@ fn is_clock(ticks: &[u32], all: u32) -> bool {
 /// Plays again for `ticks` ticks. Each press is also tried without it, so what differs can only come from the press.
 pub fn feel(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec<String>> {
     let input = Inputs::of(game, &play.input)?;
-    let start = level(game, play.level.as_deref())?;
-    let [real, with, without] =
-        [Sim::new(game, play.seed, start)?, Sim::new(game, play.seed, start)?, Sim::new(game, play.seed, start)?];
+    let [real, with, without] = [play.begin(game)?, play.begin(game)?, play.begin(game)?];
     let fail = |e: String| vec![format!("feel: {e}")];
     // For each control, the ticks it took and when it was pressed. `None` when nothing came of it.
     let mut delays: BTreeMap<String, Vec<(Option<u32>, u32)>> = BTreeMap::new();

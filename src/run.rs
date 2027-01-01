@@ -30,13 +30,15 @@ pub struct Play {
     pub seed: u64,
     pub level: Option<String>,
     pub ticks: Option<u32>,
+    /// What was kept from an earlier game, as JSON.
+    pub saved: Option<String>,
 }
 
 impl Play {
     /// Reads a file from the `plays` folder.
     pub fn parse(file: &str, json: &str) -> Result<Self, Vec<String>> {
         let (mut r, root) = Reader::open(file, json)?;
-        r.only(&root, &["input", "until", "while", "expect", "seed", "level", "ticks"]);
+        r.only(&root, &["input", "until", "while", "expect", "seed", "level", "ticks", "saved"]);
         let mut whole = |key: &str, most: u64| {
             let v = root.get(key)?;
             let n = v.as_u64().filter(|n| *n <= most);
@@ -63,14 +65,22 @@ impl Play {
             Some(v) if !v.is_array() => vec![r.text("until", Some(v)).to_string()],
             list => r.list("until", list).iter().map(|v| r.text("until", Some(v)).to_string()).collect(),
         };
+        let saved = root.get("saved").map(|v| v.to_string());
         if until.is_empty() && expect.is_empty() {
             r.say("expect", "this or \"until\" is needed, or the play passes whatever happens");
         }
-        r.finish(Self { input, until, stay, expect, seed, level, ticks: ticks.map(|t| t as u32) })
+        r.finish(Self { input, until, stay, expect, seed, level, ticks: ticks.map(|t| t as u32), saved })
     }
 }
 
 impl Play {
+    /// The world before the first tick.
+    pub fn begin(&self, game: &Rc<Game>) -> Result<Sim, Vec<String>> {
+        let sim = Sim::new(game, self.seed, level(game, self.level.as_deref())?)?;
+        let wrong = self.saved.as_ref().map(|s| sim.put(s)).unwrap_or_default();
+        if wrong.is_empty() { Ok(sim) } else { Err(wrong) }
+    }
+
     /// The file for the `plays` folder.
     pub fn json(&self) -> String {
         let quoted = |t: &String| serde_json::Value::from(t.as_str()).to_string();
@@ -78,6 +88,7 @@ impl Play {
         parts.extend(self.level.iter().map(|l| format!("\"level\": {}", quoted(l))));
         parts.extend(Some(self.seed).filter(|s| *s != 1).map(|s| format!("\"seed\": {s}")));
         parts.extend(self.ticks.map(|t| format!("\"ticks\": {t}")));
+        parts.extend(self.saved.iter().map(|s| format!("\"saved\": {s}")));
         parts.extend(self.stay.iter().map(|s| format!("\"while\": {}", quoted(s))));
         let list = |all: &[String]| format!("[{}]", all.iter().map(quoted).collect::<Vec<_>>().join(", "));
         match &self.until[..] {
@@ -264,7 +275,7 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
 /// The same, and shows the world to `see` at the start and after each tick.
 pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> Result<Report, Vec<String>> {
     let input = Inputs::of(game, &play.input)?;
-    let sim = Sim::new(game, play.seed, level(game, play.level.as_deref())?)?;
+    let sim = play.begin(game)?;
     let ask = |what: &str, text: &String| question(&sim, text).map_err(|e| vec![format!("{what}: {e}")]);
     let until = play.until.iter().map(|text| ask("until", text)).collect::<Result<Vec<_>, _>>()?;
     let stay = play.stay.as_ref().map(|text| Ok::<_, Vec<String>>((text, ask("while", text)?))).transpose()?;
@@ -409,6 +420,15 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     }
     if matches!(w.over, Some(Over::Lost(_))) && w.tick <= TICKS_PER_SECOND {
         r.notes.push("lost within the first second: does the player start in danger?".into());
+    }
+    if !game.saved.is_empty() {
+        let kept = crate::saved::text(game, &w.game);
+        let long = kept.len() > crate::saved::LONGEST;
+        r.notes.push(if long {
+            format!("nothing is kept: {} bytes are too many, up to {} can be", kept.len(), crate::saved::LONGEST)
+        } else {
+            format!("kept for the next game: {kept}")
+        });
     }
     if w.tick == last && last > 0 && last < input.end() {
         r.notes.push(format!("the keys go on to tick {}, but the play stops at tick {last}", input.end()));

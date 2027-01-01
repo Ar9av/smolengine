@@ -4,6 +4,7 @@ use crate::aim::{Aim, STEEPEST, ahead};
 use crate::link::Next;
 use crate::picture::pointed;
 use crate::play::{Keys, TICKS_PER_SECOND};
+use crate::saved;
 use crate::sim::{Event, Sim};
 use crate::world::{Game, View, unknown};
 use std::collections::BTreeSet;
@@ -50,6 +51,10 @@ pub struct Live {
     look: Option<([f32; 2], u32)>,
     pub paused: bool,
     pub muted: bool,
+    /// What was given to keep the last time.
+    kept: String,
+    /// This is the game of another computer, which keeps what is reached.
+    pub lent: bool,
     /// Counts everything that could change the picture.
     moment: u32,
     files: Files,
@@ -90,6 +95,8 @@ impl Live {
             look: None,
             paused: false,
             muted: false,
+            kept: String::new(),
+            lent: false,
             moment: 0,
             files,
             link: None,
@@ -175,9 +182,11 @@ impl Live {
     }
 
     /// Another computer begins to play here, from the start of a level.
-    pub fn welcome(&mut self, link: crate::link::Link, level: usize, seed: u64) {
+    pub fn welcome(&mut self, link: crate::link::Link, level: usize, seed: u64, saved: &str) {
+        // What the host has reached is not for the guest to keep.
+        self.lent |= link.second;
         (self.link, self.seed) = (Some(link), seed);
-        self.start(self.game.clone(), level);
+        self.start(self.game.clone(), level, saved);
     }
 
     /// Goes on without the other computer.
@@ -265,8 +274,11 @@ impl Live {
     pub fn advance(&mut self, seconds: f64) -> Vec<Event> {
         let ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
         #[cfg(not(target_family = "wasm"))]
-        if let Some((link, level, seed)) = self.door.as_ref().filter(|_| self.link.is_none()).and_then(|d| d.guest()) {
-            self.welcome(link, level, seed);
+        if let Some(door) = self.door.as_ref().filter(|_| self.link.is_none()) {
+            door.offer(saved::text(&self.game, &self.sim.world().game));
+            if let Some((link, level, seed, saved)) = door.guest() {
+                self.welcome(link, level, seed, &saved);
+            }
         }
         if self.paused {
             return Vec::new();
@@ -357,13 +369,38 @@ impl Live {
     /// Starts the level with other random numbers.
     pub fn new_game(&mut self, seed: u64) {
         self.seed = seed;
-        let level = self.sim.world().level;
-        self.start(self.game.clone(), level);
+        let (level, saved) = (self.sim.world().level, self.now_saved());
+        self.start(self.game.clone(), level, &saved);
     }
 
-    fn start(&mut self, game: Rc<Game>, level: usize) {
+    fn now_saved(&self) -> String {
+        saved::text(&self.game, &self.sim.world().game)
+    }
+
+    /// Begins with what was kept from an earlier game.
+    pub fn load(&mut self, saved: &str) {
+        self.sim.put(saved);
+        self.kept = self.now_saved();
+    }
+
+    /// What to keep now, if that is something else than the last time.
+    pub fn saved(&mut self) -> Option<String> {
+        if self.lent || self.game.saved.is_empty() {
+            return None;
+        }
+        let now = self.now_saved();
+        (now != self.kept && now.len() <= saved::LONGEST).then(|| {
+            self.kept.clone_from(&now);
+            now
+        })
+    }
+
+    fn start(&mut self, game: Rc<Game>, level: usize, saved: &str) {
         match Sim::new(&game, self.seed, level) {
-            Ok(sim) => (self.sim, self.game, self.mistake, self.broken) = (sim, game, String::new(), false),
+            Ok(sim) => {
+                sim.put(saved);
+                (self.sim, self.game, self.mistake, self.broken) = (sim, game, String::new(), false);
+            }
             Err(e) => self.mistake = e.join("\n"),
         }
         self.pressed.clear();
@@ -389,7 +426,8 @@ impl Live {
         let goes_on = json == self.json && !self.broken && now.over.is_none();
         let name = &self.game.levels[now.level].0;
         let level = game.levels.iter().position(|l| l.0 == *name).unwrap_or(game.first);
-        self.start(game, level);
+        let saved = self.now_saved();
+        self.start(game, level, &saved);
         self.wrong_files = !self.mistake.is_empty();
         if self.mistake.is_empty() {
             self.json = json.to_string();

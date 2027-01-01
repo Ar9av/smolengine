@@ -77,6 +77,21 @@ fn bullet_touch(g, me, other) {
 - With `"view": "eyes"` or `"behind"` in `look`, the mouse turns the player and a cross marks the middle. So `aim(me)` and `ahead(me, 5)` are all that a first-person game needs; do not turn it with keys too.
 - In plays, `aim ghost` points at the nearest ghost and stays on it, `aim 3,0,-5` at a place: `aim ghost; tap fire; wait 30`. `find` points at things by itself.
 
+## Saving
+
+```
+"game": { "coins": 0, "best": 0, "reached": "" }, "saved": ["coins", "best", "reached"]
+```
+
+The fields named in `saved` keep their values when the game is closed, lost or started again. All other fields begin anew. Rules do nothing for it: they just use the fields. To start over, a rule sets them back.
+
+To go on in the last level, keep its name where it is entered: `g.reached = "hall"; level("hall");`. Then something that is only in the first level goes there: `fn begin_start(g, me) { if g.reached != "" { level(g.reached); } }`.
+
+- Numbers, texts, true or false, and lists can be saved, up to 16 KB. Things cannot.
+- Plays, `find` and links begin with nothing saved, so they give the same result for everybody. To test a later day, a play can have `"saved": { "coins": 40 }`.
+- It stays on the player's own computer: in the browser for each page, or in the folder for programs' data. `smolengine run <folder> --fresh` forgets it.
+- With two players, both have what the host saved, and only the host keeps what they reach.
+
 ## Going somewhere
 
 - `glide(me, x, y, z, 1.5)` takes a `moving`, `trigger` or `none` thing there in 1.5 seconds, starting and stopping softly. It is `true` when the move begins, and `false`, changing nothing, while one is under way. Setting `x`, `y` or `z` ends the move. A lift that goes up and down:

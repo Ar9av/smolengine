@@ -47,7 +47,7 @@ fn two_computers_play_in_the_same_world() {
             }
         }
     };
-    let start = || host(&json, &rules, None, 7, Rc::new(files), Vec::new(), |s| println!("host: {s}")).unwrap();
+    let start = || host(&json, &rules, None, 7, "", Rc::new(files), Vec::new(), |s| println!("host: {s}")).unwrap();
 
     // The second player presses `right` and moves the second friend. It has no files of the game.
     let guest = std::thread::spawn(move || {
@@ -124,7 +124,7 @@ fn two_computers_play_in_the_same_world() {
 
     // Letting go and pressing again between two ticks is a new press for both, also over the network. And when a rule fails,
     // this one can start again alone.
-    let game = r#"{ "smolengine": 1, "name": "T", "controls": { "jump": "Space", "jump2": "Up" }, "game": { "a": 0, "b": 0 },
+    let game = r#"{ "smolengine": 1, "name": "T", "controls": { "jump": "Space", "jump2": "Up" }, "game": { "a": 0, "b": 0, "best": 0 }, "saved": ["best", "b"],
         "kinds": { "one": { "body": "none" } }, "levels": { "l": [{ "kind": "one", "at": [0, 0, 0] }] } }"#;
     let rules = r#"fn one_tick(g, me) { if pressed("jump") { g.a += 1; } if pressed("jump2") { g.b += 1; }
         if g.a == 7 { let l = []; l[5]; } }"#;
@@ -136,9 +136,10 @@ fn two_computers_play_in_the_same_world() {
         let _ = s.read_to_end(&mut Vec::new());
         let mut live = connect(&|| join("127.0.0.1"));
         let _ = play_along(&mut live, "tap jump 0; tap jump 40; tap jump 60");
+        assert!(live.saved().is_none(), "what the host has reached is not for the guest to keep");
         live.sim.world().game.clone()
     });
-    let mut live = host(game, rules, None, 7, Rc::new(files), Vec::new(), |_| {}).unwrap();
+    let mut live = host(game, rules, None, 7, r#"{"best":5}"#, Rc::new(files), Vec::new(), |_| {}).unwrap();
     let count = |l: &Live, i: usize| l.sim.world().game[i].to_string();
     for n in 1..=6 {
         live.key("Space", false);
@@ -155,7 +156,9 @@ fn two_computers_play_in_the_same_world() {
     live.restart();
     live.advance(0.02);
     assert!(live.mistake.is_empty() && live.link.is_none() && count(&live, 0) == "0", "{}", live.mistake);
-    assert_eq!(knock.join().unwrap()[1].to_string(), "3");
+    assert_eq!(live.saved().unwrap(), r#"{"b":3,"best":5}"#);
+    let theirs = knock.join().unwrap();
+    assert_eq!([1, 2].map(|i| theirs[i].to_string()), ["3", "5"], "the guest begins with what the host had saved");
     drop(live);
 
     // A computer that knows the greeting and then sends anything else is refused.
@@ -232,7 +235,7 @@ fn a_browser_plays_along() {
         if tick() % 60 == 0 && count("ball") < 40 { create("ball", random() * 8 - 4, 8, random() * 4 - 2); }
         if tick() >= 3900 { win(); } }
     fn two_tick(g, me) { me.vx = 5 * (held("right2") - held("left2")); jump(me, "jump2", 1.5); g.sum += cos(me.x) * random(); }"#;
-    let mut live = host(json, rules, None, 7, Rc::new(files), pages.into(), |s| println!("host: {s}")).unwrap();
+    let mut live = host(json, rules, None, 7, "", Rc::new(files), pages.into(), |s| println!("host: {s}")).unwrap();
     let (mut before, mut alone, mut said) = (Instant::now(), Instant::now(), false);
     loop {
         let now = Instant::now();

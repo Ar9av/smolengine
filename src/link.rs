@@ -24,6 +24,7 @@ const SILENCE: f64 = 2.0;
 const STAMP: u32 = stamp(&[
     include_bytes!("sim.rs"),
     include_bytes!("aim.rs"),
+    include_bytes!("saved.rs"),
     include_bytes!("rules.rs"),
     include_bytes!("world.rs"),
     include_bytes!("mesh.rs"),

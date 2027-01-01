@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -208,6 +208,7 @@ pub struct Guest {
     wire: Box<dyn Wire + Send>,
     delay: usize,
     seed: u64,
+    saved: String,
 }
 
 /// The door of a host. It stays open while the game goes on, so that somebody who left can come back.
@@ -218,6 +219,7 @@ pub struct Door {
     shut: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
     level: usize,
+    saved: Arc<Mutex<String>>,
 }
 
 impl Drop for Door {
@@ -235,13 +237,18 @@ impl Door {
         self.busy.store(false, Ordering::Release);
     }
 
-    /// Somebody new: the link, the level and the seed.
-    pub fn guest(&self) -> Option<(Link, usize, u64)> {
+    /// What the host has reached so far, for whoever comes next.
+    pub fn offer(&self, saved: String) {
+        *self.saved.lock().unwrap() = saved;
+    }
+
+    /// Somebody new: the link, the level, the seed and the saved values. These are what the guest was told, so both begin alike.
+    pub fn guest(&self) -> Option<(Link, usize, u64, String)> {
         self.come.try_recv().ok().map(|g| self.seat(g))
     }
 
-    fn seat(&self, g: Guest) -> (Link, usize, u64) {
-        (Link::new(g.wire, false, g.delay), self.level, g.seed)
+    fn seat(&self, g: Guest) -> (Link, usize, u64, String) {
+        (Link::new(g.wire, false, g.delay), self.level, g.seed, g.saved)
     }
 }
 
@@ -249,6 +256,7 @@ impl Door {
 struct Offer {
     level: Option<String>,
     seed: u64,
+    saved: Arc<Mutex<String>>,
     /// How many came so far. Each one starts with other random numbers.
     guests: AtomicU64,
     /// game.json, game.rhai, and then the other files.
@@ -267,14 +275,18 @@ const MOST_VISITORS: usize = 32;
 
 impl Offer {
     /// Greets a computer that is ready to talk, and says how many ticks its keys need.
-    fn greet(&self, stream: &mut (impl Read + Write), whole: bool) -> std::io::Result<(usize, u64)> {
+    fn greet(&self, stream: &mut (impl Read + Write), whole: bool) -> std::io::Result<(usize, u64, String)> {
         let other = |text: &str| std::io::Error::other(text.to_string());
         if self.busy.load(Ordering::Acquire) {
             stream.write_all(b"{\"error\":\"somebody else plays there already\"}\n")?;
             return Err(other("somebody plays already"));
         }
         let seed = self.seed + 1000 * self.guests.fetch_add(1, Ordering::Relaxed);
-        let list = json!({ "version": version(), "level": self.level, "seed": seed, "game": self.parts[0].len(),
+        let mut saved = self.saved.lock().unwrap().clone();
+        if saved.len() > crate::saved::LONGEST {
+            saved.clear();
+        }
+        let list = json!({ "version": version(), "level": self.level, "seed": seed, "saved": saved, "game": self.parts[0].len(),
             "rules": self.parts[1].len(), "files": self.sizes });
         stream.write_all(format!("{list}\n").as_bytes())?;
         for part in self.parts.iter().filter(|_| whole) {
@@ -304,7 +316,7 @@ impl Offer {
         if last.is_err() {
             self.busy.store(false, Ordering::Release);
         }
-        last.map(|()| (delay, seed))
+        last.map(|()| (delay, seed, saved))
     }
 
     /// Somebody who came to the port. Says who plays now, or nothing when it only wanted a page.
@@ -313,22 +325,22 @@ impl Offer {
         let mut hello = [0; HELLO.len()];
         let mut first = Within(&stream, Instant::now() + HELLO_TIME);
         first.read_exact(&mut hello[..4])?;
-        let (wire, delay, seed): (Box<dyn Wire + Send>, _, _) = if hello[..4] == *b"GET " {
+        let (wire, delay, seed, saved): (Box<dyn Wire + Send>, _, _, _) = if hello[..4] == *b"GET " {
             let Some(mut web) = self.page(&stream)? else { return Ok(None) };
-            let (delay, seed) = self.greet(&mut web, false)?;
+            let (delay, seed, saved) = self.greet(&mut web, false)?;
             web.until = None;
             web.stream.set_nonblocking(true)?;
-            (Box::new(web), delay, seed)
+            (Box::new(web), delay, seed, saved)
         } else {
             first.read_exact(&mut hello[4..])?;
             if hello != HELLO {
                 return Err(std::io::Error::other("it is not smolengine"));
             }
-            let (delay, seed) = self.greet(&mut Within(&stream, Instant::now() + GREETING), true)?;
+            let (delay, seed, saved) = self.greet(&mut Within(&stream, Instant::now() + GREETING), true)?;
             stream.set_nonblocking(true)?;
-            (Box::new(stream), delay, seed)
+            (Box::new(stream), delay, seed, saved)
         };
-        let _ = self.come.send(Guest { wire, delay, seed });
+        let _ = self.come.send(Guest { wire, delay, seed, saved });
         Ok(Some(delay))
     }
 
@@ -407,6 +419,7 @@ pub fn host(
     rules: &str,
     level: Option<&str>,
     seed: u64,
+    saved: &str,
     files: Files,
     mut pages: Vec<(&'static str, Vec<u8>)>,
     say: impl Fn(String) + Send + Sync + 'static,
@@ -423,6 +436,8 @@ pub fn host(
         })
     };
     let mut live = Live::open(json, rules, level, noted)?;
+    live.load(saved);
+    let saved = Arc::new(Mutex::new(crate::saved::text(&live.game, &live.sim.world().game)));
     let used = used.borrow().clone();
     let sizes: BTreeMap<String, usize> = used.iter().map(|(path, bytes)| (path.clone(), bytes.len())).collect();
     if json!(sizes).to_string().len() as u64 > LARGEST_LIST / 2
@@ -447,6 +462,7 @@ pub fn host(
     let offer = Arc::new(Offer {
         level: level.map(str::to_string),
         seed,
+        saved: saved.clone(),
         guests: AtomicU64::new(0),
         parts,
         sizes,
@@ -478,10 +494,10 @@ pub fn host(
             });
         }
     });
-    let door = Door { come: guests, busy, shut, thread: Some(thread), level: live.sim.world().level };
+    let door = Door { come: guests, busy, shut, thread: Some(thread), level: live.sim.world().level, saved };
     let guest = door.come.recv().map_err(|_| one("nobody can come any more".into()))?;
-    let (link, level, seed) = door.seat(guest);
-    live.welcome(link, level, seed);
+    let (link, level, seed, saved) = door.seat(guest);
+    live.welcome(link, level, seed, &saved);
     live.door = Some(door);
     Ok(live)
 }
@@ -527,6 +543,8 @@ pub fn join(address: &str) -> Result<Live, Vec<String>> {
     let unpack = move |path: &str| files.get(path).cloned().ok_or_else(|| "the other computer did not send it".to_string());
     let mut live = Live::open(&game, &rules, list["level"].as_str(), Rc::new(unpack))?;
     live.new_game(list["seed"].as_u64().unwrap_or(1).min(u64::MAX / 2));
+    live.load(list["saved"].as_str().unwrap_or_default());
+    live.lent = true;
     let mut greet = || -> std::io::Result<usize> {
         // Without the reader from above: the keys of the host follow the last answer at once, and it would keep them.
         let (mut asked, mut from) = ([0], Within(&stream, until));

@@ -955,6 +955,11 @@ pub struct Sim {
 }
 
 impl Sim {
+    /// Begins with values from an earlier game, and tells which do not fit. Only before the first tick.
+    pub fn put(&self, saved: &str) -> Vec<String> {
+        crate::saved::put(&self.shared.game, saved, &mut self.shared.world.borrow_mut().game)
+    }
+
     pub fn new(game: &Rc<Game>, seed: u64, level: usize) -> Result<Self, Vec<String>> {
         let shapes = shapes(game);
         let world = World::new(game, &shapes, seed, level).map_err(|e| vec![e])?;

@@ -24,14 +24,18 @@ pub type Texts = (String, String, String);
 /// Gives them, or why they cannot be read.
 pub type Load = Box<dyn Fn() -> Result<Texts, Vec<String>>>;
 
+pub type Keep = Box<dyn Fn(&str)>;
+
 /// Opens the game in a window and returns when it is closed. With `load`, it takes over changed files.
-pub fn run(live: Live, load: Option<Load>) -> Result<(), Vec<String>> {
+/// `keep` is given what the player has reached, whenever that changes.
+pub fn run(live: Live, load: Option<Load>, keep: Option<Keep>) -> Result<(), Vec<String>> {
     let files = load.as_ref().map(|l| l()).transpose()?.unwrap_or_default();
     let mixer = Arc::new(Mutex::new(Mixer::default()));
     let now = Instant::now();
     let mut app = App {
         live,
         load,
+        keep,
         files,
         looked: now,
         before: now,
@@ -64,6 +68,7 @@ type Drawn = (u32, (u32, u32), bool, usize);
 struct App {
     live: Live,
     load: Option<Load>,
+    keep: Option<Keep>,
     files: Texts,
     looked: Instant,
     before: Instant,
@@ -172,11 +177,18 @@ impl App {
     }
 
     /// Takes over the files if they changed.
+    fn keep(&mut self) {
+        if let (Some(keep), Some(saved)) = (&self.keep, self.live.saved()) {
+            keep(&saved);
+        }
+    }
+
     fn look(&mut self) {
         if self.looked.elapsed() < LOOK {
             return;
         }
         self.looked = Instant::now();
+        self.keep();
         // An editor may be writing at this moment. If the files are really gone, the game simply goes on.
         let Some(Ok(files)) = self.load.as_ref().map(|l| l()) else { return };
         if files == self.files {
@@ -317,6 +329,10 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.keep();
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {

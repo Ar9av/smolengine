@@ -569,7 +569,14 @@ try {
   const about = JSON.parse(text());
   document.title = about.name;
   prepare();
+  // A browser may forbid this, and then nothing stays.
+  const shelf = `smolengine ${location.pathname} ${about.name}`;
+  const keep = () => { try { if (engine.saved()) localStorage.setItem(shelf, text()); } catch {} };
   if (about.together) await come();
+  else try { const kept = localStorage.getItem(shelf); if (kept) { give(new TextEncoder().encode(kept)); engine.load(); } } catch {}
+  setInterval(keep, 500);
+  addEventListener('pagehide', keep);
+  document.addEventListener('visibilitychange', keep);
   fingers(about);
   listen(about);
   // Says 'tap' instead of a key, already before the first touch.
