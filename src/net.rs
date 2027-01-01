@@ -550,8 +550,7 @@ pub fn join(address: &str) -> Result<Live, Vec<String>> {
 /// Plays along without a window, with these keys, until the game is over. For a server, a test or an agent. All keys count a
 /// little later than written, by the delay of the link, so that none is lost.
 pub fn play_along(live: &mut Live, keys: &str) -> Result<(), Vec<String>> {
-    let controls: Vec<String> = live.game.controls.iter().map(|c| c.0.clone()).collect();
-    let input = Inputs::parse(keys, &controls.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let input = Inputs::of(&live.game, keys)?;
     while live.sim.world().over.is_none() {
         let tick = live.sim.world().tick;
         if !live.tick(|| input.keys(tick)) {

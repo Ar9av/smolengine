@@ -410,6 +410,66 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let hit = c.world.borrow().ray(&c.game, &c.shapes, m.0, way);
         Ok(hit.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
     });
+    // Each of these takes 2 at its end for the second player.
+    let second = |player: i64| -> Res<usize> {
+        if let 1 | 2 = player { Ok(player as usize - 1) } else { Err(format!("there are players 1 and 2, not {player}").into()) }
+    };
+    let aim = |c: &Shared, m: Me, player: usize| {
+        let mut w = c.world.borrow_mut();
+        if let Some([turn, _]) = w.aimed_from(&c.game, w.things[m.0].at, player) {
+            (w.things[m.0].turn, w.things[m.0].rot) = (turn, None);
+        }
+    };
+    let c = s.clone();
+    e.register_fn("aim", move |m: Me| aim(&c, m, 0));
+    let c = s.clone();
+    e.register_fn("aim", move |m: Me, player: i64| -> Res<()> {
+        aim(&c, m, second(player)?);
+        Ok(())
+    });
+    let spot = |c: &Shared, player: usize| {
+        // Each thing is asked, as for a ray.
+        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64);
+        c.world.borrow().spot(&c.game, &c.shapes, player)
+    };
+    let aimed =
+        move |c: &Shared, player: usize| spot(c, player).and_then(|s| s.1).map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i)));
+    let c = s.clone();
+    e.register_fn("aimed", move || aimed(&c, 0));
+    let c = s.clone();
+    e.register_fn("aimed", move |player: i64| -> Res<Dynamic> { Ok(aimed(&c, second(player)?)) });
+    // Nobody has pointed yet: straight ahead.
+    let place = move |c: &Shared, player: usize| -> [f32; 3] {
+        let ahead = |w: &World| {
+            let me = w.followed(&c.game, player).or_else(|| w.player(&c.game));
+            me.map_or([0.0; 3], |t| {
+                (rapier3d::math::Vector::from(t.at) + crate::aim::way([t.turn, 0.0]) * rapier3d::math::Vector::Z * 10.0).into()
+            })
+        };
+        spot(c, player).map_or_else(|| ahead(&c.world.borrow()), |s| s.0)
+    };
+    let map = |at: [f32; 3]| -> rhai::Map {
+        ["x", "y", "z"].into_iter().zip(at).map(|(n, v)| (n.into(), f64::from(v).into())).collect()
+    };
+    let c = s.clone();
+    e.register_fn("spot", move || map(place(&c, 0)));
+    let c = s.clone();
+    e.register_fn("spot", move |player: i64| -> Res<rhai::Map> { Ok(map(place(&c, second(player)?))) });
+    let shoot = move |c: &Shared, m: Me, speed: Dynamic, player: usize| -> Res<()> {
+        let speed = within("shoot", &speed, 0.0, 1000.0)?;
+        let kind = &c.game.kinds[c.world.borrow().things[m.0].kind];
+        if kind.body == Body::Fixed {
+            return Err(format!("{} cannot fly: its body is \"fixed\"", kind.name).into());
+        }
+        c.world.borrow_mut().things[m.0].shot = true;
+        let to = place(c, player);
+        c.world.borrow_mut().throw(m.0, to, speed);
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("shoot", move |m: Me, speed: Dynamic| shoot(&c, m, speed, 0));
+    let c = s.clone();
+    e.register_fn("shoot", move |m: Me, speed: Dynamic, player: i64| shoot(&c, m, speed, second(player)?));
     let c = s.clone();
     e.register_fn("height", move |x: Dynamic, z: Dynamic| -> Res<Dynamic> {
         c.steps.set(c.steps.get() + c.world.borrow().hills() as u64 / 8);
@@ -947,12 +1007,16 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 40] = [
+const CALLS: [(&str, &str, &[Names]); 44] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
     ("leap", "leap(1.6)", &[Any]),
     ("ray", "ray(me, 0, -2, 0)", &[Any, Any, Any, Any]),
+    ("aim", "aim(me)", &[Any, Any]),
+    ("aimed", "aimed()", &[Any]),
+    ("spot", "spot()", &[Any]),
+    ("shoot", "shoot(thing, 30)", &[Any, Any, Any]),
     ("height", "height(me.x, me.z)", &[Any, Any]),
     ("ahead", "ahead(me, 5)", &[Any, Any]),
     ("join", "join(me, other, \"hinge y\", x, y, z)", &[Any, Any, Any, Any, Any, Any]),
@@ -1240,8 +1304,9 @@ impl Reading<'_> {
             }
             return;
         };
-        // These can also be called with one value less, and a joint without a place.
-        let shorter = ["look", "win", "act", "sees"].contains(&name) && given + 1 == args.len() || name == "join" && given == 3;
+        // These can also be called with one value less, and a joint without a place. The last one of aiming is the player.
+        let shorter = ["look", "win", "act", "sees", "aim", "aimed", "spot", "shoot"].contains(&name) && given + 1 == args.len()
+            || name == "join" && given == 3;
         if args.len() != given && !shorter {
             // Lists have their own `remove` and `all`, which take more.
             if !in_language(name) || given < args.len() {

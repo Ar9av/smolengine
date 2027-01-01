@@ -3,7 +3,8 @@
 //! A hold covers its first tick and stops just before its last. Holds that meet are one long press.
 //! Without a start, a step begins when all steps before it are over: `hold right 2s; wait 1s; hold up,left 90; tap jump`.
 
-use crate::world::unknown;
+use crate::aim::Aim;
+use crate::world::{Game, unknown};
 use std::collections::BTreeSet;
 
 pub const TICKS_PER_SECOND: u32 = 60;
@@ -13,7 +14,22 @@ pub const TICKS_PER_SECOND: u32 = 60;
 pub struct Keys {
     pub held: Vec<String>,
     pub pressed: Vec<String>,
+    /// Where each of two players points from now on. None: there, where it was before.
+    pub aim: [Option<Aim>; 2],
 }
+
+impl Keys {
+    /// From names as in a search: controls, and `aim ghost`.
+    pub fn of(game: &Game, all: &[String], before: &[String]) -> Self {
+        let held: Vec<String> = all.iter().filter(|k| !k.starts_with(AIM)).cloned().collect();
+        let pressed = held.iter().filter(|k| !before.contains(k)).cloned().collect();
+        let aim = all.iter().find_map(|k| game.kind(k.strip_prefix(AIM)?)).map(Aim::Kind);
+        Self { held, pressed, aim: [aim, None] }
+    }
+}
+
+/// What begins a step that points at something.
+pub const AIM: &str = "aim ";
 
 #[derive(Clone, Debug, PartialEq)]
 struct Span {
@@ -25,15 +41,43 @@ struct Span {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Inputs {
     spans: Vec<Span>,
+    /// From which tick on which player points where. The world remembers it.
+    aims: Vec<(u32, usize, Aim)>,
     /// The first tick after which nothing is held or waited for.
     end: u32,
 }
 
 impl Inputs {
-    /// Reads a script, or returns every mistake in it at once.
+    /// Reads a script for a game, or returns every mistake in it at once.
+    pub fn of(game: &Game, script: &str) -> Result<Self, Vec<String>> {
+        let actions: Vec<&str> = game.controls.iter().map(|c| c.0.as_str()).collect();
+        let all = Self::read(script, &actions, &game.kind_names().collect::<Vec<_>>())?;
+        if !all.aims.is_empty() && !game.aims {
+            return Err(vec![
+                "`aim` does nothing in this game: no rule uses aim(me), aimed(), spot() or shoot(thing, speed)".into(),
+            ]);
+        }
+        Ok(all)
+    }
+
+    /// The same without a game.
     pub fn parse(script: &str, actions: &[&str]) -> Result<Self, Vec<String>> {
+        Self::read(script, actions, &[])
+    }
+
+    fn read(script: &str, actions: &[&str], kinds: &[&str]) -> Result<Self, Vec<String>> {
         let (mut all, mut taps, mut errors) = (Self::default(), Vec::new(), Vec::new());
         for step in script.split([';', '\n']).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(aim) = parse_aim(step, kinds, all.end) {
+                match aim {
+                    Ok(aim) => {
+                        all.end = all.end.max(aim.0);
+                        all.aims.push(aim);
+                    }
+                    Err(e) => errors.push(format!("`{step}`: {e}")),
+                }
+                continue;
+            }
             match parse_step(step, actions, all.end) {
                 Ok((names, from, to)) => {
                     all.end = all.end.max(to);
@@ -70,7 +114,8 @@ impl Inputs {
         let mut held: Vec<String> =
             self.spans.iter().filter(|s| (s.from..s.to).contains(&tick)).map(|s| s.action.clone()).collect();
         held.dedup();
-        Keys { pressed: held.iter().filter(|a| self.pressed(a, tick)).cloned().collect(), held }
+        let aim = [0, 1].map(|player| self.aims.iter().rev().find(|a| a.1 == player && a.0 == tick).map(|a| a.2));
+        Keys { pressed: held.iter().filter(|a| self.pressed(a, tick)).cloned().collect(), held, aim }
     }
 
     pub fn end(&self) -> u32 {
@@ -81,6 +126,29 @@ impl Inputs {
     pub fn changes(&self) -> BTreeSet<u32> {
         self.spans.iter().flat_map(|s| [s.from, s.to]).collect()
     }
+}
+
+/// A step like `aim ghost`, `aim 3,0,-5 45` or, for the second player, `aim2 ghost`. None: it is another step.
+fn parse_aim(step: &str, kinds: &[&str], now: u32) -> Option<Result<(u32, usize, Aim), String>> {
+    let words: Vec<&str> = step.split_whitespace().collect();
+    let player = ["aim", "aim2"].iter().position(|w| words.first() == Some(w))?;
+    let (at, when) = match words[1..] {
+        [at] => (at, None),
+        [at, when] => (at, Some(when)),
+        _ => return Some(Err("write `aim <kind>` or `aim <x>,<y>,<z>`, and a tick after it if it is not now".into())),
+    };
+    let place = || -> Option<[f32; 3]> {
+        let all: Vec<f32> = at.split(',').map(|n| n.parse().ok().filter(|n: &f32| n.abs() <= 1e6)).collect::<Option<_>>()?;
+        all.try_into().ok()
+    };
+    let aim = match kinds.iter().position(|k| *k == at) {
+        Some(kind) => Ok(Aim::Kind(kind)),
+        None if at.contains(',') => {
+            place().map(Aim::place).ok_or_else(|| format!("\"{at}\" is no place, write three numbers like 3,0,-5"))
+        }
+        None => Err(format!("{}, or a place like 3,0,-5", unknown("kind", at, kinds.iter().copied()))),
+    };
+    Some(aim.and_then(|aim| Ok((when.map_or(Ok(now), ticks)?, player, aim))))
 }
 
 /// The controls of a step, its first tick and the one after its last. `now` is when the steps before it are over.
@@ -119,7 +187,7 @@ fn parse_step<'a>(step: &'a str, actions: &[&str], now: u32) -> Result<(Vec<&'a 
             let a = if b.ends_with('s') && !a.ends_with('s') { format!("{a}s") } else { a.to_string() };
             (ticks(&a)?, ticks(b)?)
         }
-        _ => return Err(unknown("step", verb, ["hold", "tap", "wait"])),
+        _ => return Err(unknown("step", verb, ["hold", "tap", "wait", "aim"])),
     };
     if from >= to {
         return Err(format!("the range is empty: it runs from tick {from} to tick {to}"));

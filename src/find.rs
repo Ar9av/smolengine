@@ -1,11 +1,11 @@
 //! Searches for keys that make something true. It tries keys on copies of the world and always continues from the
 //! situation it has tried least, so it soon gets from "carries a crystal" to "delivered it". Nothing in it is random.
 
-use crate::play::{Inputs, Keys};
+use crate::play::{AIM, Inputs, Keys};
 use crate::rules::GONE;
 use crate::run::{LONGEST, Play, level, play, question, seconds};
 use crate::sim::{Over, Sim, Thing, World, hash};
-use crate::world::{Body, Game, Value};
+use crate::world::{Body, Game, Kind, Value};
 use rhai::AST;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -29,6 +29,9 @@ const NEAR: f32 = 5.0;
 const BLOCK: f32 = 2.5;
 /// Ticks between two looks at the world. When every place has been tried, it looks closer and also counts time as a place.
 const LOOKS: [(u32, Option<u32>); 3] = [(24, None), (12, Some(120)), (6, Some(60))];
+
+/// Kinds of things to point at.
+const MOST_AIMS: usize = 6;
 
 /// What to look for.
 #[derive(Clone, Debug, Default)]
@@ -73,7 +76,7 @@ pub fn find(game: &Rc<Game>, search: &Search) -> Result<Found, Vec<String>> {
     let mut s = Searcher {
         sim,
         stay,
-        combos: combos(&controls),
+        combos: [combos(&controls), aims(game, &controls, &search.goals)].concat(),
         most: search.most.unwrap_or(MOST_TRIED),
         tried: 0,
         began: Instant::now(),
@@ -226,6 +229,29 @@ fn combos(controls: &[&str]) -> Vec<Vec<String>> {
     all
 }
 
+/// Pointing at the kinds that matter, alone and with each control.
+fn aims(game: &Game, controls: &[&str], goals: &[String]) -> Vec<Vec<String>> {
+    let asked = |k: &Kind| goals.iter().any(|g| words(g).any(|w| w == k.name));
+    let named = |k: &Kind| [format!("fn {}_", k.name), format!("\"{}\"", k.name)].iter().any(|n| game.rules.contains(n));
+    let placed = |k: &Kind| game.levels.iter().any(|l| l.1.iter().any(|p| game.kinds[p.kind].name == k.name));
+    let player =
+        |i: usize| game.look.follow.contains(&Some(i)) || game.kinds[i].body == Body::Character && game.kinds[i].name == "player";
+    let kinds = game
+        .kinds
+        .iter()
+        .enumerate()
+        .filter(|(i, k)| game.aims && !player(*i) && k.shape.is_some() && k.body != Body::None && (asked(k) || named(k)));
+    let mut kinds: Vec<&Kind> = kinds.map(|k| k.1).collect();
+    kinds.sort_by_key(|k| (!asked(k), !placed(k)));
+    let with = |k: &&Kind| {
+        let aim = format!("{AIM}{}", k.name);
+        std::iter::once(vec![aim.clone()])
+            .chain(controls.iter().map(move |c| vec![aim.clone(), c.to_string()]))
+            .collect::<Vec<_>>()
+    };
+    kinds.iter().take(MOST_AIMS).flat_map(with).collect()
+}
+
 /// The route as a text that `play` reads.
 fn write(from: &str, route: &Route) -> String {
     let mut joined: Route = Vec::new();
@@ -235,8 +261,12 @@ fn write(from: &str, route: &Route) -> String {
             _ => joined.push((keys.clone(), *ticks)),
         }
     }
-    let steps =
-        joined.iter().map(|(keys, n)| if keys.is_empty() { format!("wait {n}") } else { format!("hold {} {n}", keys.join(",")) });
+    let steps = joined.iter().flat_map(|(keys, n)| {
+        let (aims, held): (Vec<&String>, Vec<&String>) = keys.iter().partition(|k| k.starts_with(AIM));
+        let held = held.into_iter().map(String::as_str).collect::<Vec<_>>().join(",");
+        let last = if held.is_empty() { format!("wait {n}") } else { format!("hold {held} {n}") };
+        aims.into_iter().cloned().chain([last])
+    });
     Some(from.trim().trim_end_matches(';').to_string())
         .filter(|f| !f.is_empty())
         .into_iter()
@@ -421,11 +451,10 @@ struct Searcher {
 
 impl Searcher {
     fn tick(&mut self, held: &[String], before: &[String], goal: &AST) -> After {
-        let pressed = held.iter().filter(|k| !before.contains(k)).cloned().collect();
         self.tried += 1;
         // Those of other routes.
         self.sim.shared.events.borrow_mut().clear();
-        let failed = self.sim.step(Keys { held: held.to_vec(), pressed });
+        let failed = self.sim.step(Keys::of(&self.sim.shared.game, held, before));
         let (steps, most) = (self.sim.shared.steps.get(), self.sim.shared.game.budget.script);
         let heavy = || format!("{steps} script steps in one tick, over the limit of {most} (budget.script in game.json)");
         if let Err(e) = failed.and_then(|()| if steps > most { Err(heavy()) } else { Ok(()) }) {
@@ -655,9 +684,8 @@ impl Searcher {
             let mut before = held.to_vec();
             for _ in 0..look {
                 // The goal does not matter here: the search tries the same again.
-                let pressed = keys.iter().filter(|k| !before.contains(k)).cloned().collect();
                 self.tried += 1;
-                if self.sim.step(Keys { held: keys.clone(), pressed }).is_err() {
+                if self.sim.step(Keys::of(&game, &keys, &before)).is_err() {
                     break;
                 }
                 before.clone_from(&keys);
@@ -692,7 +720,10 @@ impl Searcher {
         // Other keys, other values.
         seen.counting.extend(turns.into_iter().filter(|t| t.1.len() > 1).map(|t| t.0));
         let place = |n: usize| seen.me.and_then(|me| ends[n].get(&me.0).copied());
-        let moves = |key: &String| (0..ends.len()).any(|n| self.combos[n] == [key.clone()] && place(n) != place(0));
+        // Pointing somewhere moves nothing, but it can decide where the keys lead.
+        let moves = |key: &String| {
+            key.starts_with(AIM) || (0..ends.len()).any(|n| self.combos[n] == [key.clone()] && place(n) != place(0))
+        };
         let walking = self.combos.iter().filter(|c| c.iter().all(moves)).cloned().collect();
         (if far > 0.1 { (far * 0.9).min(4.0) } else { 1.0 }, walking)
     }

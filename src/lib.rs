@@ -1,4 +1,5 @@
 //! Smolengine: a tiny, agent-native 3D game engine.
+pub mod aim;
 pub mod audio;
 pub mod bounce;
 pub mod describe;

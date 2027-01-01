@@ -263,8 +263,7 @@ pub fn play(game: &Rc<Game>, play: &Play) -> Result<Report, Vec<String>> {
 
 /// The same, and shows the world to `see` at the start and after each tick.
 pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> Result<Report, Vec<String>> {
-    let actions: Vec<&str> = game.controls.iter().map(|c| c.0.as_str()).collect();
-    let input = Inputs::parse(&play.input, &actions)?;
+    let input = Inputs::of(game, &play.input)?;
     let sim = Sim::new(game, play.seed, level(game, play.level.as_deref())?)?;
     let ask = |what: &str, text: &String| question(&sim, text).map_err(|e| vec![format!("{what}: {e}")]);
     let until = play.until.iter().map(|text| ask("until", text)).collect::<Result<Vec<_>, _>>()?;

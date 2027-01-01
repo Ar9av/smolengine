@@ -28,8 +28,7 @@ fn rounded(value: &str, by: f64) -> String {
 /// Plays again for `ticks` ticks and looks at `text`, such as `score` or `player.x`, after every rule and every move.
 pub fn why(game: &Rc<Game>, play: &Play, ticks: u32, text: &str) -> Result<Vec<String>, Vec<String>> {
     let fail = |e: String| vec![format!("why: {e}")];
-    let actions: Vec<&str> = game.controls.iter().map(|c| c.0.as_str()).collect();
-    let input = Inputs::parse(&play.input, &actions)?;
+    let input = Inputs::of(game, &play.input)?;
     let sim = Sim::new(game, play.seed, level(game, play.level.as_deref())?)?;
     let question = question(&sim, text).map_err(fail)?;
     let start = sim.rules.watch(question).map_err(fail)?;

@@ -2,6 +2,7 @@
 //! works out the world by itself. Nobody can see another world than the other: the slower one is waited for.
 //! What carries the lines is not known here, so a browser runs the same code: see src/net.rs and web/player.rs.
 
+use crate::aim::Aim;
 use crate::play::Keys;
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -22,6 +23,7 @@ const SILENCE: f64 = 2.0;
 #[allow(long_running_const_eval)]
 const STAMP: u32 = stamp(&[
     include_bytes!("sim.rs"),
+    include_bytes!("aim.rs"),
     include_bytes!("rules.rs"),
     include_bytes!("world.rs"),
     include_bytes!("mesh.rs"),
@@ -82,6 +84,27 @@ pub trait Wire: Read + Write {
 /// Stands between the controls when somebody starts the game again. No control can have this name.
 const AGAIN: &str = "!";
 
+/// Where a player points, among the controls: @ for the first player and & for the second, then a place or the number of a kind.
+const POINTS: [char; 2] = ['@', '&'];
+
+fn aim_text(player: usize, aim: Aim) -> String {
+    match aim {
+        Aim::Place([x, y, z]) => format!("{}{x}:{y}:{z}", POINTS[player]),
+        Aim::Kind(kind) => format!("{}{kind}", POINTS[player]),
+    }
+}
+
+fn read_aim(text: &str) -> Option<(usize, Aim)> {
+    let player = POINTS.iter().position(|p| text.starts_with(*p))?;
+    let numbers: Vec<i32> = text[1..].split(':').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    let aim = match numbers[..] {
+        [x, y, z] => Aim::Place([x, y, z].map(|n| n.clamp(-100_000_000, 100_000_000))),
+        [kind] => Aim::Kind(usize::try_from(kind).ok()?),
+        _ => return None,
+    };
+    Some((player, aim))
+}
+
 /// The controls that are down in one tick, those that went down in it with a + before them, and now and then what the world
 /// looks like.
 type Turn = (Vec<String>, u64);
@@ -96,7 +119,7 @@ pub struct Link {
     /// In ticks.
     pub delay: usize,
     /// This computer came to the other one, so its player is the second.
-    second: bool,
+    pub second: bool,
     /// When the other computer was last heard, in seconds. A network that fails says nothing.
     heard: f64,
     /// When this side last looked. While it stood still, it could not hear anything.
@@ -148,6 +171,9 @@ impl Link {
             let keys = keys();
             let pressed = keys.pressed.iter().filter_map(own).map(|p| format!("+{p}"));
             let mut held: Vec<String> = keys.held.iter().filter_map(own).chain(pressed).collect();
+            let me = usize::from(self.second);
+            // In a script, the one who points is the first player of its own computer.
+            held.extend(keys.aim[me].or(keys.aim[0]).map(|aim| aim_text(me, aim)));
             held.extend(std::mem::take(&mut self.again).then(|| AGAIN.to_string()));
             let seen = if self.turns.is_multiple_of(COMPARE) { world() } else { 0 };
             self.turns += 1;
@@ -173,8 +199,10 @@ impl Link {
             return Ok(Next::Again);
         }
         let pressed = held.iter().filter_map(|h| h.strip_prefix('+')).map(str::to_string).collect();
-        held.retain(|h| !h.starts_with('+'));
-        Ok(Next::Step(Keys { held, pressed }))
+        let mut aim = [None; 2];
+        held.iter().filter_map(|h| read_aim(h)).for_each(|(player, a)| aim[player] = Some(a));
+        held.retain(|h| !h.starts_with('+') && !h.starts_with(POINTS));
+        Ok(Next::Step(Keys { held, pressed, aim }))
     }
 
     fn left(&self) -> String {

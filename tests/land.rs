@@ -114,7 +114,7 @@ fn the_camera_goes_with_who_it_follows() {
         let s = Sim::new(&Rc::new(open(&look, r#""x": {}"#, r#"{ "kind": "x", "at": [5, 5] }"#, WALK).unwrap()), 1, 0).unwrap();
         run(&s, "hold right 0-90", 200);
         let w = s.world();
-        let (eye, target) = camera(&s.shared.game, &w);
+        let (eye, target) = camera(&s.shared.game, &w, 0, None);
         let way = target - eye;
         assert!((w.things[1].turn - 90.0).abs() < 2.0);
         assert!(way.x > way.z.abs() * 20.0, "{view} looks along {way}");

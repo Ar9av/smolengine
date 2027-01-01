@@ -1,6 +1,7 @@
 //! Works out what to draw: numbers for a graphics card, without one. The window and the browser draw the same numbers.
 //! It only reads the world, so looking at a game cannot change how it goes.
 
+use crate::aim::{self, Aim};
 use crate::bounce::Bounce;
 use crate::figure::MOST_KINDS;
 use crate::land::SQUARE;
@@ -58,6 +59,10 @@ pub struct Extra {
     pub after: u32,
     /// One more line under the end of the game.
     pub note: String,
+    /// Who looks: 0, or 1 for the second player.
+    pub player: usize,
+    /// Which way, in degrees, when that is already known before the next tick.
+    pub look: Option<[f32; 2]>,
 }
 
 /// How far the camera is moved by a shake.
@@ -91,10 +96,16 @@ fn sparks((from, at, _): (u32, [f32; 3], usize), now: u32) -> impl Iterator<Item
 }
 
 /// The eye and the point it looks at. A pure function of the world: a replay is filmed the same way.
-pub fn camera(game: &Game, w: &World) -> (Vec3, Vec3) {
-    if let Some(t) = w.followed(game) {
+pub fn camera(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> (Vec3, Vec3) {
+    if let Some(t) = w.followed(game, player) {
         let at = Vec3::from(t.at);
-        let turn = Rotation::from_rotation_y(w.show.turn.unwrap_or(t.turn).to_radians());
+        let turned = w.show.turn[player].unwrap_or(t.turn);
+        if game.aims && game.look.view != View::Fixed {
+            let look = look.unwrap_or([turned, w.show.tilt[player].unwrap_or(0.0)]);
+            let eye = w.eye(game, t, look);
+            return (eye, eye + aim::way(look) * Vec3::Z * 10.0);
+        }
+        let turn = Rotation::from_rotation_y(turned.to_radians());
         // Things look toward +z, so what is behind them is the other way.
         let seen_from = |p: [f32; 3]| turn * (Vec3::from(p) * Vec3::new(-1.0, 1.0, -1.0));
         // Never inside of a hill.
@@ -298,7 +309,7 @@ impl Picture {
         }
         let size = (size.0.max(1), size.1.max(1));
         let now = w.tick + extra.after;
-        let (eye, target) = camera(game, w);
+        let (eye, target) = camera(game, w, extra.player, extra.look);
         let (eye, target) = (eye + shaken(w, now), target + shaken(w, now));
         let view = view(eye, target, size);
 
@@ -313,7 +324,7 @@ impl Picture {
         // Shadows from far away count too, where there are any.
         let far_sun = if globals.look[2] > 0.0 { globals.sun_far } else { globals.sun_view };
         let seen = many(game).then(|| Seen::new(eye, view, far_sun));
-        let me = w.followed(game).filter(|_| game.look.view != View::Fixed);
+        let me = w.followed(game, extra.player).filter(|_| game.look.view != View::Fixed);
         // What is drawn between the camera and what it follows turns see-through. But who is in a house wants to see it.
         let covers = |t: &Thing| {
             me.filter(|me| me.id != t.id && game.kinds[t.kind].land.is_none()).is_some_and(|me| {
@@ -617,6 +628,21 @@ fn places(game: &Game, w: &World, size: (u32, u32), caption: bool) -> Vec<Option
     all
 }
 
+/// Where a player points whose pointer is at this pixel, when the camera does not turn with the player.
+pub fn pointed(game: &Game, shapes: &crate::sim::Shapes, w: &World, size: (u32, u32), (x, y): (f32, f32), player: usize) -> Aim {
+    let (eye, target) = camera(game, w, player, None);
+    let back = view(eye, target, size).inverse();
+    let on_screen = Vec3::new(x / size.0 as f32 * 2.0 - 1.0, 1.0 - y / size.1 as f32 * 2.0, 0.5);
+    let way = (back.project_point3(on_screen) - eye).normalize_or(Vec3::NEG_Y) * 2000.0;
+    if let Some((_, part)) = w.first_on(game, shapes, eye, way, None) {
+        return Aim::place((eye + way * part).into());
+    }
+    // Beside everything: as high as the player is.
+    let high = w.followed(game, player).or_else(|| w.player(game)).map_or(0.0, |t| t.at[1]);
+    let part = Some((high - eye.y) / way.y).filter(|p| (0.0..1.0).contains(p)).unwrap_or(0.05);
+    Aim::place((eye + way * part).into())
+}
+
 /// The control whose button is at this pixel.
 pub fn button_at(game: &Game, w: &World, size: (u32, u32), (x, y): (f32, f32)) -> Option<usize> {
     let all = game.hud.iter().zip(places(game, w, size, false));
@@ -654,6 +680,17 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
             if full > 0.0 {
                 flat.round([x, y, (BAR * full).max(6.0) * d, 6.0 * d], 3.0 * d, color);
             }
+        }
+    }
+    if game.aims && game.look.view != View::Fixed && w.over.is_none() && !extra.paused && w.followed(game, extra.player).is_some()
+    {
+        // What is in the middle is what the player points at.
+        for [x, y] in
+            [[wide, high], [wide + 9.0 * d, high], [wide - 9.0 * d, high], [wide, high + 9.0 * d], [wide, high - 9.0 * d]]
+        {
+            let at = |n: f32| (n / 2.0 - d / 2.0).round();
+            flat.rect(at(x) - 1.0, at(y) - 1.0, d + 2.0, d + 2.0, [0.0, 0.0, 0.0, 0.35]);
+            flat.rect(at(x), at(y), d, d, [1.0, 1.0, 1.0, 0.9]);
         }
     }
     if !extra.labels {

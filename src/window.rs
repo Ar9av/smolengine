@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wgpu::CurrentSurfaceTexture::{Lost, Occluded, Outdated, Suboptimal, Success, Timeout, Validation};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 /// How often the files are read to see whether they changed.
 const LOOK: Duration = Duration::from_millis(250);
@@ -43,6 +43,7 @@ pub fn run(live: Live, load: Option<Load>) -> Result<(), Vec<String>> {
         mixer,
         speaking: false,
         mouse: (0.0, 0.0),
+        caught: false,
     };
     app.load_sounds();
     let events = EventLoop::new().map_err(|e| vec![format!("cannot open a window: {e}")])?;
@@ -77,7 +78,12 @@ struct App {
     /// Whether the loudspeakers were asked for.
     speaking: bool,
     mouse: (f32, f32),
+    /// The mouse turns the player, and the pointer is hidden.
+    caught: bool,
 }
+
+/// How far one turns when the mouse moves by one dot, in degrees.
+const TURN: f32 = 0.12;
 
 /// The names of `controls` in game.json: `KeyA` is `A`, `ArrowLeft` is `Left`, and both shift keys are `Shift`.
 fn name(code: KeyCode) -> String {
@@ -139,6 +145,8 @@ impl Screen {
                 paused: live.paused,
                 after: live.after,
                 note: live.note.clone(),
+                player: live.player(),
+                look: live.looked(),
                 ..Extra::default()
             };
             self.renderer.draw(&live.game, &live.sim.world(), (self.config.width, self.config.height), &extra);
@@ -210,9 +218,27 @@ impl App {
         }
     }
 
+    /// Hides the pointer and keeps it in the window while the mouse turns the player, or gives it back.
+    fn catch(&mut self, wanted: bool) {
+        let (Some(s), wanted) = (&self.screen, wanted && self.live.steers()) else { return };
+        if wanted == self.caught {
+            return;
+        }
+        // Each system can do only one of the two.
+        let held =
+            || s.window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| s.window.set_cursor_grab(CursorGrabMode::Confined));
+        self.caught = wanted && held().is_ok();
+        if !self.caught {
+            let _ = s.window.set_cursor_grab(CursorGrabMode::None);
+        }
+        s.window.set_cursor_visible(!self.caught);
+    }
+
     fn frame(&mut self, events: &ActiveEventLoop) {
         self.look();
         self.pass();
+        // After the end and in a pause, the pointer is free.
+        self.catch(self.caught);
         let alarm = self.live.alarm().len();
         let now = self.screen.as_ref().map(|s| (self.live.moment(), (s.config.width, s.config.height), self.labels, alarm));
         let new = now != self.drawn;
@@ -245,15 +271,35 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(_) => self.screen.iter_mut().for_each(Screen::resize),
-            WindowEvent::Focused(false) => self.live.let_go(),
-            WindowEvent::CursorMoved { position, .. } => self.mouse = (position.x as f32, position.y as f32),
+            WindowEvent::Focused(false) => {
+                self.live.let_go();
+                self.catch(false);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = (position.x as f32, position.y as f32);
+                if let Some(s) = &self.screen {
+                    self.live.point(self.mouse, (s.config.width, s.config.height));
+                }
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
+                self.live.key("MouseRight", state == ElementState::Pressed);
+            }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                let down = self.screen.as_ref().filter(|_| state == ElementState::Pressed);
+                let down = self.screen.as_ref().filter(|_| state == ElementState::Pressed && !self.caught);
                 let hit = down.and_then(|s| {
                     let size = (s.config.width, s.config.height);
                     button_at(&self.live.game, &self.live.sim.world(), size, self.mouse)
                 });
                 self.live.click(0, hit);
+                if hit.is_none() {
+                    // What ends a pause does not fire.
+                    if state == ElementState::Pressed && self.live.paused {
+                        self.live.toggle_pause();
+                    } else {
+                        self.live.key("Mouse", state == ElementState::Pressed);
+                    }
+                    self.catch(state == ElementState::Pressed || self.caught);
+                }
             }
             WindowEvent::RedrawRequested => self.frame(events),
             WindowEvent::KeyboardInput {
@@ -270,6 +316,12 @@ impl ApplicationHandler for App {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let (DeviceEvent::MouseMotion { delta: (x, y) }, true) = (event, self.caught) {
+            self.live.steer(x as f32 * TURN, -y as f32 * TURN);
         }
     }
 

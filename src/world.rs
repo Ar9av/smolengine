@@ -206,7 +206,8 @@ pub struct Look {
     pub fog: f32,
     /// Where the camera is, seen from what it follows.
     pub camera: Option<[f32; 3]>,
-    pub follow: Option<usize>,
+    /// For the first and the second player.
+    pub follow: [Option<usize>; 2],
     pub view: View,
     pub weather: Weather,
     /// A sky with clouds, and light and colors as on film.
@@ -289,6 +290,8 @@ pub struct Game {
     pub notes: Vec<String>,
     /// The text of `game.rhai`.
     pub rules: String,
+    /// Whether the rules ask where a player points.
+    pub aims: bool,
 }
 
 /// What every thing has, on top of its declared fields.
@@ -299,7 +302,8 @@ const PATTERNS: [&str; 12] =
     ["bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water", "grain", "cracks", "shingles", "land"];
 /// The pattern of the first texture, as in shader.wgsl.
 pub(crate) const TEXTURES: f32 = 100.0;
-const NAMED_KEYS: [&str; 11] = ["Space", "Enter", "Tab", "Escape", "Shift", "Control", "Alt", "Left", "Right", "Up", "Down"];
+const NAMED_KEYS: [&str; 13] =
+    ["Space", "Enter", "Tab", "Escape", "Shift", "Control", "Alt", "Left", "Right", "Up", "Down", "Mouse", "MouseRight"];
 
 impl Game {
     pub fn parse(json: &str, rules: &str) -> Result<Self, Vec<String>> {
@@ -309,7 +313,7 @@ impl Game {
     /// The same for a game that has files in its folder.
     pub fn open(json: &str, rules: &str, load: Load) -> Result<Self, Vec<String>> {
         let (mut r, root) = Reader::open("game.json", json)?;
-        let game = Self { rules: rules.to_string(), ..r.game(&root, load) };
+        let game = Self { rules: rules.to_string(), aims: crate::aim::asks(rules), ..r.game(&root, load) };
         r.finish(game)
     }
 
@@ -905,6 +909,7 @@ impl Reader {
             end,
             notes: std::mem::take(&mut self.notes),
             rules: String::new(),
+            aims: false,
         }
     }
 
@@ -950,14 +955,23 @@ impl Reader {
         };
         let sun = away("sun", "the sunlight comes from, like [-1, 2, 1]").unwrap_or([-1.0, 2.0, 1.0]);
         let camera = away("camera", "the camera is, seen from what it follows, like [0, 4, 14]");
-        let follow = get("follow").and_then(|f| {
+        // One kind, or a list with one for each of two players.
+        let follows = match get("follow") {
+            Some(f) if f.is_array() => self.list("look.follow", Some(f)),
+            Some(f) => std::slice::from_ref(f),
+            None => &[],
+        };
+        if follows.len() > 2 {
+            self.say("look.follow", "is one kind, or a list of two: what the camera of each player follows");
+        }
+        let mut follow = [None; 2];
+        for (to, f) in follow.iter_mut().zip(follows) {
             let name = self.text("look.follow", Some(f));
-            let found = kinds.iter().position(|k| k.name == name);
-            if found.is_none() && !name.is_empty() {
+            *to = kinds.iter().position(|k| k.name == name);
+            if to.is_none() && !name.is_empty() {
                 self.say("look.follow", unknown("kind", name, kinds.iter().map(|k| k.name.as_str())));
             }
-            found
-        });
+        }
         Look {
             sun,
             sunlight: self.color("look.sunlight", get("sunlight")).unwrap_or(0xfffaef),

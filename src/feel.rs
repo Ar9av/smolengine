@@ -29,7 +29,7 @@ fn differ(a: &Sim, b: &Sim) -> bool {
     let noticed = |s: &Sim| -> Vec<Event> {
         s.shared.events.borrow().iter().filter(|e| effect(game, &e.what).is_some()).cloned().collect()
     };
-    let seen = |k: usize| seen_at_all(game, k) || game.look.follow == Some(k);
+    let seen = |k: usize| seen_at_all(game, k) || game.look.follow.contains(&Some(k));
     let shown =
         |w: &crate::sim::World| w.things.iter().filter(|t| seen(t.kind)).map(|t| (t.id, t.at, t.turn)).collect::<Vec<_>>();
     let (p, q) = (shown(&v), shown(&w));
@@ -68,8 +68,7 @@ fn is_clock(ticks: &[u32], all: u32) -> bool {
 
 /// Plays again for `ticks` ticks. Each press is also tried without it, so what differs can only come from the press.
 pub fn feel(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec<String>> {
-    let actions: Vec<&str> = game.controls.iter().map(|c| c.0.as_str()).collect();
-    let input = Inputs::parse(&play.input, &actions)?;
+    let input = Inputs::of(game, &play.input)?;
     let start = level(game, play.level.as_deref())?;
     let [real, with, without] =
         [Sim::new(game, play.seed, start)?, Sim::new(game, play.seed, start)?, Sim::new(game, play.seed, start)?];
@@ -100,7 +99,7 @@ pub fn feel(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec
             for n in 0..WAIT {
                 let keys = input.keys(now + n);
                 let left = |names: &[String]| names.iter().filter(|k| *k != name).cloned().collect::<Vec<_>>();
-                let other = Keys { held: left(&keys.held), pressed: left(&keys.pressed) };
+                let other = Keys { held: left(&keys.held), pressed: left(&keys.pressed), aim: keys.aim };
                 // These go on after the end of the play, where a mistake is not its mistake.
                 if with.step(keys).and_then(|()| without.step(other)).is_err() {
                     break;

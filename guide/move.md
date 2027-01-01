@@ -52,6 +52,31 @@ fn guard_tick(g, me) {
 
 `sees(me, p)` is true when nothing solid is between them, `sees(me, p, 90)` only within 90 degrees around where `me` looks.
 
+## Pointing with the mouse
+
+```
+"controls": { "fire": ["Mouse", "Space"], "left": "A", "right": "D", "up": "W", "down": "S" }
+```
+
+```
+fn player_tick(g, me) {
+  aim(me);
+  if pressed("fire") { shoot(create("bullet", me.x, me.y, me.z), 30); sound("bang"); }
+}
+
+fn bullet_touch(g, me, other) {
+  if other.kind == "ghost" { remove(other); }
+  if other.kind != "player" { remove(me); }
+}
+```
+
+- `aim(me)` on every tick turns a thing to where the player points.
+- `shoot(thing, 30)` sends a new thing there, straight and at that speed. Give a bullet the body `trigger`: then it neither falls nor pushes.
+- `aimed()` is the thing that is pointed at, or `()`. `spot()` is the place: `let p = spot(); create("tower", p.x, 0, p.z);`
+- The keys of the mouse are `Mouse` and `MouseRight`. On a phone a finger does both: it points and presses.
+- With `"view": "eyes"` or `"behind"` in `look`, the mouse turns the player and a cross marks the middle. So `aim(me)` and `ahead(me, 5)` are all that a first-person game needs; do not turn it with keys too.
+- In plays, `aim ghost` points at the nearest ghost and stays on it, `aim 3,0,-5` at a place: `aim ghost; tap fire; wait 30`. `find` points at things by itself.
+
 ## Going somewhere
 
 - `glide(me, x, y, z, 1.5)` takes a `moving`, `trigger` or `none` thing there in 1.5 seconds, starting and stopping softly. It is `true` when the move begins, and `false`, changing nothing, while one is under way. Setting `x`, `y` or `z` ends the move. A lift that goes up and down:
@@ -98,4 +123,4 @@ A `moving` body goes where its speed says and carries characters: `me.vy = cos(t
 
 A second player is only more controls: `"left": "A", "left2": "Left"`. Rules ask `held("left2")`, plays write `hold right 0-90; hold right2 30-60`. Name both in the goals of `find`, because it follows only one of them by itself: `find games/two-friends "open && ember.x > -3" "moss.x > 7" "won"`.
 
-`smolengine run <folder> --host` waits for a second computer in the same network and prints an address, `http://<address>:7777`. Whoever opens that in a browser is in the game, on a phone too, with nothing installed; `smolengine join <address>` does the same without a browser. The keys of who joins become `left2` and so on by themselves, whichever keys they use there; without such controls, both move the same thing. `smolengine join <address> "hold right 5s"` plays along without a window; there every key counts a few ticks later than written. When one leaves, the other is told. Nothing in the rules is different.
+`smolengine run <folder> --host` waits for a second computer in the same network and prints an address, `http://<address>:7777`. Whoever opens that in a browser is in the game, on a phone too, with nothing installed; `smolengine join <address>` does the same without a browser. The keys of who joins become `left2` and so on by themselves, whichever keys they use there; without such controls, both move the same thing. `smolengine join <address> "hold right 5s"` plays along without a window; there every key counts a few ticks later than written. When one leaves, the other is told. Nothing in the rules is different. Each can also see its own player: `"follow": ["ember", "moss"]` in `look`. Where the second one points is `aim(me, 2)`, `aimed(2)`, `spot(2)` and `shoot(thing, 30, 2)`; plays write `aim2 ghost`.

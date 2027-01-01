@@ -1,6 +1,7 @@
 //! The simulation. `World` is a plain value: copy it to take a snapshot, put the copy back to rewind.
 //! Same build, same start and same keys give exactly the same world.
 
+use crate::aim::Aim;
 use crate::figure::Motion;
 use crate::forces::Car;
 use crate::land::{self, Land};
@@ -8,7 +9,7 @@ use crate::mesh;
 use crate::play::Keys;
 use crate::route::Way;
 use crate::rules::{Rules, Shared};
-use crate::world::{Body, Game, Paint, Value, View, linear};
+use crate::world::{Body, Game, Paint, Value, linear};
 use rapier3d::parry::query::{
     ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, contact, distance,
 };
@@ -216,8 +217,10 @@ pub struct Show {
     pub scene: [Option<Fade>; 3],
     /// What was said with `win`.
     pub said: String,
-    /// Which way a camera looks that turns with what it follows, in degrees.
-    pub turn: Option<f32>,
+    /// Which way the camera of each player looks, if it turns with what it follows, in degrees.
+    pub turn: [Option<f32>; 2],
+    /// How far up it looks. Only in games that ask where players point.
+    pub tilt: [Option<f32>; 2],
 }
 
 /// A change of the scene that takes some time.
@@ -282,6 +285,8 @@ pub struct Thing {
     pub(crate) way: Option<Way>,
     /// The pedals and the steering wheel, for this tick.
     pub(crate) drive: Option<[f32; 2]>,
+    /// It flies where `shoot` sent it, so nobody points at it.
+    pub(crate) shot: bool,
     pub(crate) body: Option<RigidBodyHandle>,
     /// Where something fixed was when the physics engine last heard of it.
     told: Option<([f32; 3], f32)>,
@@ -345,6 +350,10 @@ pub struct World {
     pub game: Vec<Value>,
     pub things: Vec<Thing>,
     pub show: Show,
+    /// Where each of two players points.
+    pub aim: [Option<Aim>; 2],
+    /// When this level began.
+    pub entered: u32,
     next_id: u32,
     /// The ids of all hills.
     lands: Vec<u32>,
@@ -373,6 +382,8 @@ impl World {
             game: game.fields.iter().map(|f| f.1.clone()).collect(),
             things: Vec::new(),
             show: Show::default(),
+            aim: [None; 2],
+            entered: 0,
             next_id: 1,
             lands: Vec::new(),
             later: Vec::new(),
@@ -390,7 +401,10 @@ impl World {
         self.lands.clear();
         self.later.clear();
         self.cars.clear();
-        self.show.turn = None;
+        (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
+        self.entered = self.tick;
+        // A place means nothing in another level.
+        self.aim.iter_mut().for_each(|a| *a = a.filter(|a| matches!(a, Aim::Kind(_))));
         self.show.bursts.clear();
         self.show.scene = [None; 3];
         self.physics = Physics(PhysicsWorld { gravity: Vector::new(0.0, -game.gravity, 0.0), ..PhysicsWorld::default() });
@@ -439,6 +453,7 @@ impl World {
             paint: None,
             way: None,
             drive: None,
+            shot: false,
             body: None,
             told: None,
         };
@@ -561,20 +576,13 @@ impl World {
                 t.motion.step(figure, self.tick, t.turn, speed / size, flies);
             }
         }
-        if game.look.view != View::Fixed
-            && let Some(to) = self.followed(game).map(|t| t.turn)
-        {
-            let now = self.show.turn.unwrap_or(to);
-            // The short way around.
-            let way = (to - now + 180.0).rem_euclid(360.0) - 180.0;
-            self.show.turn = Some(now + way * if game.look.view == View::Eyes { 0.4 } else { 0.12 });
-        }
+        self.look_around(game);
         was
     }
 
-    /// What the camera follows.
-    pub fn followed(&self, game: &Game) -> Option<&Thing> {
-        let follow = |kind: usize| match game.look.follow {
+    /// What the camera of a player follows.
+    pub fn followed(&self, game: &Game, player: usize) -> Option<&Thing> {
+        let follow = |kind: usize| match game.look.follow[player].or(game.look.follow[0]) {
             Some(k) => k == kind,
             None => game.kinds[kind].body == Body::Character,
         };
@@ -585,7 +593,7 @@ impl World {
     pub fn player(&self, game: &Game) -> Option<&Thing> {
         let body = |t: &&Thing| matches!(game.kinds[t.kind].body, Body::Character | Body::Dynamic | Body::Moving);
         let first = || self.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character);
-        self.followed(game).filter(body).or_else(first)
+        self.followed(game, 0).filter(body).or_else(first)
     }
 
     /// A thing by its id. They are in the order in which they were made.
@@ -881,6 +889,9 @@ impl World {
         if self.joints() > 0 {
             b.extend(format!("{} joints", self.joints()).bytes());
         }
+        if self.aim != [None; 2] {
+            b.extend(format!("{:?}", self.aim).bytes());
+        }
         if !self.later.is_empty() {
             b.extend(format!("{:?}", self.later).bytes());
         }
@@ -897,6 +908,9 @@ impl World {
             b.extend(format!("{} {} {:?} {jump:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
             if let Some(g) = &t.glide {
                 b.extend(format!("{g:?}").bytes());
+            }
+            if t.shot {
+                b.push(1);
             }
             if let Some(w) = &t.way {
                 b.extend(format!("{} {:?}", w.made, w.points.first()).bytes());
@@ -966,6 +980,9 @@ impl Sim {
         let s = &self.shared;
         if s.world.borrow().over.is_some() {
             return Ok(());
+        }
+        for (now, new) in s.world.borrow_mut().aim.iter_mut().zip(keys.aim) {
+            *now = new.or(*now);
         }
         *s.keys.borrow_mut() = keys;
         s.steps.set(0);

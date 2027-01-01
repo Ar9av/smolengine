@@ -371,7 +371,7 @@ function key(name, down) {
 const WAYS = { left: ['A', 'Left'], right: ['D', 'Right'], up: ['W', 'Up'], down: ['S', 'Down'] };
 
 /** A stick for the four ways, and a button for every other control that has none on the screen. */
-function fingers({ controls, buttons, together }) {
+function fingers({ controls, buttons, together, aims, turns }) {
   const pad = $('pad'), ways = {};
   // With another player far away, that one has controls of their own.
   const second = (c) => c.endsWith('2') && controls.some(([o]) => o === c.slice(0, -1));
@@ -389,6 +389,8 @@ function fingers({ controls, buttons, together }) {
   }
   for (const [control, keys] of mine) {
     if (Object.values(ways).includes(control) || buttons.includes(control)) continue;
+    // A tap on the picture does it.
+    if (aims && !turns && keys.includes('Mouse')) continue;
     const b = pad.appendChild(document.createElement('button'));
     b.textContent = control;
     const press = (down) => (e) => { e.preventDefault(); b.classList.toggle('down', down); key(keys[0], down); };
@@ -412,7 +414,7 @@ function fingers({ controls, buttons, together }) {
   for (const kind of ['pointermove', 'pointerup', 'pointercancel']) stick.addEventListener(kind, (e) => { if (kind !== 'pointermove' || stick.hasPointerCapture(e.pointerId)) move(e); });
 }
 
-function listen({ controls }) {
+function listen({ controls, aims, turns }) {
   const uses = (k) => controls.some(([, keys]) => keys.includes(k));
   addEventListener('keydown', (e) => {
     // What the browser does with these keys, such as copying, stays, unless the game needs them.
@@ -423,15 +425,46 @@ function listen({ controls }) {
   addEventListener('keyup', (e) => key(named(e.code), false));
   addEventListener('blur', () => engine.leave());
   document.addEventListener('visibilitychange', () => document.hidden && engine.leave());
+  const caught = () => document.pointerLockElement === canvas, fingers = new Map();
+  const place = (e) => {
+    const box = canvas.getBoundingClientRect(), dots = canvas.width / box.width;
+    return [(e.clientX - box.left) * dots, (e.clientY - box.top) * dots, canvas.width, canvas.height];
+  };
   const tap = (down) => (e) => {
     wake();
-    const box = canvas.getBoundingClientRect(), dots = canvas.width / box.width;
-    const hit = engine.click(e.pointerId, e.pointerType === 'touch', down, (e.clientX - box.left) * dots, (e.clientY - box.top) * dots, canvas.width, canvas.height);
-    if (!down || hit) return;
+    const at = place(e), finger = e.pointerType === 'touch', mouse = e.button === 2 ? 'MouseRight' : 'Mouse';
+    if (e.target === canvas && !caught()) engine.point(...at);
+    if (!down) {
+      // A finger that turned the player did not press anything.
+      if (fingers.delete(e.pointerId) || !finger) key(mouse, false);
+      engine.click(e.pointerId, finger, false, ...at);
+      return;
+    }
+    if (!caught() && e.button !== 2 && engine.click(e.pointerId, finger, true, ...at)) return;
     // A tap beside every button goes on after a pause, and plays again after the end.
     const state = engine.state();
-    if (state & 1) engine.pause(); else if (state & 4) engine.again();
+    if (state & 1) engine.pause(); else if (state & 4) return engine.again();
+    fingers.set(e.pointerId, [e.clientX, e.clientY]);
+    // A finger turns the player, and a button on the screen does the rest. What ends a pause does not fire.
+    if (!(finger && turns) && !(state & 1)) key(mouse, true);
+    // Without it, the mouse would stop at the edge of the screen. Some browsers only give it a moment later, or not at all.
+    if (!finger && engine.state() & 16 && !caught()) canvas.requestPointerLock()?.catch?.(() => {});
   };
+  if (aims) {
+    addEventListener('pointermove', (e) => {
+      const was = fingers.get(e.pointerId);
+      // A second button while the first one is down comes as a movement.
+      if (e.pointerType === 'mouse' && e.button >= 0) { key('Mouse', !!(e.buttons & 1)); key('MouseRight', !!(e.buttons & 2)); }
+      if (!turns) return e.target === canvas && engine.point(...place(e));
+      if (caught()) return engine.steer(e.movementX * 0.12, -e.movementY * 0.12);
+      if (!was) return;
+      engine.steer((e.clientX - was[0]) * 0.3, (was[1] - e.clientY) * 0.3);
+      fingers.set(e.pointerId, [e.clientX, e.clientY]);
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Escape gives the pointer back, and the game waits meanwhile.
+    document.addEventListener('pointerlockchange', () => { if (!caught() && engine.state() & 16) engine.pause(); });
+  }
   canvas.addEventListener('pointerdown', tap(true));
   for (const end of ['pointerup', 'pointercancel']) addEventListener(end, tap(false));
   $('pause').addEventListener('click', (e) => { wake(); engine.pause(); e.target.blur(); });
@@ -496,6 +529,7 @@ function pass(now) {
   const began = performance.now();
   // Hidden, this runs only when a message comes. Each one lets a tick pass, or both sides could wait for ever.
   const least = document.hidden ? 1000 / 60 : 0;
+  if (document.pointerLockElement && !(engine.state() & 16)) document.exitPointerLock();
   const starts = new Set(list(engine.advance(Math.max(least, now - (before ?? now)) / 1000)));
   before = now;
   // ponytail: cannot break off one endless tick; that needs a worker that the page can end.

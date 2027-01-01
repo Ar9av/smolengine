@@ -6,7 +6,7 @@ use smolengine::audio::Mixer;
 use smolengine::link::{DELAY, Link, NOW, Wire, version};
 use smolengine::live::Live;
 use smolengine::picture::{Extra, Globals, Picture, Shapes, button_at};
-use smolengine::{pack, sim::What};
+use smolengine::{pack, sim::What, world::View};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -165,8 +165,9 @@ pub extern "C" fn start(seed: u32) -> bool {
         Ok((live, together)) => {
             let g = &live.game;
             let buttons: Vec<_> = g.hud.iter().filter_map(|h| h.button).map(|b| &g.controls[b].0).collect();
-            let text = serde_json::json!({ "name": g.name, "controls": g.controls, "buttons": buttons, "together": together })
-                .to_string();
+            let text = serde_json::json!({ "name": g.name, "controls": g.controls, "buttons": buttons, "together": together,
+                "aims": g.aims, "turns": g.look.view != View::Fixed })
+            .to_string();
             let mut mixer = Mixer::default();
             mixer.load(g, RATE);
             let shapes = Shapes::new(g);
@@ -245,6 +246,8 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
             touch: p.touch,
             after: l.after,
             note: l.note.clone(),
+            player: l.player(),
+            look: l.looked(),
             ..Extra::default()
         };
         let new = Picture::new(&l.game, &mut p.shapes, &l.sim.world(), (wide, high), &extra);
@@ -288,6 +291,18 @@ pub extern "C" fn click(finger: i32, touch: bool, down: bool, x: f32, y: f32, wi
     })
 }
 
+/// The mouse or a finger is at a pixel, for games in which the player points at something.
+#[unsafe(no_mangle)]
+pub extern "C" fn point(x: f32, y: f32, wide: u32, high: u32) {
+    with(|p| p.live.point((x, y), (wide, high)));
+}
+
+/// The mouse or a finger moved by so many degrees to the right and up, for games in which that turns the player.
+#[unsafe(no_mangle)]
+pub extern "C" fn steer(right: f32, up: f32) {
+    with(|p| p.live.steer(right, up));
+}
+
 /// The buttons of the page. They are no keys, because a game may use every key for itself.
 #[unsafe(no_mangle)]
 pub extern "C" fn pause() {
@@ -320,12 +335,13 @@ pub extern "C" fn moment() -> u32 {
     with(|p| p.live.moment().wrapping_add((p.live.alarm().len() as u32) << 20))
 }
 
-/// 1 when paused, 2 when muted, 4 when the game can start again, 8 with another computer: their sum.
+/// 1 when paused, 2 when muted, 4 when the game can start again, 8 with another computer, 16 when the mouse turns the
+/// player: their sum.
 #[unsafe(no_mangle)]
 pub extern "C" fn state() -> u32 {
     with(|p| {
         let live = &p.live;
-        let all = [live.paused, live.muted, live.can_again(), live.link.is_some()];
+        let all = [live.paused, live.muted, live.can_again(), live.link.is_some(), live.steers()];
         all.iter().rev().fold(0, |sum, is| sum * 2 + u32::from(*is))
     })
 }

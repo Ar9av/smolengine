@@ -1,9 +1,11 @@
 //! A game that a person plays while its files change. It knows nothing about windows, so all of it can be tested.
 
+use crate::aim::{Aim, STEEPEST, ahead};
 use crate::link::Next;
+use crate::picture::pointed;
 use crate::play::{Keys, TICKS_PER_SECOND};
 use crate::sim::{Event, Sim};
-use crate::world::{Game, unknown};
+use crate::world::{Game, View, unknown};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -42,6 +44,10 @@ pub struct Live {
     pub note: String,
     /// Which finger is on the button of which control. The mouse is a finger too.
     clicked: Vec<(i32, usize)>,
+    /// Where the pointer is, in a picture of this size.
+    pointer: Option<((f32, f32), (u32, u32))>,
+    /// Which way the player looks, for a camera that turns, since this tick at which the level began.
+    look: Option<([f32; 2], u32)>,
     pub paused: bool,
     pub muted: bool,
     /// Counts everything that could change the picture.
@@ -80,6 +86,8 @@ impl Live {
             after: 0,
             note: String::new(),
             clicked: Vec::new(),
+            pointer: None,
+            look: None,
             paused: false,
             muted: false,
             moment: 0,
@@ -104,6 +112,58 @@ impl Live {
         self.clicked.retain(|c| c.0 != finger);
         self.clicked.extend(control.map(|c| (finger, c)));
         self.note_presses(&before);
+    }
+
+    /// The pointer is at a pixel now.
+    pub fn point(&mut self, at: (f32, f32), size: (u32, u32)) {
+        self.pointer = Some((at, size));
+    }
+
+    /// Whether the mouse turns the player now, so that it needs no pointer and no edge of the screen.
+    pub fn steers(&self) -> bool {
+        let on = self.game.aims && self.game.look.view != View::Fixed && !self.paused && self.mistake.is_empty();
+        let w = self.sim.world();
+        on && w.over.is_none() && w.followed(&self.game, self.player()).is_some()
+    }
+
+    /// The mouse moved by so many degrees to the right and up, which turns the player.
+    pub fn steer(&mut self, right: f32, up: f32) {
+        if !self.steers() || !(right + up).is_finite() {
+            return;
+        }
+        let [turn, tilt] = self.looking().unwrap_or_default();
+        let turn = (turn - right + 180.0).rem_euclid(360.0) - 180.0;
+        self.look = Some(([turn, (tilt + up).clamp(-STEEPEST, STEEPEST)], self.sim.world().entered));
+        self.moment += 1;
+    }
+
+    /// Which player is at this computer.
+    pub fn player(&self) -> usize {
+        usize::from(self.link.as_ref().is_some_and(|l| l.second))
+    }
+
+    /// Which way the camera looks. It begins where the player looks.
+    fn looking(&self) -> Option<[f32; 2]> {
+        let (w, player) = (self.sim.world(), self.player());
+        let first = || w.followed(&self.game, player).map(|t| [w.show.turn[player].unwrap_or(t.turn), 0.0]);
+        self.looked().or_else(first)
+    }
+
+    /// The same, if the mouse moved in this level.
+    pub fn looked(&self) -> Option<[f32; 2]> {
+        self.look.filter(|l| l.1 == self.sim.world().entered).map(|l| l.0)
+    }
+
+    fn aim(&self) -> [Option<Aim>; 2] {
+        let (w, player) = (self.sim.world(), self.player());
+        let aim = match w.followed(&self.game, player).filter(|_| self.game.look.view != View::Fixed) {
+            _ if !self.game.aims => None,
+            Some(me) => self.looked().map(|look| ahead(me.at, look)),
+            None => self.pointer.map(|(at, size)| pointed(&self.game, &self.sim.shared.shapes, &w, size, at, player)),
+        };
+        let mut all = [None; 2];
+        all[player] = aim;
+        all
     }
 
     fn note_presses(&mut self, before: &[String]) {
@@ -220,10 +280,10 @@ impl Live {
             if self.link.is_some() {
                 let (mut held, pressed) = (self.held(), self.pressed.clone());
                 held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
-                let mut taken = false;
+                let (aim, mut taken) = (self.aim(), false);
                 let went = self.tick(|| {
                     taken = true;
-                    Keys { held, pressed }
+                    Keys { held, pressed, aim }
                 });
                 if taken {
                     self.pressed.clear();
@@ -240,7 +300,7 @@ impl Live {
                 let mut held = self.held();
                 let pressed = std::mem::take(&mut self.pressed);
                 held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
-                if let Err(e) = self.sim.step(Keys { held, pressed }) {
+                if let Err(e) = self.sim.step(Keys { held, pressed, aim: self.aim() }) {
                     (self.mistake, self.broken) = (e, true);
                 }
             }
@@ -312,6 +372,7 @@ impl Live {
         (self.paused, self.after) = (false, 0);
         // The controls may have other numbers now.
         self.clicked.clear();
+        self.look = None;
     }
 
     /// Takes over changed files. With new rules the game goes on where it is; with a new game.json the level starts again.

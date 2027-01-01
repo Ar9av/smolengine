@@ -12,7 +12,7 @@ Edit, then `smolengine check <folder>`, then `smolengine play <folder> "hold rig
 
 It keeps the keys as `plays/win.json`. Far goals need nearer ones first. `smolengine share <folder> --at <player page>` makes the game a link.
 
-More: `smolengine guide look` (read it to make a game beautiful: light, parts, patterns, moving figures, screen texts), `guide world` (hills, forests, camera behind the player), `guide physics` (cars, joints, water, blasts), `guide move` (jumps, enemies, path-finding, timers), `guide feel` (effects, tuning).
+More: `smolengine guide look` (read it to make a game beautiful: light, parts, patterns, moving figures, screen texts), `guide world` (hills, forests, camera behind the player), `guide physics` (cars, joints, water, blasts), `guide move` (jumps, aiming, enemies, timers), `guide feel` (effects, tuning).
 
 ## game.json
 
