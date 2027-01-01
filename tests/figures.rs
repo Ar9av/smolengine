@@ -1,6 +1,7 @@
 //! Figures that move, with the one of games/stroll: what each part of it does is seen in where its bones are.
 
 use smolengine::figure::{Figure, Motion};
+use smolengine::picture::{Extra, Picture, Shapes};
 use smolengine::play::Keys;
 use smolengine::sim::Sim;
 use smolengine::world::Game;
@@ -19,7 +20,8 @@ fn open(moves: &str, more: &str, rules: &str) -> Result<Game, Vec<String>> {
     let json = format!(
         r##"{{ "smolengine": 1, "name": "T", "gravity": 20, "controls": {{ "ahead": "W" }},
         "kinds": {{ "walker": {{ "shape": "capsule .3 1.8", "model": "a.glb", "moves": {{ {moves} }}, "body": "character" {more} }},
-            "thing": {{ "shape": "box .1 .8 .1", "body": "none" }}, "floor": {{ "shape": "box 40 1 40", "body": "fixed" }} }},
+            "thing": {{ "shape": "box .1 .8 .1", "body": "none" }},
+            "step": {{ "shape": "box 3 1 .5", "body": "fixed" }}, "ramp": {{ "shape": "wedge 3 1 4", "body": "fixed" }}, "floor": {{ "shape": "box 40 1 40", "body": "fixed" }} }},
         "levels": {{ "a": [{{ "kind": "floor", "at": [0, -0.5, 0] }}, {{ "kind": "walker", "at": [0, 0.91, 0] }}] }} }}"##
     );
     Game::open(&json, rules, &|_| Ok(std::fs::read("games/stroll/assets/figure.glb").unwrap()))
@@ -43,7 +45,7 @@ fn seen(sim: &Sim) -> (Vec<[f32; 3]>, u64) {
 /// Where each bone begins, seen from the middle of the thing.
 fn bones(figure: &Figure, m: &Motion) -> Vec<[f32; 3]> {
     let mut rows = Vec::new();
-    figure.pose(m, 0, &mut rows);
+    figure.pose(m, 0, None, &mut rows);
     rows.chunks(12).map(|b| [b[3], b[7], b[11]]).collect()
 }
 
@@ -133,7 +135,7 @@ fn a_head_turns_toward_what_it_looks_at() {
             let (w, g) = (sim.world(), &sim.shared.game);
             let t = w.things.iter().find(|t| g.kinds[t.kind].figure.is_some()).unwrap();
             let mut rows = Vec::new();
-            g.kinds[t.kind].figure.as_ref().unwrap().pose(&t.motion, 0, &mut rows);
+            g.kinds[t.kind].figure.as_ref().unwrap().pose(&t.motion, 0, None, &mut rows);
             let now = [rows[HEAD * 12 + 2], rows[HEAD * 12 + 6], rows[HEAD * 12 + 10]];
             (most, front) = (most.max(apart(now, front)), now);
         }
@@ -152,5 +154,35 @@ fn a_head_turns_toward_what_it_looks_at() {
     for (rule, says) in [("gaze(me, 5);", "needs a thing to look at"), ("gaze(o, me);", "has no \"model\"")] {
         let said = played("", &rules(rule), 1).err().unwrap();
         assert!(said.contains(says), "{said}");
+    }
+}
+
+#[test]
+fn feet_find_steps_and_slopes() {
+    let rules = r#"fn walker_start(g, me) { me.turn = 180.0; for i in 1..6 { create("step", 0, 0.2 * i - 0.5, -0.5 * i - 1); } create("ramp", 0, 0.5, -6); }
+        fn walker_tick(g, me) { me.vz = if tick() < 200 { -1.5 } else { 0 }; }"#;
+    let sim = played("", rules, 0).unwrap();
+    let game = &sim.shared.game;
+    let (mut shapes, kind) = (Shapes::new(game), game.kind("walker").unwrap());
+    let mut last: Option<Vec<[f32; 3]>> = None;
+    for tick in 0..260 {
+        sim.step(Keys::default()).unwrap();
+        let w = sim.world();
+        let p = Picture::new(game, &mut shapes, &w, (100, 100), &Extra::default());
+        let from = p.draws.iter().find(|d| d.0 == kind).unwrap().1.start as usize * 16;
+        let at = &p.things[from..from + 3];
+        // It looks the other way, toward -z.
+        let now: Vec<_> = p.bones.chunks(12).map(|b| [at[0] - b[3], at[1] + b[7], at[2] - b[11]]).collect();
+        // Steps of 0.2 from -1.25 on, and from -4 on a slope. The bone of a foot is 0.08 above its sole.
+        let under = |z: f32| if z > -3.75 { ((-z - 0.75) / 0.5).floor().max(0.0) * 0.2 } else { ((-z - 4.0) / 4.0).max(0.0) };
+        for foot in [FOOT_L, FOOT_R] {
+            let high = now[foot][1] - 0.08 - under(now[foot][2]);
+            assert!(high > -0.03, "tick {tick}: a foot is {high} above the ground");
+            assert!(tick < 220 || high < 0.01, "tick {tick}: it stands {high} above the slope");
+        }
+        // The thing itself is on the next step at once, and is not stretched for that.
+        let far = last.map_or(0.0, |l| (now[HIPS][1] - l[HIPS][1]).abs());
+        assert!(tick > 160 || far < 0.1, "tick {tick}: the hips move {far}");
+        last = Some(now);
     }
 }

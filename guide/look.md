@@ -150,7 +150,7 @@ A `.glb` with movements (bones, or parts that move) stands, walks, runs and jump
 "player": { "shape": "capsule .3 1.8", "model": "assets/figure.glb", "moves": { "wave": "Wave", "fall": "Fall" }, "body": "character" }
 ```
 
-- The engine picks `idle`, `walk` and `run` by the speed of the thing, and `air` for a `character` without ground, and blends between them. The feet keep step with the ground at any speed. It finds the movements by their names in the file; `check` says which ones it took and lists the others.
+- The engine picks `idle`, `walk` and `run` by the speed of the thing, and `air` for a `character` without ground, and blends between them. The feet keep step with the ground at any speed, and find stairs, slopes and hills near the camera if their bones have `foot` in their names. It finds the movements by their names in the file; `check` says which ones it took and lists the others.
 - `moves` names more of them, or better ones: `"moves": { "run": "Sprint_Loop", "hit": "Sword_Attack" }`.
 - `act(me, "wave")` plays one once. `act(me, "fall", true)` stays as it ends, until the next `act`. Like `flash`, it is only to be seen. While the thing walks, only the body above its legs plays it, and the legs walk on. What needs the legs, like falling or a roll, is played with them anyway; `"kick": { "move": "Kick", "whole": true }` in `moves` says so for others, and `false` the opposite.
 - `"carries": { "sword": "hand", "hat": { "on": "head", "at": [0, 0.15, 0], "turn": 0 } }` beside `moves` draws other kinds on it, in the size and color they have: up to 8, on `hand` (the right one), `left hand`, `head`, `back`, or a bone as the file calls it. In a hand the middle of the thing is in the fist, its top (+y) is at the thumb and its front (+z) at the fingers: build a sword upright and move it up with `at` until its handle is at the fist. `carry(me, "sword", false)` puts it away, `carry(me, "sword")` takes it out again; `walker_start` is a good place for the first. Nothing touches it.
@@ -160,7 +160,7 @@ A `.glb` with movements (bones, or parts that move) stands, walks, runs and jump
 - It is made as high as its shape, however far its arms reach: `capsule .3 1.8` is a grown person.
 - `color` also changes skin and hair, so give neighbors light colors, like `#bcd8ff`.
 - `export --web` leaves out the movements that the game does not use.
-- Up to 256 bones. Faces that change their shape (morph targets) stay as they are. Feet do not find steps or slopes.
+- Up to 256 bones. Faces that change their shape (morph targets) stay as they are.
 
 ## Text on the screen: `hud`
 

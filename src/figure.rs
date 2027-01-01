@@ -455,6 +455,10 @@ pub fn guess(names: &[String]) -> [Option<usize>; 4] {
     all
 }
 
+/// How much higher than the feet of a thing the ground is under a place, seen from the thing, and which way it faces. The
+/// number is how high a foot is there, which is on its way then.
+pub type Ground<'a> = &'a dyn Fn(Vec3, f32) -> (f32, Vec3);
+
 /// The movements of a kind.
 #[derive(Clone, Debug)]
 pub struct Figure {
@@ -468,6 +472,8 @@ pub struct Figure {
     pub holds: Arc<Vec<[u8; 8]>>,
     /// The kinds that it carries. The last bones are theirs.
     pub carried: Vec<usize>,
+    /// How high its feet are when it stands, as large as in the file.
+    sole: f32,
     /// How much larger than in the file, the same for a corner as it is kept, and how far it is moved then.
     scale: f32,
     ratio: f32,
@@ -487,6 +493,7 @@ impl Figure {
         let mut first = bones.rig.rest();
         moves.first().ok_or("it has no movements")?.1.mix(0.0, &mut first, |_| 1.0);
         let first = bones.rig.stand(&first);
+        let sole = bones.rig.legs.iter().map(|l| place(&first[l[2]]).y).fold(f32::MAX, f32::min);
         let first: Vec<_> = bones.bones.iter().map(|(n, m)| rows(first[*n] * *m)).collect();
         let (from, to) =
             mesh_bounds(mesh.vertices.iter().zip(bones.holds.iter()).map(|(v, hold)| bent(Vec3::from(v.at), hold, &first)));
@@ -504,7 +511,18 @@ impl Figure {
         let plain = PLAIN.map(|p| moves.iter().position(|m| m.0 == p.0));
         let moves = moves.into_iter().map(|(name, clip, whole)| (name, clip.clone(), whole.unwrap_or(clip.whole))).collect();
         let (rig, holds) = (bones.rig.clone(), bones.holds.clone());
-        Ok(Self { moves, plain, rig, bones: bones.bones.clone(), holds, carried: Vec::new(), scale, ratio: 1.0 / inner, by })
+        Ok(Self {
+            moves,
+            plain,
+            rig,
+            bones: bones.bones.clone(),
+            holds,
+            carried: Vec::new(),
+            sole,
+            scale,
+            ratio: 1.0 / inner,
+            by,
+        })
     }
 
     /// Puts another kind, which looks like `item`, into its hand or to another place. In a hand its front is where the fingers
@@ -587,8 +605,49 @@ impl Figure {
         if self.plain[3] != Some(which) || clip.name.ends_with("Loop") { part.rem_euclid(1.0) } else { part }
     }
 
+    /// Brings the feet to the ground: the whole body as low as the lowest foot needs, and then the knees bend.
+    fn plant(&self, at: &mut [Mat4], much: f32, ground: Ground) {
+        let legs = &self.rig.legs;
+        let found = |foot: usize| {
+            let p = place(&at[foot]);
+            let lift = ((p.y - self.sole) * self.scale).max(0.0);
+            let (up, way) = ground(p * self.scale + self.by, lift);
+            (up * much / self.scale, Vec3::Y.lerp(way, much * (1.0 - lift * 8.0).max(0.0)).normalize_or(Vec3::Y))
+        };
+        let found: Vec<(f32, Vec3)> = legs.iter().map(|l| found(l[2])).collect();
+        if found.iter().all(|f| f.0.abs() * self.scale < 0.002 && f.1.y > 0.9999) {
+            return;
+        }
+        let feet: Vec<Vec<Mat4>> = legs.iter().map(|l| at[self.rig.part(l[2])].to_vec()).collect();
+        // The body goes with the lowest foot, and a little with the others, which are on their way up.
+        let all = found.iter().map(|f| f.0);
+        let low = all.clone().fold(f32::MAX, f32::min) * 0.65 + all.sum::<f32>() / legs.len() as f32 * 0.35;
+        at.iter_mut().for_each(|m| m.w_axis.y += low);
+        for (([hip, knee, foot], (up, way)), kept) in legs.iter().copied().zip(found).zip(feet) {
+            let [a, b, c] = [hip, knee, foot].map(|i| place(&at[i]));
+            let (goal, was) = (place(&kept[0]) + Vec3::Y * up, place(&kept[0]));
+            let (upper, lower) = (a.distance(b), b.distance(c));
+            if !(upper.min(lower) * self.scale > 0.01) {
+                continue;
+            }
+            let bend = |far: f32| {
+                let far = far.clamp((upper - lower).abs() * 1.01, (upper + lower) * 0.9995);
+                ((upper * upper + lower * lower - far * far) / (2.0 * upper * lower)).clamp(-1.0, 1.0).acos()
+            };
+            // A straight leg bends with its knee forward.
+            let axis = ((b - a).cross(c - b) + Vec3::X * upper * lower * 0.1).normalize_or(Vec3::X);
+            turn(at, self.rig.part(knee), Quat::from_axis_angle(axis, bend(c.distance(a)) - bend(goal.distance(a))));
+            let from = (place(&at[foot]) - a).normalize_or(Vec3::NEG_Y);
+            turn(at, self.rig.part(hip), Quat::from_rotation_arc(from, (goal - a).normalize_or(Vec3::NEG_Y)));
+            // The foot itself stays as it was, apart from the slope.
+            let lean = Quat::from_rotation_arc(Vec3::Y, way);
+            let m = Mat4::from_rotation_translation(lean, place(&at[foot]) - lean * was);
+            at[self.rig.part(foot)].iter_mut().zip(kept).for_each(|(now, kept)| *now = m * kept);
+        }
+    }
+
     /// Twelve numbers for each bone, as the shaders want them.
-    pub fn pose(&self, m: &Motion, after: u32, out: &mut Vec<f32>) {
+    pub fn pose(&self, m: &Motion, after: u32, ground: Option<Ground>, out: &mut Vec<f32>) {
         // After the end of a game nobody walks on, but whoever falls still falls.
         let more = after as f32 * DT;
         let (mut own, mut sum) = (self.rig.rest(), 0.0);
@@ -607,6 +666,9 @@ impl Figure {
             clip.mix((a.time + more) / clip.seconds, &mut own, |i| if upper.contains(&i) { share } else { legs });
         }
         let mut at = self.rig.stand(&own);
+        if let Some(ground) = ground.filter(|_| m.planted > 0.0) {
+            self.plant(&mut at, m.planted, ground);
+        }
         if let (Some(head), [side, up]) = (self.rig.head, m.look)
             && m.look != [0.0; 2]
         {
@@ -646,6 +708,8 @@ pub struct Motion {
     acts: [Act; 2],
     /// How much the legs go on by themselves meanwhile.
     apart: f32,
+    /// How much the feet look for the ground.
+    planted: f32,
     /// A bit for each of `Figure::carried` that is put away.
     bare: u8,
     /// The thing that it looks at, by its id.
@@ -671,7 +735,7 @@ impl Motion {
         let (shares, times) = ([1.0, 0.0, 0.0, 0.0], [time, 0.0, 0.0, 0.0]);
         let acts = [Act::default(); 2];
         let [look, goal] = [[0.0; 2]; 2];
-        Self { shares, times, acts, apart: 0.0, bare: 0, gaze: None, look, goal, face: turn, speed: 0.0 }
+        Self { shares, times, acts, apart: 0.0, planted: 1.0, bare: 0, gaze: None, look, goal, face: turn, speed: 0.0 }
     }
 
     /// Plays a movement once. The same one goes on if it is under way.
@@ -738,6 +802,7 @@ impl Motion {
         for a in [&mut *now, &mut *before] {
             a.time += DT;
         }
+        near(&mut self.planted, f32::from(u8::from(flies.is_none() && !(now.on && *whole))));
         // Who lies on the ground looks at nothing.
         let goal = if self.gaze.is_none() || now.on && *whole { [0.0; 2] } else { self.goal.map(f32::to_radians) };
         for (now, to) in self.look.iter_mut().zip(goal) {

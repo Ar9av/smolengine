@@ -8,6 +8,7 @@ use crate::land::Maps;
 use crate::mesh;
 use crate::puffs;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
+use crate::soft::PARTS;
 use crate::sow::SHRINKS;
 use crate::text::{Flat, HIGH, wrap};
 use crate::texture::{Layers, MOST};
@@ -18,6 +19,7 @@ use rapier3d::glamx::{Mat4, Quat, Vec3, Vec4};
 use rapier3d::math::Rotation;
 use rapier3d::parry::bounding_volume::Aabb;
 use rapier3d::parry::query::{Ray, RayCast};
+use rapier3d::prelude::{Collider, ColliderHandle, QueryFilter};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -30,6 +32,8 @@ pub const LAMP_SIZE: u32 = 512;
 const MOST_SHADY: usize = (SHADOW_SIZE / LAMP_SIZE) as usize;
 /// ponytail: only the lights nearest to the camera's target shine. More would need a list per part of the screen.
 const MOST_LIGHTS: usize = 16;
+/// How close the feet of a figure must be to find steps and slopes.
+const WALKS: f32 = 30.0;
 /// Names on the screen at once. More could not be read, and would need a very large buffer.
 const MOST_LABELS: usize = 300;
 /// Half the view, from its middle to its top: 22.5 degrees.
@@ -169,6 +173,30 @@ pub fn camera(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> 
     let far = ((high - low).length() / 2.0 + 1.0) / HALF_VIEW.sin();
     let way = Vec3::from(game.look.camera.unwrap_or([0.0, 0.5, 1.0]));
     (middle + way.normalize() * far.max(game.look.camera.map_or(0.0, |_| way.length())), middle)
+}
+
+/// How much higher than `level` the ground is at a place, and which way it faces there. A foot that is `lift` above the ground is on
+/// its way: it begins to rise before the edge of a step, and sinks only after it. This looks at the world and changes nothing.
+fn tread(game: &Game, w: &World, t: &Thing, at: Vec3, level: f32, lift: f32) -> (f32, Vec3) {
+    const REACH: f32 = 0.5;
+    let solid = |_: ColliderHandle, c: &Collider| {
+        let other = w.find(c.user_data as u32).filter(|n| w.things[*n].id != t.id && c.user_data & PARTS == 0);
+        other.is_some_and(|n| game.kinds[w.things[n].kind].body != Body::Character)
+    };
+    let all = w.physics.0.query_pipeline_with_filter(QueryFilter::default().exclude_sensors().predicate(&solid));
+    let under = |at: Vec3| {
+        let down = Ray::new(at.with_y(level + REACH), -Vec3::Y);
+        let hit = all.cast_ray_and_get_normal(&down, REACH * 2.0, true)?.1;
+        (hit.time_of_impact > 0.0 && hit.normal.y > 0.5).then_some((REACH - hit.time_of_impact, hit.normal))
+    };
+    let (here, way) = under(at).unwrap_or((0.0, Vec3::Y));
+    let (along, wide) = (Vec3::new(t.vel[0], 0.0, t.vel[2]).normalize_or_zero(), (lift * 5.0).min(0.45));
+    if along == Vec3::ZERO || wide < 0.02 {
+        return (here, way);
+    }
+    let next = |n: i32| under(at + along * wide * n as f32 / 4.0).map_or(0.0, |u| u.0);
+    let [ahead, behind] = [1, -1].map(|side| (1..5).map(|n| next(n * side)).sum::<f32>() / 4.0);
+    (here.max(ahead).max(behind), way)
 }
 
 /// Half the width, height and depth of each kind. Things without a look get a small box.
@@ -433,6 +461,7 @@ impl Picture {
         };
         // Things of one kind mostly have the same color.
         let mut known = (0, linear(0));
+        let turned = |t: &Thing| Rotation::from_rotation_y(t.motion.face.to_radians());
         let mut add = |things: &mut Vec<f32>, t: &Thing| {
             if shady {
                 placed.borrow_mut().insert(t.id, things.len() as u32 / 16);
@@ -457,7 +486,15 @@ impl Picture {
                 first[t.kind].get_or_insert(own);
                 if own * line == bones.len() {
                     if let Some(figure) = figure {
-                        figure.pose(&t.motion, extra.after, &mut bones);
+                        let (turn, scale) = (turned(t), Vec3::new(wide, high, wide) * size);
+                        let level = y - shapes.half[t.kind].y * size;
+                        let ground = |p: Vec3, lift: f32| {
+                            let (up, way) =
+                                tread(game, w, t, turn * (p * scale) + Vec3::new(x, y - low, z), level, lift * scale.y);
+                            (up / scale.y, turn.inverse() * way)
+                        };
+                        let near = t.rot.is_none() && scale.y > 0.01 && (Vec3::from(t.at) - eye).length() < WALKS;
+                        figure.pose(&t.motion, extra.after, near.then_some(&ground), &mut bones);
                     }
                     if let (Some(soft), Some(points)) = (&game.kinds[t.kind].soft, points) {
                         soft.pose(&points, t.at.into(), &mut bones);
@@ -466,7 +503,7 @@ impl Picture {
                 }
                 last = own as f32 + 2.0;
                 if t.rot.is_none() && figure.is_some() {
-                    turn = Rotation::from_rotation_y(t.motion.face.to_radians());
+                    turn = turned(t);
                 }
             }
             things.extend([x, y - low, z, last]);
