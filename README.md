@@ -90,6 +90,7 @@ Each is two text files, and stroll has a model as well. They are different on pu
 | [marble](games/marble) | Rolling, where stopping takes time |
 | [blocks](games/blocks) | A grid without any physics |
 | [stroll](games/stroll) | A person who walks, runs, jumps and waves, and neighbors who wave back |
+| [valley-run](games/valley-run) | A large world: a car on hills with 900 trees and stones, hounds that find their way to it, fire, dust, grass and a gate that breaks |
 | [pier](games/pier) | Close to real: sky, water, worn wood and stone, without a single picture file |
 | [two-friends](games/two-friends) | Two players who need each other, on one keyboard or on two computers |
 | [starter](games/starter) | The smallest one, to copy |
@@ -102,8 +103,8 @@ Unreal was not installed or run for this table: its numbers come from the linked
 
 | | Smolengine | Unreal Engine 5.9 |
 |---|---|---|
-| Looks | One sun with shadows, a few lamps, patterns and PNG pictures. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
-| What it can do | Small 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act | **Far more**: a full editor, characters whose feet find the ground and whose faces move, large worlds, consoles, a store with ready-made things |
+| Looks | One sun with shadows, a few lamps, patterns and PNG pictures, smoke, fire, rain, snow and grass. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
+| What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act. Hills with thousands of trees, cars, joints with motors, water to swim in, walls that break, and chasers that find a way around walls. No cloth, no soft bodies, no aiming with the mouse, no saved progress | **Far more**: a full editor, characters whose feet find the ground and whose faces move, far larger worlds, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.1 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
 | Making the web page | 34 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
@@ -171,6 +172,7 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 | [rules.rs](src/rules.rs) | Runs `game.rhai`, and reads it first to find mistakes that would rarely run |
 | [sim.rs](src/sim.rs) | The world as a value you can copy, movement, physics and touching |
 | [run.rs](src/run.rs) | `check` and `play`, with a report in words |
+| [land.rs](src/land.rs), [route.rs](src/route.rs) | Hills from one line of text, and ways around walls for chasers |
 | [find.rs](src/find.rs) | Searches for the keys that make something true |
 | [why.rs](src/why.rs), [vary.rs](src/vary.rs), [feel.rs](src/feel.rs) | Which rule changed a value, which number is best, and what feels late or silent |
 | [mcp.rs](src/mcp.rs) | The three tools for agents |
@@ -179,6 +181,7 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 | [web/](web) | The player for browsers |
 | [texture.rs](src/texture.rs) | Pictures on surfaces, from PNG files |
 | [bounce.rs](src/bounce.rs) | Light that bounces: what comes back from a level, seen from up to 6,000 points in it |
+| [puffs.rs](src/puffs.rs) | Smoke, fire, sparks, dust, spray, rain, snow and grass |
 | [picture.rs](src/picture.rs) | What to draw, for the window and the browser alike |
 | [model.rs](src/model.rs) | Reads `.glb` models |
 | [figure.rs](src/figure.rs) | Bones and movements: which one a thing shows, in step with the ground |
@@ -191,9 +194,9 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 5.07 MB | 6 MB |
-| Linux program, one file | 4.7 MB | 6 MB |
-| Web build, gzipped | 1.34 MB | 1.5 MB |
+| Mac program, stripped | 5.18 MB | 6 MB |
+| Linux program, one file | 5.02 MB | 6 MB |
+| Web build, gzipped | 1.46 MB | 1.5 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |

@@ -250,7 +250,7 @@ pub fn tuft() -> Mesh {
         let middle = base + out * 0.06 + Vec3::Y * high * 0.5;
         // Darker where it comes out of the ground, as grass hides its own feet.
         for (at, shade) in
-            [(base - side, 0.75), (base + side, 0.75), (middle - side * 0.8, 1.05), (middle + side * 0.8, 1.05), (top, 1.5)]
+            [(base - side, 0.75), (base + side, 0.75), (middle - side * 0.8, 0.95), (middle + side * 0.8, 0.95), (top, 1.2)]
         {
             m.vertices.push(Vertex {
                 at: at.into(),

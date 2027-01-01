@@ -4,7 +4,7 @@ use smolengine::world::Game;
 use std::{fs, rc::Rc};
 
 /// A mistake for each game that an agent could make, and that a winning play must notice.
-const BREAK: [(&str, &str, &str); 10] = [
+const BREAK: [(&str, &str, &str); 11] = [
     ("biplane", "g.far >= g.goal", "g.far >= g.goal * 2"),
     ("blocks", "g.lines += 1", "g.lines += 0"),
     ("lanes", "me.lane = to;", "me.lane = 0;"),
@@ -15,6 +15,7 @@ const BREAK: [(&str, &str, &str); 10] = [
     ("stroll", "g.greeted += 1", "g.greeted += 0"),
     ("topple", "* me.power;", "* 5;"),
     ("two-friends", "me.low + 3", "me.low + 0.5"),
+    ("valley-run", "g.lit += 1", "g.lit += 0"),
 ];
 
 #[test]
@@ -36,8 +37,11 @@ fn every_game_is_won_lost_and_breaks_loudly() {
                 let game = open(&rules);
                 let plays = ["win", "lose"].map(|p| (p.to_string(), read(&format!("plays/{p}.json"))));
                 let said = check_game(&game, &plays).unwrap().to_string();
-                // Which movements a model has is no mistake.
-                assert!(!said.lines().any(|l| l.starts_with("note:") && !l.contains("idle is")), "{name}: {said}");
+                // Which movements a model has, or how steep hills are, is no mistake.
+                assert!(
+                    !said.lines().any(|l| l.starts_with("note:") && !l.contains("idle is") && !l.contains("can be walked on")),
+                    "{name}: {said}"
+                );
                 let [win, lose] = plays.map(|(p, text)| Play::parse(&p, &text).unwrap());
                 let (won, lost) = (play(&game, &win).unwrap(), play(&game, &lose).unwrap());
                 assert!(won.failures.is_empty() && won.result.starts_with("won"), "{name}: {} {:?}", won.result, won.failures);

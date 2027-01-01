@@ -5,7 +5,7 @@ use crate::picture::{Extra, Picture, Shapes, many};
 use crate::play::{Inputs, TICKS_PER_SECOND};
 use crate::rules::{GONE, MOST_EVENTS};
 use crate::sim::{Over, Sim, Thing, What, World};
-use crate::world::{Body, Game, Reader, unknown};
+use crate::world::{Game, Reader, unknown};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -301,9 +301,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     (r.draws, r.triangles) = drawn(&sim.world());
     let watch =
         |t: &Thing, tick| Walk { id: t.id, kind: t.kind, from: t.at, now: t.at, still: (tick, t.at), longest: (0, 0, t.at) };
-    // The first character is taken for the player, as in the description of the world.
-    let player =
-        |w: &World| w.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character).map(|t| watch(t, w.tick));
+    let player = |w: &World| w.player(game).map(|t| watch(t, w.tick));
     let mut walk = player(&sim.world());
     let mut flights = Flights::default();
     let changes = input.changes();

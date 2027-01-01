@@ -3,7 +3,7 @@
 use crate::play::{Inputs, Keys, TICKS_PER_SECOND};
 use crate::run::{Play, level};
 use crate::sim::{Event, Over, Sim, What};
-use crate::world::{Body, Game, Value, fill};
+use crate::world::{Game, Value, fill};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -80,7 +80,7 @@ pub fn feel(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec
     let mut effects = BTreeSet::new();
     let hero = |s: &Sim| {
         let w = s.world();
-        let t = w.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character);
+        let t = w.player(game);
         t.map(|t| (t.id, t.grounded, t.vel[1], game.kinds[t.kind].name.clone()))
     };
     while real.world().tick < ticks && real.world().over.is_none() {

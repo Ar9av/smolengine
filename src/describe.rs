@@ -25,7 +25,7 @@ pub fn describe(game: &Game, w: &World) -> String {
         out += &format!("on screen, {}: {}{bar}{button}\n", h.at, fill(&h.text, &game.fields, &w.game));
     }
     // Positions are easier to use from where the player is.
-    let hero = w.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character);
+    let hero = w.player(game);
     for (i, kind) in game.kinds.iter().enumerate() {
         let all: Vec<&Thing> = w.alive(i).map(|n| &w.things[n]).collect();
         let shape = kind.shape.as_ref().map_or(String::new(), |s| format!(" ({s})"));

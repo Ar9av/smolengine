@@ -581,6 +581,13 @@ impl World {
         self.things.iter().find(|t| t.alive && follow(t.kind))
     }
 
+    /// What is taken for the player: a body that the camera follows, or else the first character.
+    pub fn player(&self, game: &Game) -> Option<&Thing> {
+        let body = |t: &&Thing| matches!(game.kinds[t.kind].body, Body::Character | Body::Dynamic | Body::Moving);
+        let first = || self.things.iter().find(|t| t.alive && game.kinds[t.kind].body == Body::Character);
+        self.followed(game).filter(body).or_else(first)
+    }
+
     /// A thing by its id. They are in the order in which they were made.
     pub fn find(&self, id: u32) -> Option<usize> {
         self.things.binary_search_by_key(&id, |t| t.id).ok().filter(|i| self.things[*i].alive)
