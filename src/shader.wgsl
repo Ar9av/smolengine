@@ -1,7 +1,8 @@
 // Every shader of the engine. The set is fixed and built before the first frame, so none can compile during play.
 
 // The color holds how bright it is. line: 1 more than that of its shadows, or 0, and after the point how much these have faded.
-struct Light { at: vec3f, reach: f32, color: vec3f, line: f32 }
+// way: where a beam shines to, and beam: the cosine of half its angle, or 0 for a light to all sides.
+struct Light { at: vec3f, reach: f32, color: vec3f, line: f32, way: vec3f, beam: f32 }
 
 struct Globals {
   view: mat4x4f,
@@ -648,9 +649,11 @@ fn listed(list: vec2i, n: i32) -> i32 {
   return i32(textureLoad(cells, vec2i(at & 255, at >> 8u), 0)[n & 3]);
 }
 
-// How bright a lamp is at a place.
-fn lamp(i: i32, far: f32) -> vec3f {
-  let fade = clamp(1.0 - far / g.lights[i].reach, 0.0, 1.0);
+// How bright a lamp is at a place. `to`: the way from there to the lamp.
+fn lamp(i: i32, to: vec3f, far: f32) -> vec3f {
+  var fade = clamp(1.0 - far / g.lights[i].reach, 0.0, 1.0);
+  let beam = g.lights[i].beam;
+  if (beam > 0.0) { fade *= smoothstep(beam, mix(beam, 1.0, 0.5), dot(to, g.lights[i].way) / -max(far, 0.001)); }
   // Bright in a wide pool, then softer, and exactly 0 at the end of its reach.
   let near = far / (g.lights[i].reach * 0.35);
   return g.lights[i].color * fade * fade * 20.0 / (1.0 + near * near);
@@ -697,7 +700,7 @@ fn foggy(way: vec3f) -> f32 {
     let i = listed(close, k);
     let to = g.lights[i].at - in.world;
     let far = length(to);
-    let here = lamp(i, far);
+    let here = lamp(i, to, far);
     if (here.r + here.g + here.b > 0.0) { light += here * (max(dot(n, to / max(far, 0.001)), 0.0) * lamplit(i, in.world, n, 0.0, 1) / PI + 0.04); }
   }
   light += soft(in.world + n * 0.75 / max(g.low.w, 0.001), n).rgb;
@@ -898,7 +901,7 @@ fn leaf(in: Lit) -> vec2f {
     let i = listed(close, k);
     let to = g.lights[i].at - in.world;
     let far = length(to);
-    let here = lamp(i, far);
+    let here = lamp(i, to, far);
     if (here.r + here.g + here.b > 0.0) {
       light += shine(n, v, to / max(far, 0.001), color, metal, rough) * here * lamplit(i, in.world, plain, scatter(in.screen.xy) * 2.0 * PI, 6);
       lamps += here;
@@ -979,7 +982,8 @@ struct Puff {
   let close = close_by(t.place.xyz);
   for (var k = 0; k < close.y; k++) {
     let i = listed(close, k);
-    light += lamp(i, length(g.lights[i].at - t.place.xyz)) * 0.3;
+    let to = g.lights[i].at - t.place.xyz;
+    light += lamp(i, to, length(to)) * 0.3;
   }
   var color = t.color.rgb * light;
   var air = sky(-to);

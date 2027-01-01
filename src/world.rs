@@ -107,8 +107,10 @@ pub struct Kind {
     pub shape: Option<String>,
     /// What is drawn instead of the shape: its parts, or a model already as large as the shape.
     pub model: Option<Mesh>,
-    /// Where its light is, seen from its middle.
-    pub lamp: [f32; 3],
+    /// Where its light is, seen from its middle, and where its beam goes. Only what has a beam can have several.
+    pub lamps: Vec<[[f32; 3]; 2]>,
+    /// How wide its light is, in degrees, when it shines only to where the thing looks. 0: to all sides.
+    pub beam: f32,
     /// Rough and metal, and a pattern: 0 is plain, the rest count from the start of `PATTERNS`.
     skin: [f32; 4],
     /// What is drawn of its parts when it is far away.
@@ -374,6 +376,8 @@ const MOST_CORNERS: usize = 1_000_000;
 /// Kinds of hills in a game, and things in all levels together.
 const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
+/// Lamps of one thing with a beam.
+const MOST_LAMPS: usize = 8;
 /// How many kinds of plants can grow on wide hills.
 const MOST_SOWN: usize = 100;
 /// The same for what grows on wide hills: how many things there are at once, and for each unit of area, of which kind.
@@ -754,11 +758,11 @@ impl Reader {
         }
     }
 
-    /// Many shapes as one, and where its light is: in the first part that glows.
-    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> (Mesh, Mesh, [f32; 3]) {
+    /// Many shapes as one, and where its light is: in the first part that glows, and then in the copies of it.
+    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> (Mesh, Mesh, Vec<[[f32; 3]; 2]>) {
         const KNOWN: [&str; 11] =
             ["shape", "at", "turn", "color", "glow", "pattern", "texture", "rough", "metal", "copies", "step"];
-        let (mut all, mut far, mut lamp) = (Mesh::default(), Mesh::default(), None);
+        let (mut all, mut far, mut lamps) = (Mesh::default(), Mesh::default(), Vec::new());
         let list = self.list(at, Some(v));
         let dark = list.iter().any(|v| v.get("glow").is_some_and(|g| g.as_f64() == Some(0.0)));
         for (i, v) in list.iter().enumerate() {
@@ -782,14 +786,13 @@ impl Reader {
                 }
                 Ok(mesh) => {
                     let (mesh, rough) = (mesh.skin(skin), mesh::rough(text).unwrap_or_default().skin(skin));
+                    let shines = lamps.is_empty() && (glow > 0.0 || (glow < 0.0 && dark));
                     for n in 0..copies {
                         let place = [0, 1, 2].map(|a| place[a] + step[a] * n as f32);
+                        lamps.extend(Some([place, (turn * Vector::Z).into()]).filter(|_| shines && n < MOST_LAMPS));
                         let pose = Pose::from_parts(place.into(), turn);
                         all.add(&mesh, &pose, color);
                         far.add(&rough, &pose, color);
-                    }
-                    if glow > 0.0 || (glow < 0.0 && dark) {
-                        lamp.get_or_insert(place);
                     }
                 }
             }
@@ -797,7 +800,7 @@ impl Reader {
         if list.is_empty() {
             self.say(at, "needs at least one part, like { \"shape\": \"box 1 1 1\", \"at\": [0, 1, 0] }");
         }
-        (all, far, lamp.unwrap_or_default())
+        (all, far, lamps)
     }
 
     fn one_of(&mut self, at: &str, what: &str, v: Option<&Json>, known: &[&str]) {
@@ -1162,10 +1165,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 30] = [
+        const KNOWN: [&str; 31] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow",
+            "shadows", "pins", "stiff", "gravity", "flow", "beam",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1183,7 +1186,7 @@ impl Reader {
         let hills = shape.as_ref().filter(|s| s.starts_with("hills")).and_then(|s| land::parse(s).ok());
         let usual = if hills.is_some() { LAND } else { 0.0 };
         let skin = self.skin(&at, v, [-1.0, usual, 0.7, 0.0], load);
-        let (mut model, mut far, mut figure, mut note, mut lamp) = (None, None, None, None, [0.0; 3]);
+        let (mut model, mut far, mut figure, mut note, mut lamps) = (None, None, None, None, Vec::new());
         self.lands += usize::from(hills.is_some());
         let land = hills.filter(|_| self.lands <= MOST_LANDS).map(|n| Arc::new(Land::new(&n)));
         if self.lands > MOST_LANDS {
@@ -1208,8 +1211,8 @@ impl Reader {
             }
         }
         if let Some(parts) = v.get("parts") {
-            let (mesh, rough, at_lamp) = self.parts(&format!("{at}.parts"), parts, skin, load);
-            (model, far, lamp) = (Some(mesh), Some(rough), at_lamp);
+            let (mesh, rough, at_lamps) = self.parts(&format!("{at}.parts"), parts, skin, load);
+            (model, far, lamps) = (Some(mesh), Some(rough), at_lamps);
             if v.get("model").is_some() {
                 self.say(&at, "has parts and a model, and only one can be drawn");
             }
@@ -1329,6 +1332,11 @@ impl Reader {
             self.say(&format!("{at}.flow"), format!("must be {what}"));
             flow = [0.0; 3];
         }
+        let beam = v.get("beam").map_or(0.0, |b| self.number(&format!("{at}.beam"), Some(b), 0.0, 1.0, 170.0));
+        if v.get("beam").is_some() && v.get("light").is_none() {
+            self.say(&format!("{at}.beam"), "needs \"light\" beside it: how far the beam reaches");
+        }
+        lamps.resize(if beam > 0.0 { lamps.len().max(1) } else { 1 }, [[0.0; 3], [0.0, 0.0, 1.0]]);
         let mass = v.get("mass").map(|m| self.number(&format!("{at}.mass"), Some(m), 1.0, 0.001, 1e6));
         let bounce = self.number(&format!("{at}.bounce"), v.get("bounce"), 0.0, 0.0, 1.0);
         let friction = self.number(&format!("{at}.friction"), v.get("friction"), 0.5, 0.0, 10.0);
@@ -1357,7 +1365,8 @@ impl Reader {
             land,
             figure,
             note,
-            lamp,
+            lamps,
+            beam,
             skin,
             body: body.unwrap_or(Body::None),
             bounce,

@@ -517,3 +517,30 @@ fn many_lamps_shine_at_once() {
         }
     }
 }
+
+/// It shines where the thing looks, each copy of its first glowing part for itself, and not to the sides.
+#[test]
+fn a_beam_is_a_cone() {
+    let kinds = r##""car": { "body": "none", "color": "#ffffff", "light": 20, "beam": 20, "bright": 0.5, "parts": [
+            { "shape": "sphere .05", "at": [-3, 0, 0], "glow": 1, "copies": 2, "step": [6, 0, 0] },
+            { "shape": "sphere .05", "at": [0, 0, 0], "glow": 1 } ] },
+        "back": { "shape": "box 40 40 1", "color": "#ffffff", "body": "none" }"##;
+    for style in ["toy", "real"] {
+        let look_ = format!(r##", "sky": "#000000", "sunlight": "#000000", "style": "{style}""##);
+        // Turned around, so that it looks at the wall.
+        let things = r#"{ "kind": "car", "at": [0, 0, 5], "turn": 180 }, { "kind": "back", "at": [0, 0, -0.5] }"#;
+        let Some(p) = look(&game(&look_, kinds, things, ""), &Extra::default()) else { return };
+        let at = |x: f32, y: f32| p.at(0.5 + x / 14.72, 0.5 - y / 8.28).into_iter().max().unwrap();
+        for x in [-3.0, 3.0] {
+            assert!(at(x, 0.3) > 120, "{style}: the middle of the light at {x} is dark: {}", at(x, 0.3));
+            assert!(at(x, 1.6) < 30 && at(x, -1.6) < 30, "{style}: it is too wide at {x}");
+        }
+        assert!(at(0.0, 1.0) < 30, "{style}: the other parts that glow do not shine");
+        let soft = at(3.0, 0.75);
+        assert!(
+            soft < at(3.0, 0.2) && soft > at(3.0, 1.2),
+            "{style}: its edge is soft: {:?}",
+            [0.0, 0.2, 0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 1.2].map(|y| at(3.0, y))
+        );
+    }
+}

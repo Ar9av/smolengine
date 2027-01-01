@@ -99,6 +99,7 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 | `color` | `"#ff8a3d"` | gray without it |
 | `glow` | 0 to 100, default 0 | shines by itself with a halo; 1 is a lit window, 3 a lamp. It does not light other things |
 | `light` | 0 to 100, default 0 | lights things up to this far away, in its color. 200 in view can shine at once: of more than that, those far from what the camera follows fade out. Each costs time only where it reaches, so give many lamps a short reach, 4 to 12. With `"shadows": true` beside it, everything that is not see-through throws shadows in its light: for the 4 nearest such lamps, as it costs time. Hills throw none |
+| `beam` | 1 to 170 degrees | beside `light`: it shines only where the thing looks, which is toward +z and turns with it, in a cone this wide with a soft edge: car 45, stage 30, torch 35. The light comes from the first of the `parts` that glows, and `turn` in that part points it elsewhere: `[90, 0, 0]` is down. Each of its `copies`, up to 8, is a lamp of its own. In the style `real` with `fog` one sees the cone in the air |
 | `bright` | 0 to 20, default 1 | how strong that light is |
 | `size` | 0 to 100, default 1 | drawn that much larger; what others touch stays |
 | `opacity` | 0 to 1, default 1 | 0.5 is like colored glass, 0 cannot be seen |
@@ -111,6 +112,19 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 A level can give one thing its own first seven. Rules read and set them too: `me.color = "#ff5a5a"; me.glow = 3; me.opacity -= 0.02; me.arc = me.fill;`
 
 `parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `texture`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. `at` is the middle of every shape, also of a dome, which is as high as its radius: on a `cylinder .5 .6` at 0, a `dome .5` sits at 0.3 + 0.25 = 0.55. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up. `rock` fills the box of its three sizes, and other sizes give another stone. A corner of a `prism` points at the viewer; `prism 6` with radius 1 is 1.73 wide from side to side.
+
+A car with two headlights, and red lights that only glow (only the first part that glows shines):
+
+```json
+"car": {
+  "shape": "box 1.8 .6 4", "body": "dynamic", "color": "#ffe9c0", "light": 34, "beam": 44, "bright": 2, "shadows": true,
+  "parts": [
+    { "shape": "sphere .13", "at": [-0.6, 0, 2], "glow": 4, "copies": 2, "step": [1.2, 0, 0] },
+    { "shape": "box 1.8 .5 4", "color": "#d8402a" },
+    { "shape": "box .3 .12 .05", "at": [-0.6, 0.05, -2], "color": "#ff2020", "glow": 1, "copies": 2, "step": [1.2, 0, 0] }
+  ]
+}
+```
 
 Rules cannot change a pattern. When ice breaks, put another kind in its place: `create("cracked", me.x, me.y, me.z); remove(me);`
 
