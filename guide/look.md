@@ -51,7 +51,7 @@ For a scene that looks close to real, `"style": "real"` in `look` gives a sky wi
 - A camera low enough to see the horizon, like `[2, 2, 5]`, things far away such as hills, and `fog` around 300 for the air between.
 - Sun from the side and low, `[-3, 2, -1]`, a little warm, `#ffe2bd`, and a clear blue `sky`, `#6fa3d8`.
 - Colors of real materials, duller than in a toy: wood `#a07a55`, stone `#8d8a84`, grass `#4f6340`. `rough` 0.8 to 1 for wood, stone and earth; 0.1 to 0.3 only for what is wet, glazed or polished.
-- By night it is darker than the toy style: `sunlight` around `#5a6fb0`.
+- By night it is darker than the toy style: `sunlight` around `#5a6fb0`. A `sky` as dark as `#0c1228` has stars.
 - Sunlight comes back from everything that never moves (`fixed`, `none`, and wide triggers such as water) in its color: a red wall makes its shadow side and the floor beside it red. So paint walls and floors in the colors that the room should have.
 - A closed room is dark, as it should be: give it a lamp (`light`), or leave a side open. Walls thinner than 0.5 can let a little light through.
 - `rough` below 0.3 mirrors what is on the screen: water, tiles, metal. What is outside of the picture is mirrored only as a soft color.

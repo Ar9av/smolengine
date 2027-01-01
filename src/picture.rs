@@ -8,7 +8,7 @@ use crate::land::Maps;
 use crate::mesh;
 use crate::puffs;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
-use crate::sow::SHRINKS;
+use crate::sow::{SHRINKS, Sown};
 use crate::text::{Flat, HIGH, wrap};
 use crate::texture::{Layers, MOST};
 use crate::things::Square;
@@ -52,6 +52,8 @@ const FURTHER: f32 = 8.0;
 const MOST_FIGURES: usize = 512;
 /// How far apart the places are from which the graphics card counts. What `again` in shader.wgsl draws fits into it.
 const MIDDLES: f32 = 4096.0;
+/// So many kinds of plants color the ground that is too far away to draw them, in each level.
+const WOODS: usize = 4;
 const WHITE: [f32; 4] = [1.0; 4];
 /// Behind texts.
 const DARK: [f32; 4] = [0.02, 0.02, 0.06, 0.66];
@@ -224,6 +226,8 @@ pub struct Shapes {
     pub means: Vec<Vec3>,
     /// The light that bounces in the level that was drawn last.
     pub bounce: Option<Bounce>,
+    /// For each level what `woods` in shader.wgsl knows about the plants that are too far away to be drawn.
+    woods: Vec<[[f32; 12]; WOODS]>,
     /// Only to count what would be drawn, without the light.
     pub counting: bool,
 }
@@ -267,7 +271,31 @@ impl Shapes {
                 }
             }
         }
+        s.woods = game.sown.iter().map(|all| s.woods(all)).collect();
         s
+    }
+
+    /// Those that cover the most ground.
+    fn woods(&self, all: &[Sown]) -> [[f32; 12]; WOODS] {
+        let one = |s: &Sown| {
+            let own = Vec3::from(linear(s.like.paint.unwrap_or(s.paint).color));
+            let (mut color, mut seen, mut whole) = (Vec3::ZERO, Vec3::ZERO, 1e-6);
+            let range = self.meshes[s.like.kind].clone();
+            for three in self.indices[range.start as usize..range.end as usize].as_chunks::<3>().0 {
+                let c = three.map(|i| &self.corners[i as usize * 16..][..16]);
+                let [a, b, d] = c.map(|c| Vec3::new(c[0], c[1], c[2]));
+                let area = (b - a).cross(d - a).abs() / 2.0;
+                color += Vec3::new(c[0][6], c[0][7], c[0][8]) * if c[0][9] % 2.0 > 0.5 { own } else { Vec3::ONE } * area.length();
+                (seen, whole) = (seen + area, whole + area.length());
+            }
+            let [a, b] = s.sizes;
+            // What one sees of a closed shape is half of its sides.
+            let (Vec3 { x: r, y: g, z: b }, seen) = (color / whole, seen * (a * a + a * b + b * b) / 6.0 * s.many());
+            [r, g, b, (seen.x + seen.z) / 2.0, s.area[0], s.area[1], s.area[2], s.area[3], s.high[0], s.high[1], seen.y, 0.0]
+        };
+        let mut all: Vec<_> = all.iter().map(one).collect();
+        all.sort_by(|a, b| b[3].total_cmp(&a[3]));
+        std::array::from_fn(|i| all.get(i).copied().unwrap_or_default())
     }
 
     /// Adds another look of a kind, and says which mesh it is.
@@ -386,7 +414,7 @@ impl Picture {
         }
 
         let water = puffs::under(game, w, eye, &shapes.half);
-        let mut globals = globals(game, w, now, near_eye, near_target, near_view, middle, shapes.bounce.as_ref());
+        let mut globals = globals(game, w, now, near_eye, near_target, near_view, middle, shapes);
         if let Some([r, g, b]) = water {
             let day = w.show.scene(game, 1, now).into_iter().fold(0.0, f32::max);
             globals.sky[..3].copy_from_slice(&[r, g, b].map(|c| c * (0.25 + 0.6 * day)));
@@ -721,20 +749,15 @@ pub struct Globals {
     pub points: [f32; 4],
     /// The same as `sun_view`, for a much larger part of the world. Only where the third number of `look` is 1.
     pub sun_far: [f32; 16],
+    /// How high the lowest ground is, and how fast the fog gets thinner above it. 0 is no more fog there than elsewhere.
+    pub valley: [f32; 4],
+    pub woods: [[f32; 12]; WOODS],
 }
 
 /// `eye` and `target` are seen from `middle`, as is everything in the globals.
 #[allow(clippy::too_many_arguments)]
-fn globals(
-    game: &Game,
-    w: &World,
-    now: u32,
-    eye: Vec3,
-    target: Vec3,
-    view: Mat4,
-    middle: Vec3,
-    bounce: Option<&Bounce>,
-) -> Globals {
+fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4, middle: Vec3, shapes: &Shapes) -> Globals {
+    let bounce = shapes.bounce.as_ref();
     let four = |v: Vec3, last: f32| [v.x, v.y, v.z, last];
     let sun = Vec3::from(game.look.sun).normalize();
     // Shadows cover what is around the camera's target. Further away there are none, or all of them would be coarse.
@@ -754,6 +777,15 @@ fn globals(
     };
     let (sun_view, texel) = around(reach);
     let hills = game.kinds.iter().any(|k| k.land.is_some());
+    let land = w.of(game, |k| k.land.is_some()).first().copied();
+    let valley = land.zip(land.and_then(|t| game.kinds[t.kind].land.as_ref())).map_or([0.0; 2], |(t, l)| {
+        let high = l.size()[1];
+        [t.at[1] - high / 2.0, 1.0 / (high * 0.14).clamp(1.5, 16.0)]
+    });
+    let mut woods = shapes.woods.get(w.level).copied().unwrap_or_default();
+    for wood in &mut woods {
+        [4, 6].iter().for_each(|i| (wood[*i], wood[i + 1]) = (wood[*i] - middle.x, wood[i + 1] - middle.z));
+    }
 
     // One that shines although its kind does not never sleeps.
     let mut shining = w.of(game, |k| k.paint.looks[1] > 0.0);
@@ -788,6 +820,8 @@ fn globals(
         low: bounce.map_or([0.0; 4], |b| four(b.low - middle, 1.0 / b.step)),
         points: bounce.map_or([1.0; 4], |b| four(Vec3::from(b.points.map(|n| n as f32)), 0.0)),
         sun_far: if hills { around(reach * FURTHER).0 } else { sun_view }.to_cols_array(),
+        valley: [valley[0], valley[1], 0.0, 0.0],
+        woods,
     }
 }
 

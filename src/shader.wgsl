@@ -16,7 +16,13 @@ struct Globals {
   low: vec4f,         // the first point that saw light bounce; w: how many there are on one unit, 0 for none
   points: vec4f,      // how many there are each way
   sun_far: mat4x4f,   // the second shadow map, for what is further away
+  valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there
+  woods: array<Wood, 4>,
 }
+
+// Plants that are not drawn far away: their color, and how much of them one sees from the side on one unit of ground; from where
+// to where they grow, x and z; the lowest and the highest ground they grow on, and how much one sees from above.
+struct Wood { color: vec4f, area: vec4f, high: vec4f }
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -392,6 +398,32 @@ fn grown(in: Lit, color: vec3f, look: f32, steep: f32, ridge: f32, stone: f32) -
   return mix(mix(grass, earth, bare), rock, stone) * look;
 }
 
+// The ground where plants grow that are too far away to be drawn: the color of these, and how much of it they hide, which is more
+// the flatter one looks. It comes as they go, see `SHRINKS` in src/sow.rs.
+fn wooded(at: vec3f, n: vec3f, v: vec3f, far: f32) -> vec4f {
+  let flat = max(dot(n, v), 0.02);
+  var color = vec3f(0.0);
+  var hides = 0.0;
+  for (var i = 0; i < 4; i++) {
+    let w = g.woods[i];
+    let inside = all(at.xz > w.area.xy) && all(at.xz < w.area.zw) && at.y > w.high.x && at.y < w.high.y;
+    if (w.color.w > 0.0 && inside) {
+      let one = w.color.w * sqrt(1.0 - flat * flat) / flat + w.high.z;
+      color += w.color.rgb * one;
+      hides += one;
+    }
+  }
+  let many = (1.0 - exp(-hides)) * smoothstep(760.0, 920.0, far) * smoothstep(0.66, 0.74, n.y);
+  return vec4f(color / max(hides, 0.0001), many);
+}
+
+// How much of the sun comes through the clouds over hills, which move slowly.
+fn cloudless(at: vec3f) -> f32 {
+  if (g.look.x < 0.5 || g.look.z < 0.5) { return 1.0; }
+  let p = at.xz + g.sunlight.w * vec2f(4.0, 2.5);
+  return 1.0 - 0.6 * smoothstep(0.5, 0.66, again(p, 12.0) * 0.6 + again(p, 33.0) * 0.4);
+}
+
 // Rows of blocks: which block, how far it is to its edge, and which row is shifted by how much.
 struct Block { id: vec2f, edge: vec2f }
 fn block(uv: vec2f, size: vec2f, shift: f32) -> Block {
@@ -567,8 +599,16 @@ fn lamp(i: i32, far: f32) -> vec3f {
   return g.lights[i].color * fade * fade * 20.0 / (1.0 + near * near);
 }
 
-fn foggy(far: f32) -> f32 {
-  let away = far / max(g.eye.w, 0.001);
+// How much fog there is on a way that begins at the eye. It lies in valleys, and the hills look out of it.
+fn foggy(way: vec3f) -> f32 {
+  var away = length(way) / max(g.eye.w, 0.001);
+  if (g.valley.y > 0.0) {
+    let low = max((g.eye.y - g.valley.x) * g.valley.y, 0.0);
+    let to = max((g.eye.y + way.y - g.valley.x) * g.valley.y, 0.0);
+    // The mean on the way of what gets thinner with the height.
+    let thick = select((exp(-low) - exp(-to)) / (to - low), exp(-low), abs(to - low) < 0.01);
+    away *= 1.0 + 4.0 * thick;
+  }
   return select(0.0, 1.0 - exp(-away * away), g.eye.w > 0.0);
 }
 
@@ -586,7 +626,12 @@ fn foggy(far: f32) -> f32 {
   let paint = textureSample(paints, tile_sampler, place, layer).rgb;
   // Waves, grass, grains and cracks cost much and hardly show in a mirror.
   let simple = select(0.0, in.surface.z, in.surface.z < 6.5);
-  let color = in.color.rgb * select(vec3f(pattern(simple, uv, max(fwidth(uv), vec2f(0.0001))).x), paint, bare);
+  var color = in.color.rgb * select(vec3f(pattern(simple, uv, max(fwidth(uv), vec2f(0.0001))).x), paint, bare);
+  let to_eye = g.eye.xyz - in.world;
+  if (in.ground.x > 0.5 && g.woods[0].color.w > 0.0) {
+    let wood = wooded(in.world, n, normalize(to_eye), length(to_eye));
+    color = mix(color, wood.rgb * 0.7, wood.a);
+  }
   let p = g.sun_view * vec4f(in.world + n * g.sun.w * 3.0, 1.0);
   let sun = textureSampleCompareLevel(shadow_map, shadow_sampler, vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * half_map(), p.z);
   var light = max(dot(n, g.sun.xyz), 0.0) * sun * g.sunlight.rgb * 5.5 / PI;
@@ -598,7 +643,7 @@ fn foggy(far: f32) -> f32 {
   }
   light += soft(in.world + n * 0.75 / max(g.low.w, 0.001), n).rgb;
   let away = in.world - g.eye.xyz;
-  return vec4f(mix(color * (light + in.color.w), sky(normalize(away)), foggy(length(away))), 1.0);
+  return vec4f(mix(color * (light + in.color.w), sky(normalize(away)), foggy(away)), 1.0);
 }
 
 // What a mirror shows: follows the way through the picture of this moment. w: how sure it is, 0 when the way leaves the picture.
@@ -772,7 +817,18 @@ fn leaf(in: Lit) -> vec2f {
     rough = clamp(rough * (0.8 + 0.4 * worn), 0.03, 1.0);
   }
 
-  var light = shine(n, v, g.sun.xyz, color, metal, rough) * g.sunlight.rgb * mix(3.0, 5.5, g.look.x) * sunlit(in.world, plain, in.screen.xy)
+  var dark = 1.0;
+  if (is_land && g.look.x > 0.5 && g.woods[0].color.w > 0.0 && length(to_eye) > 760.0) {
+    let wood = wooded(in.world, plain, v, length(to_eye));
+    let crowns = mix(0.5, again(in.world.xz, 1000.0), 1.0 - smoothstep(1.0, 4.0, max(blur.x, blur.y))) * 0.6 + again(in.world.xz, 150.0) * 0.4;
+    color = mix(color, wood.rgb * (0.5 + crowns), wood.a);
+    rough = mix(rough, 1.0, wood.a);
+    // One sees their sides, and the shadows between them.
+    n = normalize(mix(n, normalize(v + vec3f(0.0, 0.6, 0.0)), wood.a * 0.7));
+    dark = mix(1.0, 0.45, wood.a);
+  }
+
+  var light = shine(n, v, g.sun.xyz, color, metal, rough) * g.sunlight.rgb * mix(3.0, 5.5, g.look.x) * sunlit(in.world, plain, in.screen.xy) * cloudless(in.world) * dark
     // Where the light only grazes a surface, the shadow map leaves specks.
     * mix(1.0, smoothstep(0.0, 0.15, dot(plain, g.sun.xyz)), g.look.x);
   // Leaves let some of the light through that comes from behind them.
@@ -820,6 +876,8 @@ fn leaf(in: Lit) -> vec2f {
   }
   light += free * (color * (1.0 - metal) * around + mirror * mix(mirrored, around, rough));
   var air = sky(-v);
+  // Over hills, fog has the color of the sky above it, or its edge would show against that.
+  if (g.valley.y > 0.0 && v.y > 0.0) { air = sky(normalize(vec3f(-v.x, 0.0, -v.z))); }
   if (g.look.x > 0.5) {
     light = film(light + beams(-v, air_lit));
     air = film(air + beams(-v, air_lit));
@@ -827,7 +885,7 @@ fn leaf(in: Lit) -> vec2f {
   // What glows stays brighter than white, for its halo.
   light += in.color.rgb * in.color.w;
 
-  let fog = foggy(length(to_eye));
+  let fog = foggy(-to_eye);
   // The last number says how much of this belongs in the bloom: only what glows. For what one can see through, it is the opacity.
   let last = select(min(in.color.w, 1.0) * (1.0 - fog), in.surface.w, in.surface.w < 1.0);
   return vec4f(mix(light, air, fog), last);
@@ -865,7 +923,7 @@ struct Puff {
   }
   // Not in front of the eye itself, where it would cover everything.
   let near = select(smoothstep(0.4, 2.5, far), smoothstep(0.5, 1.5, far), drop);
-  return Puff(g.view * vec4f(world, 1.0), uv, vec4f(color + t.color.rgb * t.color.w, t.surface.x * near), vec4f(air, foggy(far)),
+  return Puff(g.view * vec4f(world, 1.0), uv, vec4f(color + t.color.rgb * t.color.w, t.surface.x * near), vec4f(air, foggy(-way)),
     vec2f(t.turn.y, t.turn.x * 7.0));
 }
 
@@ -887,13 +945,33 @@ struct Screen { @builtin(position) at: vec4f, @location(0) uv: vec2f }
   return Screen(vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0), uv);
 }
 
+// Small stars, always at the same places: at most one in each cell of a cube around the eye. `pixel`: how wide one is.
+fn stars(dir: vec3f, pixel: f32) -> f32 {
+  let side = side(dir);
+  let axis = side / 2;
+  let p = vec2f(dir[(axis + 1) % 3], dir[(axis + 2) % 3]) / abs(dir[axis]) * 44.0;
+  let cell = floor(p) + f32(side) * 131.0;
+  let bright = chance(cell);
+  if (bright < 0.8) { return 0.0; }
+  let at = 0.25 + 0.5 * vec2f(chance(cell + 31.0), chance(cell + 57.0));
+  // Not smaller than a pixel, or they would come and go as one turns.
+  let wide = min(44.0 * pixel * (1.1 + 0.9 * smoothstep(0.95, 1.0, bright)), 0.25);
+  return smoothstep(wide, 0.0, length(fract(p) - at)) * (0.12 + 1.4 * pow((bright - 0.8) * 5.0, 4.0));
+}
+
 @fragment fn sky_fs(in: Screen) -> @location(0) vec4f {
   let far = g.back * vec4f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, 1.0, 1.0);
   let dir = normalize(far.xyz / far.w - g.eye.xyz);
   if (g.look.x < 0.5) { return vec4f(sky(dir), 0.0); }
   if (g.look.w > 0.5) { return vec4f(film(sky(dir)), 0.0); }
   // The sky is further away than anything, so this only mixes with what is sky too.
-  return vec4f(film(real_sky(dir, true) + beams(dir, open(in.at.xy, length(far.xyz / far.w - g.eye.xyz)).y)), 0.0);
+  let night = smoothstep(0.06, 0.02, dot(g.sky.rgb, vec3f(0.3, 0.5, 0.2)));
+  var light = 0.0;
+  if (night > 0.0 && dir.y > 0.0) {
+    let pixel = 1.0 / (length(vec3f(g.view[0].y, g.view[1].y, g.view[2].y)) * f32(textureDimensions(corners).y));
+    light = stars(dir, pixel) * night * smoothstep(0.02, 0.35, dir.y) * (1.0 - cloudy(dir));
+  }
+  return vec4f(film(real_sky(dir, true) + light + beams(dir, open(in.at.xy, length(far.xyz / far.w - g.eye.xyz)).y)), 0.0);
 }
 
 // Where in the world a pixel of the depth picture is.

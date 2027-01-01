@@ -427,3 +427,34 @@ fn parts_and_what_rules_change_are_drawn() {
     let sky = spots("me.size = 0; look(\"sky\", \"#ff0000\", 0.5);").unwrap();
     assert_eq!(is(sky[0]), [true, false, false], "{sky:?}");
 }
+
+#[test]
+fn the_long_view_has_forests_valley_fog_and_stars() {
+    let see = |look_: &str, kinds: &str, things: &str| {
+        let look_ = format!(r#", "style": "real", {look_}"#);
+        look(&game(&look_, kinds, things, ""), &Extra::default())
+    };
+    let land = |size: &str| format!(r##""land": {{ "shape": "hills {size}", "color": "#306030", "body": "fixed" }}"##);
+    // Plants are only drawn up to 920 away, and this is some 2000 away.
+    let wide = land("8000 1 8000 3") + r##", "plant": { "shape": "cone 2 8", "color": "#ff0000", "body": "none" }"##;
+    let (flat, plants) = (r#"{ "kind": "land", "at": [0, -60, 0] }"#, r#"{ "kind": "plant", "scatter": 300000, "apart": 4 }"#);
+    let Some(bare) = see(r#""fog": 0"#, &wide, flat) else { return };
+    let forest = see(r#""fog": 0"#, &wide, &format!("{flat}, {plants}")).unwrap();
+    let red = |p: &Picture, y: f32| p.at(0.5, y)[0] - p.at(0.5, y)[1];
+    assert!(red(&bare, 0.53) < 0 && red(&forest, 0.53) > 30, "{:?} {:?}", bare.at(0.5, 0.53), forest.at(0.5, 0.53));
+
+    // A high wall stands in the fog, and its top does not.
+    let kinds =
+        land("2000 100 2000 3 0 0 400") + r##", "wall": { "shape": "box 300 260 1", "color": "#ff0000", "body": "none" }"##;
+    let things = r#"{ "kind": "land", "at": [0, 37, 0] }, { "kind": "wall", "at": [0, 0, -300] }"#;
+    let p = see(r#""fog": 600"#, &kinds, things).unwrap();
+    assert!(red(&p, 0.1) > red(&p, 0.48) + 30, "{:?} {:?}", p.at(0.5, 0.1), p.at(0.5, 0.48));
+
+    let sky = |color: &str| {
+        let p = see(&format!(r#""sky": "{color}", "sunlight": "{}""#, "#101020"), BOX, r#"{ "kind": "red", "at": [0, -3, 0] }"#);
+        let p = p.unwrap();
+        let bright = |x: u32, y: u32| p.light(x as f32 / 320.9, y as f32 / 180.9);
+        (1..320).flat_map(|x| (1..60).map(move |y| (x, y))).filter(|(x, y)| bright(*x, *y) > bright(x - 1, y + 2) + 60).count()
+    };
+    assert!(sky("#040814") > 20 && sky("#6fa3d8") == 0, "{} {}", sky("#040814"), sky("#6fa3d8"));
+}
