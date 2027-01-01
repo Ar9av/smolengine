@@ -27,6 +27,8 @@ pub(crate) struct Way {
     pub made: u32,
     pub points: Vec<[f32; 3]>,
     found: bool,
+    /// Where it leads, if that is a place and not a thing.
+    to: Option<[f32; 3]>,
 }
 
 /// A place: to the right, toward the viewer, and the floor, in whole units of height. So a bridge and the road under it are two.
@@ -143,25 +145,32 @@ impl World {
         }
     }
 
-    /// Walks to a thing around what is in the way. False: there is no way, and it goes as near as it can.
-    /// Also how many places it had to look at.
-    pub fn route(&mut self, game: &Game, shapes: &Shapes, i: usize, to: usize, speed: f32) -> (bool, usize) {
-        let (at, goal) = (self.things[i].at, self.things[to].at);
+    /// Walks to a place around what is in the way. False: there is no way, and it goes as near as it can.
+    /// Also how many places it had to look at. A `thing` is followed, and another place needs another way at once.
+    pub fn route(&mut self, game: &Game, shapes: &Shapes, i: usize, goal: [f32; 3], thing: bool, speed: f32) -> (bool, usize) {
+        let (at, to) = (self.things[i].at, (!thing).then_some(goal));
         // From far away the way hardly changes, and takes longer to find.
         let far = libm::hypotf(goal[0] - at[0], goal[2] - at[2]).min(200.0) as u32 * 3;
         let old = self.things[i]
             .way
             .take()
+            .filter(|w| match (w.to, to) {
+                (Some(a), Some(b)) => Vector::from(a).distance(b.into()) < 1.0,
+                (a, b) => a == b,
+            })
             .filter(|w| self.tick < w.made + if w.found { AGAIN + far } else { MUCH_LATER } + self.things[i].id % 8);
         // When many look for a way at once, some wait for the next tick.
         if self.searched.0 != self.tick {
             self.searched = (self.tick, 0);
         }
-        if old.is_none() && self.searched.1 > ENOUGH {
+        // In the first tick the physics engine knows no ground yet.
+        let early = to.is_some() && self.tick == self.entered;
+        if old.is_none() && (self.searched.1 > ENOUGH || early) {
             self.head(game, i, at, 0.0);
             return (true, 0);
         }
-        let (mut way, looked) = old.map_or_else(|| self.find_way(game, shapes, i, goal), |w| (w, 0));
+        let (way, looked) = old.map_or_else(|| self.find_way(game, shapes, i, goal), |w| (w, 0));
+        let mut way = Way { to, ..way };
         self.searched.1 += looked;
         let near = |p: &[f32; 3]| libm::hypotf(p[0] - at[0], p[2] - at[2]) < 0.35;
         while way.points.first().is_some_and(near) {
@@ -181,7 +190,7 @@ impl World {
 
     fn find_way(&self, game: &Game, shapes: &Shapes, i: usize, goal: [f32; 3]) -> (Way, usize) {
         let t = &self.things[i];
-        let none = |found: bool| Way { made: self.tick, points: Vec::new(), found };
+        let none = |found: bool| Way { made: self.tick, points: Vec::new(), found, to: None };
         let Some(shape) = &shapes[t.kind] else { return (none(true), 0) };
         let area = shape.compute_aabb(&t.pose());
         let half = area.half_extents();

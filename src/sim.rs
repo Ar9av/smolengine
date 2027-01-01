@@ -1218,6 +1218,9 @@ impl Sim {
             if alive(i) {
                 self.rules.call(1, i, None)?;
             }
+            if alive(i) {
+                self.rules.state(i)?;
+            }
             from = i + 1;
         }
         let was = s.world.borrow_mut().advance(&s.game, &s.shapes);

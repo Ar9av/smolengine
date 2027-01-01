@@ -19,11 +19,11 @@ pub const LONGEST_FIELD: usize = 1_000;
 const LONGEST_ARRAY: usize = 10_000;
 /// What a list in a field holds.
 pub const LONGEST_LIST: usize = 200;
-/// What can wait for `after`.
+/// What can wait for `after`, and what things can be told in one tick.
 const MOST_LATER: usize = 10_000;
 /// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
 pub const MOST_EVENTS: usize = 50_000;
-pub const EVENTS: [&str; 4] = ["start", "tick", "touch", "break"];
+pub const EVENTS: [&str; 5] = ["start", "tick", "touch", "break", "hear"];
 
 /// A thing, as rules see it: its place in the list. That place only changes between ticks, when no rule runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -699,17 +699,25 @@ fn engine(s: &Rc<Shared>) -> Engine {
         w.head(&c.game, m.0, to, speed);
         Ok(())
     });
-    let c = s.clone();
-    e.register_fn("route", move |m: Me, to: Me, speed: Dynamic| -> Res<bool> {
+    let route = |c: &Shared, m: Me, to: [f32; 3], thing: bool, speed: Dynamic| -> Res<bool> {
         let speed = within("route", &speed, 0.0, 1000.0)?;
         let mut w = c.world.borrow_mut();
         let kind = &c.game.kinds[w.things[m.0].kind];
         if !matches!(kind.body, Body::Character | Body::Moving) {
             return Err(format!("route needs the body \"character\" or \"moving\", and {} has another", kind.name).into());
         }
-        let (found, looked) = w.route(&c.game, &c.shapes, m.0, to.0, speed);
+        let (found, looked) = w.route(&c.game, &c.shapes, m.0, to, thing, speed);
         c.steps.set(c.steps.get() + looked as u64 * 5);
         Ok(found)
+    };
+    let c = s.clone();
+    e.register_fn("route", move |m: Me, to: Me, speed: Dynamic| {
+        let to = c.world.borrow().things[to.0].at;
+        route(&c, m, to, true, speed)
+    });
+    let c = s.clone();
+    e.register_fn("route", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic, speed: Dynamic| -> Res<bool> {
+        route(&c, m, [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?], false, speed)
     });
     let sees =
         |c: &Shared, m: Me, to: Me, degrees: f32| c.look(1, || c.world.borrow().sees(&c.game, &c.shapes, m.0, to.0, degrees));
@@ -736,6 +744,34 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let new = (w.tick + ticks, w.things[m.0].id, rule.chars().take(100).collect());
         w.later.push(new);
         Ok(())
+    });
+    let tell = |c: &Shared, to: Me, rule: &str, with: Option<Value>| -> Res<()> {
+        let mut w = c.world.borrow_mut();
+        if w.told.len() >= MOST_LATER {
+            return Err(format!("things were already told {MOST_LATER} times in this tick").into());
+        }
+        if with.as_ref().is_some_and(|v| letters(v) > LONGEST_FIELD) {
+            return Err(format!("a text to tell holds up to {LONGEST_FIELD} letters").into());
+        }
+        let id = w.things[to.0].id;
+        w.told.push((id, rule.chars().take(100).collect(), with));
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("tell", move |to: Me, rule: &str| tell(&c, to, rule, None));
+    let c = s.clone();
+    e.register_fn("tell", move |to: Me, rule: &str, with: Dynamic| -> Res<()> {
+        let with = from_script(&with, &c.world.borrow())?;
+        tell(&c, to, rule, Some(with))
+    });
+    // Most kinds have no ears.
+    let hears: Vec<bool> = s.game.kind_names().map(|k| s.game.rules.contains(&format!("{k}_hear"))).collect();
+    let c = s.clone();
+    e.register_fn("noise", move |m: Me, radius: Dynamic| -> Res<()> {
+        let radius = within("noise", &radius, 0.0, 1e6)?;
+        let all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| hears[t.kind]));
+        let from = c.world.borrow().things[m.0].id;
+        all.into_iter().try_for_each(|i| tell(&c, Me(i), "hear", Some(Value::Thing(Some(from)))))
     });
     e.register_fn("toward", |from: Dynamic, to: Dynamic, step: Dynamic| -> Res<f64> {
         let (from, to, step) = (number(&from)?, number(&to)?, number(&step)?.abs());
@@ -813,6 +849,8 @@ pub struct Rules {
     shared: Rc<Shared>,
     /// For each kind, the names of the rules it has, in the order of `EVENTS`.
     hooks: Vec<[Option<String>; 3]>,
+    /// For each kind, which field says what it does now, and the names of its rules for that.
+    states: Vec<(usize, Vec<String>)>,
 }
 
 impl Rules {
@@ -830,7 +868,7 @@ impl Rules {
             };
             vec![line(e.position(), format!("{}{hint}", e.err_type()))]
         })?;
-        let mistakes =
+        let (mistakes, states) =
             Reading { game: &shared.game, functions: functions(&ast), used: Vec::new(), out: Vec::new(), maps: self::maps(&ast) }
                 .rules(&ast);
         if !mistakes.is_empty() {
@@ -839,11 +877,31 @@ impl Rules {
         let names = functions(&ast);
         let hook = |kind: &str, event: &str| Some(format!("{kind}_{event}")).filter(|n| names.contains_key(n));
         let hooks = shared.game.kind_names().map(|k| [0, 1, 2].map(|e| hook(k, EVENTS[e]))).collect();
-        Ok(Self { engine, ast, shared: shared.clone(), hooks })
+        Ok(Self { engine, ast, shared: shared.clone(), hooks, states })
     }
 
     pub fn has(&self, kind: usize, event: usize) -> bool {
-        self.hooks[kind][event].is_some()
+        self.hooks[kind][event].is_some() || event == 1 && !self.states[kind].1.is_empty()
+    }
+
+    /// Runs the rule that the thing's field `state` names.
+    pub fn state(&self, me: usize) -> Result<(), String> {
+        let (name, known) = {
+            let w = self.shared.world.borrow();
+            let (kind, t) = (&self.shared.game.kinds[w.things[me].kind], &w.things[me]);
+            let (field, known) = &self.states[t.kind];
+            match t.fields.get(*field) {
+                Some(Value::Text(state)) if !known.is_empty() && !state.is_empty() => (format!("{}_{state}", kind.name), known),
+                _ => return Ok(()),
+            }
+        };
+        if !known.contains(&name) {
+            return Err(format!(
+                "game.rhai: its state needs the rule fn {name}(g, me), or \"\" for none; there is {}",
+                known.join(", ")
+            ));
+        }
+        self.run(&name, me, None)
     }
 
     /// Runs one rule, if the thing's kind has it.
@@ -1077,14 +1135,14 @@ enum Names {
     Level,
     /// A movement of the thing before it.
     Move,
-    /// What follows the kind in the name of a rule.
-    Rule,
+    /// What follows the kind in the name of a rule, which takes this.
+    Rule(&'static str),
     Any,
 }
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 46] = [
+const CALLS: [(&str, &str, &[Names]); 48] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1114,10 +1172,12 @@ const CALLS: [(&str, &str, &[Names]); 46] = [
     ("shake", "shake(0.3)", &[Any]),
     ("glide", "glide(me, x, y, z, 1.5)", &[Any, Any, Any, Any, Any]),
     ("seek", "seek(me, other, 3)", &[Any, Any, Any]),
-    ("route", "route(me, other, 3)", &[Any, Any, Any]),
+    ("route", "route(me, other, 3) or route(me, x, y, z, 3)", &[Any, Any, Any, Any, Any]),
     ("sees", "sees(me, other, 90)", &[Any, Any, Any]),
     ("every", "every(0.5)", &[Any]),
-    ("after", "after(me, 2, \"explode\")", &[Any, Any, Names::Rule]),
+    ("after", "after(me, 2, \"explode\")", &[Any, Any, Names::Rule("(g, me)")]),
+    ("tell", "tell(other, \"hurt\", 5)", &[Any, Names::Rule("(g, me, value)"), Any]),
+    ("noise", "noise(me, 10)", &[Any, Any]),
     ("toward", "toward(me.x, 5, 0.1)", &[Any, Any, Any]),
     ("remove", "remove(me)", &[Any]),
     ("create", "create(\"bat\", x, y, z)", &[Names::Kind, Any, Any, Any]),
@@ -1192,7 +1252,8 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    fn rules(mut self, ast: &AST) -> Vec<String> {
+    /// The mistakes, and for each kind what it does in its states.
+    fn rules(mut self, ast: &AST) -> (Vec<String>, Vec<(usize, Vec<String>)>) {
         if let Some(s) = ast.statements().iter().find(|s| !matches!(s, Stmt::Noop(_))) {
             self.out.push(line(s.position(), "only functions go at the top level; keep shared values in game.json under game"));
         }
@@ -1243,7 +1304,13 @@ impl Reading<'_> {
             body.statements().iter().for_each(|s| self.walk(s, &roles));
         }
         let hooks: Vec<String> = self.game.kind_names().flat_map(|k| EVENTS.map(|e| format!("{k}_{e}"))).collect();
+        let mut states: Vec<(usize, Vec<String>)> = vec![(0, Vec::new()); self.game.kinds.len()];
         for (name, at) in others {
+            if let Some((kind, field)) = self.is_state(&name) {
+                states[kind].0 = field;
+                states[kind].1.push(name);
+                continue;
+            }
             // A helper that is not used yet is fine. One that was meant to be a rule is not.
             let text = unknown("rule", &name, hooks.iter().map(String::as_str));
             let meant = text.contains("did you mean")
@@ -1258,7 +1325,24 @@ impl Reading<'_> {
         // Rhai keeps functions in no fixed order, so sort by line.
         self.out.sort_by_key(|m| m.split(':').nth(1).and_then(|n| n.parse::<usize>().ok()));
         self.out.dedup();
-        self.out
+        states.iter_mut().for_each(|s| s.1.sort());
+        (self.out, states)
+    }
+
+    /// Whether a function is what a kind does while its field `state` has that name: a name that is written down somewhere,
+    /// and nothing else calls the function.
+    fn is_state(&self, name: &str) -> Option<(usize, usize)> {
+        if self.used.iter().any(|u| u == name) || self.functions.get(name) != Some(&vec![2]) {
+            return None;
+        }
+        self.game.kinds.iter().enumerate().find_map(|(i, k)| {
+            let state = name.strip_prefix(&k.name)?.strip_prefix('_')?;
+            let field = k.fields.iter().position(|f| f.0 == "state")?;
+            let is = |v: &Value| matches!(v, Value::Text(t) if t == state);
+            let mut placed = self.game.levels.iter().flat_map(|l| &l.1).filter(|p| p.kind == i);
+            let written = self.game.rules.contains(&format!("\"{state}\"")) || is(&k.fields[field].1);
+            (written || placed.any(|p| is(&p.fields[field]))).then_some((i, field))
+        })
     }
 
     /// `g.score == 1;` where `=` was meant: it compares, and nothing uses the answer.
@@ -1388,10 +1472,10 @@ impl Reading<'_> {
             }
             return;
         };
-        // These can also be called with one value less, and a joint without a place. The last one of aiming is the player.
-        let shorter = ["look", "win", "act", "sees", "aim", "aimed", "spot", "shoot", "around", "motor"].contains(&name)
+        // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
+        let shorter = ["look", "win", "act", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell"].contains(&name)
             && given + 1 == args.len()
-            || name == "join" && given == 3;
+            || ["join", "route"].contains(&name) && given == 3;
         if args.len() != given && !shorter {
             // Lists have their own `remove` and `all`, which take more.
             if !in_language(name) || given < args.len() {
@@ -1418,12 +1502,12 @@ impl Reading<'_> {
                 let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.0.as_str());
                 ("movement", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())
             }
-            Names::Rule => {
+            Names::Rule(form) => {
                 let all: Vec<String> =
                     g.kind_names().map(|k| format!("{k}_{text}")).filter(|n| self.functions.contains_key(n)).collect();
                 if all.is_empty() {
                     let kind = g.kind_names().next().unwrap_or("bomb");
-                    self.out.push(line(at, format!("no rule has this name: write one like fn {kind}_{text}(g, me)")));
+                    self.out.push(line(at, format!("no rule has this name: write one like fn {kind}_{text}{form}")));
                 }
                 self.used.extend(all);
                 return;
