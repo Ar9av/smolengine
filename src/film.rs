@@ -1,13 +1,14 @@
 //! A play as one picture: a few moments side by side, each with its tick.
 
+use crate::model;
 use crate::render::{Extra, Renderer};
 use crate::run::{Play, Report, play_seen};
 use crate::world::Game;
+use serde_json::{Value as Json, json};
 use std::rc::Rc;
 
 /// Moments shown when nobody asks for certain ones.
 const USUAL: u32 = 6;
-pub const MOST: usize = 12;
 
 #[derive(Clone, Debug, Default)]
 pub struct Film {
@@ -15,6 +16,8 @@ pub struct Film {
     pub at: Vec<u32>,
     /// Boxes and names around everything.
     pub labels: bool,
+    /// Without the ticks.
+    pub plain: bool,
 }
 
 /// Films a play whose report is `r`. Gives a PNG file and the ticks in it.
@@ -27,7 +30,6 @@ pub fn film(game: &Rc<Game>, play: &Play, r: &Report, film: &Film) -> Result<(Ve
     };
     ticks.sort_unstable();
     ticks.dedup();
-    ticks.truncate(MOST);
     let mut renderer = pollster::block_on(Renderer::offscreen(game))?;
     let (wide, high) = if ticks.len() == 1 { (960, 540) } else { (480, 270) };
     let columns = ticks.len().min(if ticks.len() == 4 { 2 } else { 3 });
@@ -41,7 +43,7 @@ pub fn film(game: &Rc<Game>, play: &Play, r: &Report, film: &Film) -> Result<(Ve
         }
         let end =
             if w.tick == r.ticks { format!(" - {}", r.result.split(" at ").next().unwrap_or_default()) } else { String::new() };
-        let caption = format!("tick {}{end}", w.tick);
+        let caption = if film.plain { String::new() } else { format!("tick {}{end}", w.tick) };
         renderer.draw(game, w, (wide as u32, high as u32), &Extra { labels: film.labels, caption, ..Extra::default() });
         match renderer.pixels() {
             Err(e) => wrong = Some(e),
@@ -60,6 +62,67 @@ pub fn film(game: &Rc<Game>, play: &Play, r: &Report, film: &Film) -> Result<(Ve
         return Err(e);
     }
     Ok((png((columns * wide) as u32, (rows * high) as u32, &picture)?, ticks))
+}
+
+/// Moments of each movement.
+const MOMENTS: u32 = 5;
+/// More would make a picture that nobody can read.
+const MOST_MOVES: usize = 60;
+
+/// Every movement of a `.glb` file as one picture: a field for each, with its name and five figures, from its beginning to its end.
+/// It is the film of a small game in which these five do the same, one a little later than the other.
+pub fn movements(model: &[u8]) -> Result<(Vec<u8>, String), Vec<String>> {
+    let fail = |e: String| vec![e];
+    let names = model::read(model).map_err(fail)?.bones.map_or_else(Vec::new, |b| b.names());
+    let shown = &names[..names.len().min(MOST_MOVES)];
+    let moves: serde_json::Map<String, Json> =
+        shown.iter().enumerate().map(|(i, n)| (format!("m{i}"), json!({ "move": n, "whole": true }))).collect();
+    let mut kind = json!({ "shape": "box 1.4 2 1.4", "body": "none", "model": "a.glb", "fields": { "late": 0 } });
+    if !moves.is_empty() {
+        kind["moves"] = moves.into();
+    }
+    // Without movements, one sees it from all sides.
+    let turn = |i: u32| if names.is_empty() { i * 360 / MOMENTS } else { 40 };
+    let figures =
+        (0..MOMENTS).map(|i| json!({ "kind": "one", "at": [f64::from(i) * 1.7 - 3.4, 1, 0], "turn": turn(i), "late": i }));
+    let things: Vec<Json> =
+        figures.chain([json!({ "kind": "eye", "at": [0, 0.9, 0] }), json!({ "kind": "floor", "at": [0, -0.5, 0] })]).collect();
+    let game = json!({
+        "smolengine": 1, "name": "movements", "game": { "name": "" }, "hud": [{ "text": "{name}", "at": "bottom" }],
+        "look": { "follow": "eye", "camera": [0, 0.7, 6.3], "sky": "#aebfd0" }, "levels": { "all": things },
+        "kinds": { "one": kind, "eye": { "body": "none" }, "floor": { "shape": "box 60 1 60", "body": "fixed", "color": "#8a8f98" } },
+    });
+    let open = |rules: &str| Game::open(&game.to_string(), rules, &|_| Ok(model.to_vec())).map(Rc::new);
+    let all = open("")?;
+    let long = |i: usize| {
+        let figure = all.kinds.iter().find_map(|k| k.figure.as_ref())?;
+        figure.moves.iter().find(|m| m.name == format!("m{i}")).map(|m| m.clip.ticks())
+    };
+    let (mut rules, mut at, mut now, mut said) = (String::new(), Vec::new(), 0, String::new());
+    for (i, name) in shown.iter().enumerate() {
+        let ticks = long(i).unwrap_or(1);
+        // Long enough for the one before to be over.
+        now += ticks + 30;
+        at.push(now);
+        // A name can be anything, also something that ends the text in the rule.
+        let name: String = name.chars().filter(|c| c.is_alphanumeric() || " _-|.:".contains(*c)).take(60).collect();
+        let text = format!("{name}, {:.1} s", f64::from(ticks) / 60.0);
+        rules += &format!(
+            "if tick() == {now} - ({ticks} * (2 * me.late + 1) + {MOMENTS}) / {} {{ act(me, \"m{i}\"); g.name = \"{text}\"; }}\n",
+            MOMENTS * 2
+        );
+        said += &format!("{text}\n");
+    }
+    if names.len() > shown.len() {
+        said += &format!("and {} more, which are not in the picture\n", names.len() - shown.len());
+    }
+    let game = open(&format!("fn one_tick(g, me) {{\n{rules}}}"))?;
+    let last = at.last().copied().unwrap_or(1);
+    let r = Report { ticks: last, ..Report::default() };
+    let play = Play { ticks: Some(last), ..Play::default() };
+    let (png, _) = film(&game, &play, &r, &Film { at: if at.is_empty() { vec![1] } else { at }, plain: true, ..Film::default() })
+        .map_err(fail)?;
+    Ok((png, if said.is_empty() { "no movements: it is shown from five sides\n".into() } else { said }))
 }
 
 /// A PNG file from red, green and blue bytes.

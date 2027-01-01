@@ -71,6 +71,8 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --vary player.jump=1.2,1.6
                              play with each value and compare; more than one tries all combinations
 
+  smolengine look <file.glb> out.png      every movement in a model as one picture, each with its name
+
   smolengine find <folder> \"score == 1\" \"won\"
                                           find keys that make these true in turn, in up to 90 s
       --while \"lives == 3\"  must stay true all the time
@@ -161,7 +163,7 @@ fn show(r: &Report, out: &mut Out) {
 }
 
 #[cfg(not(target_env = "musl"))]
-use smolengine::film::{Film, film as filmed};
+use smolengine::film::{Film, film as filmed, movements};
 
 #[cfg(not(target_env = "musl"))]
 /// Where a game keeps what the player has reached.
@@ -477,6 +479,11 @@ fn filmed(_: &Rc<Game>, _: &Play, _: &Report, _: &Film) -> Result<(Vec<u8>, Vec<
     Err("this build has no graphics".into())
 }
 
+#[cfg(target_env = "musl")]
+fn movements(_: &[u8]) -> Result<(Vec<u8>, String), Vec<String>> {
+    Err(vec!["this build has no graphics".into()])
+}
+
 /// Words, and options with their values.
 type Typed<'a> = (Vec<&'a str>, Vec<(&'a str, String)>);
 
@@ -664,6 +671,16 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             Ok(true)
         }
         Some("play") => run_plays(&args[1..], out),
+        Some("look") => {
+            let [model, to] = &args[1..] else {
+                return Err(vec!["write: smolengine look <file.glb> out.png".into()]);
+            };
+            let (png, said) = movements(&bytes(Path::new(model)).map_err(|e| vec![format!("{model}: {e}")])?)
+                .map_err(|all| all.into_iter().map(|e| format!("{model}: {e}")).collect::<Vec<_>>())?;
+            fs::write(to, png).map_err(|e| vec![format!("cannot write {to}: {e}")])?;
+            say!(out, "{said}{to} shows them, each from its beginning to its end");
+            Ok(true)
+        }
         Some("find") => run_find(&args[1..], out),
         Some("run") => {
             let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -706,9 +723,11 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             Ok(true)
         }
         Some("check") => Err(vec!["write: smolengine check <folder>".into()]),
-        Some(other) => {
-            Err(vec![unknown("command", other, ["guide", "check", "play", "find", "run", "join", "export", "share", "mcp"])])
-        }
+        Some(other) => Err(vec![unknown(
+            "command",
+            other,
+            ["guide", "check", "play", "look", "find", "run", "join", "export", "share", "mcp"],
+        )]),
     }
 }
 
