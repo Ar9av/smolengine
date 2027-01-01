@@ -135,6 +135,8 @@ function prepare() {
     }
     return t;
   });
+  // Which lights reach each part of the world.
+  cells = texture(gl.RGBA8UI, 256, 128, gl.NEAREST);
   bones = { texture: texture(gl.RGBA32F, 3 * Math.max(1, room[0]), Math.max(1, room[1]), gl.NEAREST), wide: 3 * room[0] };
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.indices);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, u32(indices, indexCount), gl.STATIC_DRAW);
@@ -158,7 +160,7 @@ function shade(maps, lamps) {
   shadows = [maps, lamps];
 }
 
-let layers, ground, bones, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
+let layers, ground, bones, cells, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
@@ -209,7 +211,7 @@ function draw() {
   const box = canvas.getBoundingClientRect(), dots = Math.min(2, devicePixelRatio || 1);
   const [wide, high] = [box.width, box.height].map((n) => Math.max(1, Math.round(n * dots)));
   resize(wide, high);
-  const [globals, globalCount, things, thingCount, rects, rectCount, pose, poseCount, clear, grass, lamps, ...more] = list(engine.draw(wide, high));
+  const [globals, globalCount, things, thingCount, rects, rectCount, pose, poseCount, near, nearCount, clear, grass, lamps, ...more] = list(engine.draw(wide, high));
   const rest = more.slice(lamps * 5);
   // The light that bounces changes only with the level. Styles without it get one dark point.
   const [level, x, y, z, at] = list(engine.bounces());
@@ -226,6 +228,8 @@ function draw() {
   fill(gl.ARRAY_BUFFER, 'things', things, thingCount);
   put(10, bones.texture);
   if (poseCount) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, bones.wide, poseCount / 4 / bones.wide, gl.RGBA, gl.FLOAT, f32(pose, poseCount));
+  put(13, cells);
+  if (nearCount) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, nearCount / 256, gl.RGBA_INTEGER, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, near, nearCount * 4));
 
   const [tall, slope, ...fresh] = list(engine.ground());
   ground.forEach((t, i) => {
@@ -259,7 +263,7 @@ function draw() {
   gl.bindVertexArray(buffers.solid);
   for (const place of [1, 3, 4, 9]) put(place, null);
   // These numbers are `look` in the globals: hills have a second shadow map, and only the real style has mirrors.
-  const [real, , hills] = f32(globals, globalCount).slice(192, 195), maps = hills ? 2 : 1;
+  const [real, , hills] = f32(globals, globalCount).slice(64, 67), maps = hills ? 2 : 1;
   // The room for lamps stays once there was one.
   if (shadows[0] !== maps || lamps && !shadows[1]) shade(maps, lamps ? 1 : shadows[1]);
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFrame);

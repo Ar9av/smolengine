@@ -529,3 +529,76 @@ fn a_model_is_shown_with_all_its_movements() {
     assert!(movements(&odd).unwrap().1.contains("We, 1.8 s"));
     assert!(movements(b"nothing").unwrap_err()[0].contains(".glb"));
 }
+
+/// Each of them lights its own part of a wall, in its own color.
+#[test]
+fn many_lamps_shine_at_once() {
+    let kinds = r##""red": { "body": "none", "color": "#ff0000", "light": 1.6 }, "blue": { "body": "none", "color": "#0000ff", "light": 1.6 },
+        "back": { "shape": "box 40 40 1", "color": "#ffffff", "body": "none" }"##;
+    let lamp = |i: i32| {
+        let kind = if (i % 12 + i / 12) % 2 == 0 { "red" } else { "blue" };
+        format!(r#"{{ "kind": "{kind}", "at": [{}, {}, 0.6] }}, "#, f64::from(i % 12) * 1.2 - 6.6, f64::from(i / 12) * 1.2 - 3.0)
+    };
+    let things = (0..72).map(lamp).collect::<String>() + r#"{ "kind": "back", "at": [0, 0, -0.5] }"#;
+    for style in ["toy", "real"] {
+        let look_ = format!(r##", "sky": "#000000", "sunlight": "#000000", "style": "{style}""##);
+        let Some(p) = look(&game(&look_, kinds, &things, ""), &Extra::default()) else { return };
+        for (x, y, is_red) in [(0, 0, true), (11, 0, false), (0, 5, false), (11, 5, true), (5, 2, false)] {
+            let (x, y) = (x as f32 * 1.2 - 6.6, y as f32 * 1.2 - 3.0);
+            let [r, _, b] = p.at(0.5 + x / 14.72, 0.5 - y / 8.28);
+            assert!(r.max(b) > 120 && (r > b + 60) == is_red && (b > r + 60) != is_red, "{style}, at {x} {y}: {r} {b}");
+        }
+    }
+}
+
+/// It shines where the thing looks, each copy of its first glowing part for itself, and not to the sides.
+#[test]
+fn a_beam_is_a_cone() {
+    let kinds = r##""car": { "body": "none", "color": "#ffffff", "light": 20, "beam": 20, "bright": 0.5, "parts": [
+            { "shape": "sphere .05", "at": [-3, 0, 0], "glow": 1, "copies": 2, "step": [6, 0, 0] },
+            { "shape": "sphere .05", "at": [0, 0, 0], "glow": 1 } ] },
+        "back": { "shape": "box 40 40 1", "color": "#ffffff", "body": "none" }"##;
+    for style in ["toy", "real"] {
+        let look_ = format!(r##", "sky": "#000000", "sunlight": "#000000", "style": "{style}""##);
+        // Turned around, so that it looks at the wall.
+        let things = r#"{ "kind": "car", "at": [0, 0, 5], "turn": 180 }, { "kind": "back", "at": [0, 0, -0.5] }"#;
+        let Some(p) = look(&game(&look_, kinds, things, ""), &Extra::default()) else { return };
+        let at = |x: f32, y: f32| p.at(0.5 + x / 14.72, 0.5 - y / 8.28).into_iter().max().unwrap();
+        for x in [-3.0, 3.0] {
+            assert!(at(x, 0.3) > 120, "{style}: the middle of the light at {x} is dark: {}", at(x, 0.3));
+            assert!(at(x, 1.6) < 30 && at(x, -1.6) < 30, "{style}: it is too wide at {x}");
+        }
+        assert!(at(0.0, 1.0) < 30, "{style}: the other parts that glow do not shine");
+        let soft = at(3.0, 0.75);
+        assert!(
+            soft < at(3.0, 0.2) && soft > at(3.0, 1.2),
+            "{style}: its edge is soft: {:?}",
+            [0.0, 0.2, 0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 1.2].map(|y| at(3.0, y))
+        );
+    }
+}
+
+/// Blocks are not flat: near by, light from the left and from the right finds other sides of them. Far away they are calm.
+#[test]
+fn patterns_have_relief_near_by_and_are_calm_far_away() {
+    for pattern in ["bricks", "cobbles", "planks", "tiles", "shingles"] {
+        let see = |x: f32, far: f32| {
+            let wall = format!(
+                r##""wall": {{ "shape": "box 500 500 1", "color": "#999999", "pattern": "{pattern}", "body": "none" }}"##
+            );
+            let mut game = game(r#", "style": "real""#, &wall, &format!(r#"{{ "kind": "wall", "at": [0, 0, {far}] }}"#), "");
+            Rc::get_mut(&mut game).unwrap().look.sun = [x, 1.0, 1.0];
+            look(&game, &Extra::default())
+        };
+        let differ = |far: f32| -> Option<f32> {
+            let (a, b) = (see(-3.0, far)?, see(3.0, far)?);
+            let places = || (10..90).flat_map(|x| (10..90).map(move |y| (x as f32 / 100.0, y as f32 / 100.0)));
+            let light = |p: &Picture, (x, y)| p.at(x, y)[1] as f32;
+            // The whole wall may be a little brighter from one side.
+            let mean = places().map(|p| light(&a, p) - light(&b, p)).sum::<f32>() / 6400.0;
+            Some(places().map(|p| (light(&a, p) - light(&b, p) - mean).abs()).sum::<f32>() / 6400.0)
+        };
+        let (Some(near), Some(far)) = (differ(5.0), differ(-200.0)) else { return };
+        assert!(near > 2.0 && far < near / 2.0, "{pattern}: {near} near by, {far} far away");
+    }
+}

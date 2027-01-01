@@ -189,7 +189,8 @@ struct Puff {
 }
 
 /// The puffs of this picture: first those that glow, then how many these are. In both parts, the furthest come first.
-pub fn puffs(game: &Game, w: &World, now: u32, eye: Vec3, wet: bool) -> (Vec<f32>, usize) {
+/// `beams`: where each begins, where it goes, and its numbers as in shader.wgsl.
+pub fn puffs(game: &Game, w: &World, now: u32, eye: Vec3, wet: bool, beams: &[(Vec3, Vec3, [f32; 12])]) -> (Vec<f32>, usize) {
     let mut all: Vec<Puff> = Vec::new();
     let mut from = w.of(game, |k| !k.emits.is_empty());
     let far = |at: [f32; 3]| (Vec3::from(at) - eye).length_squared();
@@ -203,6 +204,8 @@ pub fn puffs(game: &Game, w: &World, now: u32, eye: Vec3, wet: bool) -> (Vec<f32
             }
         }
     }
+    let fog = w.show.scene(game, 2, now)[0];
+    beams.iter().for_each(|(at, way, l)| all.extend(beam(*at, *way, l, fog)));
     all.extend((0..if wet { 0 } else { DROPS }).filter_map(|i| falling(game, w, now, eye, i)));
     all.sort_by(|a, b| {
         let far = |p: &Puff| (p.at - eye).length_squared();
@@ -214,6 +217,19 @@ pub fn puffs(game: &Game, w: &World, now: u32, eye: Vec3, wet: bool) -> (Vec<f32
         [p.at.x, p.at.y, p.at.z, 1.0, p.turn, p.lumps, 0.0, 0.0, r, g, b, p.glow, p.opacity, 0.0, wide, high]
     });
     (numbers.collect(), bright)
+}
+
+/// What one sees of a beam in fog: soft balls from its lamp on, each larger than the last by the same part, so all overlap alike.
+fn beam(at: Vec3, way: Vec3, l: &[f32; 12], fog: f32) -> impl Iterator<Item = Puff> {
+    const BALLS: i32 = 24;
+    const FIRST: f32 = 0.08;
+    let (reach, wide, color) = (l[3] * 0.7, (1.0 / (l[11] * l[11]) - 1.0).sqrt().clamp(0.01, 2.0), [l[4], l[5], l[6]]);
+    (0..BALLS).map(move |i| {
+        let half = FIRST * (1.0 + reach * wide / FIRST).powf((i as f32 + 0.5) / BALLS as f32);
+        let far = (half - FIRST) / wide;
+        let opacity = (1.0 - far / reach) * (reach / fog).min(0.5) * 0.03;
+        Puff { at: at + way * far, size: [half; 2], color, glow: 2.0, opacity, turn: 0.0, lumps: 0.0 }
+    })
 }
 
 fn rising(t: &Thing, n: u32, e: &Emits, size: f32, now: u32) -> impl Iterator<Item = Puff> {
@@ -586,7 +602,7 @@ mod tests {
         let kinds =
             r#""fire": { "emits": ["fire", "smoke 2"] }, "ship": { "shape": "box 1 1 1", "body": "moving", "emits": "dust" }"#;
         let s = sim("", kinds, r#"{ "kind": "fire", "at": [0, 0, 0] }"#);
-        let all = |eye: Vec3| puffs(&s.shared.game, &s.world(), 90, eye, false);
+        let all = |eye: Vec3| puffs(&s.shared.game, &s.world(), 90, eye, false, &[]);
         let (numbers, bright) = all(Vec3::Z * 9.0);
         assert_eq!((numbers.len() / 16, bright), (56, 30), "fire shines and smoke does not");
         let highest = numbers.chunks(16).map(|p| p[1]).fold(0.0, f32::max);
@@ -599,7 +615,7 @@ mod tests {
         assert_eq!(all(Vec3::Z * 9.0), all(Vec3::Z * 9.0));
         let s = sim("", kinds, r#"{ "kind": "ship", "at": [0, 0, 0] }"#);
         s.shared.world.borrow_mut().things[0].vel = [10.0, 0.0, 0.0];
-        let dust = puffs(&s.shared.game, &s.world(), 90, Vec3::Z * 9.0, false).0;
+        let dust = puffs(&s.shared.game, &s.world(), 90, Vec3::Z * 9.0, false, &[]).0;
         assert!(dust.chunks(16).filter(|p| p[0] < -2.0).count() > 9, "behind the ship");
     }
 
@@ -607,17 +623,17 @@ mod tests {
     fn rain_stops_at_roofs() {
         let kinds = r#""roof": { "shape": "box 8 1 8", "body": "fixed" }"#;
         let s = sim(r#""weather": "rain""#, kinds, r#"{ "kind": "roof", "at": [0, 4, 0] }"#);
-        let drops = puffs(&s.shared.game, &s.world(), 90, Vec3::ZERO, false).0;
+        let drops = puffs(&s.shared.game, &s.world(), 90, Vec3::ZERO, false, &[]).0;
         let under = |p: &&[f32]| p[0].abs() < 4.0 && p[2].abs() < 4.0 && p[1] < 3.0;
         assert!(drops.len() / 16 > 800 && !drops.chunks(16).any(|p| under(&p)));
-        assert!(puffs(&s.shared.game, &s.world(), 90, Vec3::ZERO, true).0.is_empty(), "none under water");
+        assert!(puffs(&s.shared.game, &s.world(), 90, Vec3::ZERO, true, &[]).0.is_empty(), "none under water");
     }
 
     #[test]
     fn leaves_fall_embers_rise_and_mist_lies() {
         let heights = |emits: &str| {
             let s = sim("", &format!(r#""a": {{ "emits": "{emits}" }}"#), r#"{ "kind": "a", "at": [0, 0, 0] }"#);
-            let all = puffs(&s.shared.game, &s.world(), 300, Vec3::Z * 30.0, false).0;
+            let all = puffs(&s.shared.game, &s.world(), 300, Vec3::Z * 30.0, false, &[]).0;
             let y = |t: &[f32; 16]| t[1];
             let all = all.as_chunks::<16>().0;
             (all.iter().map(y).fold(0.0, f32::min), all.iter().map(y).fold(0.0, f32::max))

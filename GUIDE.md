@@ -42,7 +42,7 @@ More: `smolengine guide look` (read it to make a game beautiful: light, parts, p
 ```
 
 - `at` is the centre of the shape: x right, y up, z toward the viewer. This floor's top is at 0, so the player stands at 0.8.
-- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `dome <radius>`, `capsule <radius> <height>`, `cylinder` and `cone` the same, `wedge <width> <height> <depth>` (a ramp, high at the back, -z), `roof` and `rock` the same, `plane <width> <depth>`, `ring <radius> <width>` (flat), `prism <sides> <radius> <height>`.
+- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `dome <radius>`, `capsule <radius> <height>`, `cylinder` and `cone` the same, `wedge <width> <height> <depth>` (ramp, high at -z), `roof` and `rock` the same, `plane <width> <depth>`, `ring <radius> <width>` (flat), `prism <sides> <radius> <height>`, `turned` (see `look`).
 - `parts` are drawn instead of the shape, seen from its centre and facing +z. Others still touch the shape.
 - Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. `none` only runs rules.
 - `bounce` 0 to 1 and `friction` are for `dynamic` bodies.

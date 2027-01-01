@@ -346,3 +346,56 @@ fn the_worst_roads_are_refused_or_cost_little() {
     let said = Game::parse(json, "").unwrap_err().join("\n");
     assert!(said.contains(r#"brook must stand where its hills are: "at": [0, 4, 0]"#), "{said}");
 }
+
+/// Lamps and beams that are too many, too wide or nowhere.
+#[test]
+fn lamps_from_strangers_cannot_break_a_picture() {
+    let game = |kind: &str, things: &str, rules: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "look": {{ "style": "real", "fog": 30, "camera": [0, 5, 9] }}, "kinds": {{ "a": {{ "body": "none", {kind} }} }}, "levels": {{ "l": [{things}] }} }}"#
+        );
+        Game::parse(&json, rules).map(Rc::new).map_err(|e| e.join("\n"))
+    };
+    for (kind, says) in [
+        (r#""beam": 40"#, "needs \"light\" beside it"),
+        (r#""light": 9, "beam": 0"#, "a.beam"),
+        (r#""light": 9, "beam": 180"#, "a.beam"),
+        (r#""light": 9, "beam": -1e30"#, "a.beam"),
+        (r#""light": 9, "beam": "wide""#, "a.beam"),
+        (r#""light": 1e30, "beam": 9"#, "a.light"),
+    ] {
+        let said = game(kind, r#"{ "kind": "a", "at": [0, 0, 0] }"#, "").unwrap_err();
+        assert!(said.contains(says), "{kind}: {said}");
+    }
+    let things: Vec<String> = (0..900).map(|i| format!(r#"{{ "kind": "a", "at": [{}, 1, {}] }}"#, i % 30, i / 30)).collect();
+    let parts = r#""parts": [{ "shape": "sphere .1", "glow": 1, "copies": 100, "step": [0.1, 0, 0] }]"#;
+    let rules = "fn a_tick(g, me) { me.size = (tick() % 3) * 0.01; me.light = 100; me.turn = tick() * 9999; if tick() == 20 { me.x = 900000; } }";
+    let start = std::time::Instant::now();
+    for beam in [1, 90, 170] {
+        let kind = format!(r#""light": 100, "beam": {beam}, "bright": 10, "shadows": true, {parts}"#);
+        let game = game(&kind, &things.join(","), rules).unwrap();
+        let (sim, mut shapes) = (Sim::new(&game, 1, 0).unwrap(), Shapes::new(&game));
+        for _ in 0..40 {
+            sim.step(Keys::default()).unwrap();
+            let p = Picture::new(&game, &mut shapes, &sim.world(), (100, 100), &Extra::default());
+            assert!(p.globals.lights.as_flattened().iter().chain(&p.things).all(|n| n.is_finite()));
+        }
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// Parts are made before anybody sees how many there are.
+#[test]
+fn a_million_parts_do_not_fill_the_memory() {
+    let start = std::time::Instant::now();
+    for shape in ["turned 1 1 1 2 1 3 1 4 1 5 1 6 1 7 1 8 1 9 1 10 1 11 1 12 1 13 1 14 1 15 1 16", "rock 1 2 3", "sphere 1"] {
+        let part = format!(r#"{{ "shape": "{shape}", "copies": 100, "step": [1, 0, 0] }}"#);
+        let kind = format!(r#"{{ "body": "none", "parts": [{}] }}"#, vec![part; 3000].join(","));
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "a": {kind}, "b": {kind} }}, "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
+        );
+        let said = Game::parse(&json, "").unwrap_err().join("\n");
+        assert!(said.contains("up to 1000000 corners"), "{said}");
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

@@ -106,7 +106,7 @@ Unreal was not installed or run for this table: its numbers come from the linked
 
 | | Smolengine | Unreal Engine 5.9 |
 |---|---|---|
-| Looks | One sun and up to four lamps with shadows, patterns and PNG pictures, smoke, fire, rain, snow and grass, and trees with leaves and needles. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
+| Looks | One sun and up to 200 lamps at once, four of them with shadows, headlights and spotlights that one sees in fog, stone and wood with relief, PNG pictures, smoke, fire, rain, snow and grass, and trees with leaves and needles. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
 | What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump, act while they walk, carry things, look at others and find steps with their feet. Hills up to 40 km wide with roads, rivers and ridges, and millions of trees and stones, of which up to 100,000 around the player are there at once. Levels put together from several files, sounds that come from a place, music, camera shots, cars, joints with motors, water to swim in, walls that break, cloth, jelly, aiming with the mouse, saved progress, and chasers that find a way around walls. A simple editor for levels | **Far more**: a full editor for everything, characters whose faces move and whose movements blend far better, worlds larger still and far richer, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.7 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
@@ -125,27 +125,27 @@ On an Apple M4 Pro with 24 GB, on 2027-01-01, with [tests/bench.mjs](tests/bench
 
 | Without pictures | |
 |---|---|
-| `check` of a game | 5 to 11 ms. 49 ms with the cloth of moth-watch, 141 ms in the large world of valley-run |
-| Playing a game through | 270 to 580 times as fast as a person: the 21 s of last-light take 38 ms. valley-run is 58 times as fast, and moth-watch with its four cloths 25 times |
+| `check` of a game | 5 to 15 ms. 48 ms with the cloth of moth-watch, 76 ms in the large world of valley-run |
+| Playing a game through | 225 to 650 times as fast as a person: the 21 s of last-light take 34 ms. valley-run is 71 times as fast, and moth-watch with its four cloths 27 times |
 | Compiling the engine from source, with its packages already downloaded | 74 s |
 
 | Things that all think, move and bump | One tick on the Mac | One tick as WebAssembly |
 |---|---|---|
-| 100 | 0.15 ms | 0.29 ms |
-| 500 | 0.7 ms | 1.3 ms |
-| 1,000 | 1.5 ms | 2.6 ms |
-| 2,000 | 3.2 ms | 5.4 ms |
+| 100 | 0.15 ms | 0.27 ms |
+| 500 | 0.8 ms | 1.3 ms |
+| 1,000 | 1.6 ms | 2.6 ms |
+| 2,000 | 3.2 ms | 5.3 ms |
 
 A game has 16.7 ms for each tick and its picture.
 
 | In a browser (Chromium without a window) | last-light | [pier](games/pier), style close to real | [valley-run](games/valley-run), a large world in the same style | [moth-watch](games/moth-watch), cloth and lamps with shadows | [wide](tests/wide), a forest of 41 by 41 km | pier with photographed wood and stone |
 |---|---|---|---|---|---|---|
-| Travels over the network | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 3.2 MB |
-| First picture at 10 Mbit/s | 1.6 s | 1.7 s | 1.9 s | 1.7 s | 2.2 s | 3.2 s |
-| A tick and its picture at 1920 x 1080 | 2.9 ms | 10.3 ms | 9.0 ms | 6.7 ms | 9.9 ms | 8.4 ms |
-| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 50 MB | 12 MB | 93 MB | 42 MB |
+| Travels over the network | 1.6 MB | 1.6 MB | 1.7 MB | 1.6 MB | 1.6 MB | 3.2 MB |
+| First picture at 10 Mbit/s | 1.6 s | 1.8 s | 2.0 s | 1.7 s | 2.3 s | 3.2 s |
+| A tick and its picture at 1920 x 1080 | 2.9 ms | 10.8 ms | 7.6 ms | 7.0 ms | 10.1 ms | 8.4 ms |
+| Memory of the engine, without the browser and the graphics card | 3 MB | 10 MB | 50 MB | 12 MB | 103 MB | 42 MB |
 
-The last column is from the day before, when the player was 0.3 MB smaller and trees had no leaves of their own. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time: those within about a kilometer, drawn up to 900 units away.
+The last column is from the day before, when the player was smaller and surfaces had no relief. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time: those within about a kilometer, drawn up to 900 units away. A thick forest close to the camera costs the most: 16.4 ms in [tests/forest](tests/forest).
 
 A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 70 KB.
 
@@ -202,12 +202,12 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 5.89 MB | 6 MB |
-| Linux program, one file | 5.49 MB | 6 MB |
-| Web build, gzipped | 1.68 MB | 2 MB |
+| Mac program, stripped | 5.92 MB | 6 MB |
+| Linux program, one file | 5.53 MB | 6 MB |
+| Web build, gzipped | 1.66 MB | 2 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
-| Time per tick, 500 busy things, Apple M4 Pro | 0.7 ms | 4 ms |
+| Time per tick, 500 busy things, Apple M4 Pro | 0.8 ms | 4 ms |
 | Guide | 1,000 words | 1,000 words |
 
 [The gate](gate/README.md) records why the rules are written in Rhai and where the limits come from.

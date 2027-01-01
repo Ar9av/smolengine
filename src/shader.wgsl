@@ -1,6 +1,8 @@
 // Every shader of the engine. The set is fixed and built before the first frame, so none can compile during play.
 
-struct Light { at: vec3f, reach: f32, color: vec3f, line: f32 } // the color holds how bright it is; line: 1 more than that of its shadows, or 0
+// The color holds how bright it is. line: 1 more than that of its shadows, or 0, and after the point how much these have faded.
+// way: where a beam shines to, and beam: the cosine of half its angle, or 0 for a light to all sides.
+struct Light { at: vec3f, reach: f32, color: vec3f, line: f32, way: vec3f, beam: f32 }
 
 struct Globals {
   view: mat4x4f,
@@ -10,14 +12,14 @@ struct Globals {
   sun: vec4f,         // toward the sun; w: size of a shadow texel in the world
   sky: vec4f,         // w: number of lights
   sunlight: vec4f,    // w: seconds, for what moves by itself
-  lights: array<Light, 16>,
   look: vec4f,         // 1 for the real style, how far a corner darkens, 1 with a second shadow map, 1 under water
   tiles: array<vec4f, 4>, // how wide each texture is in the world, 0 where the model says what goes where
   low: vec4f,         // the first point that saw light bounce; w: how many there are on one unit, 0 for none
   points: vec4f,      // how many there are each way
   sun_far: mat4x4f,   // the second shadow map, for what is further away
-  valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there
+  valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there; then how many cells of `cells` are on one unit
   woods: array<Wood, 4>,
+  lights: array<Light, 200>,
 }
 
 // Plants that are not drawn far away: their color, and how much of them one sees from the side on one unit of ground; from where
@@ -37,6 +39,7 @@ struct Wood { color: vec4f, area: vec4f, high: vec4f }
 @group(0) @binding(11) var heights: texture_2d_array<f32>; // from src/land.rs: one layer for each kind of hills
 @group(0) @binding(12) var slopes: texture_2d_array<f32>;  // which way a cell faces, how open to the sky it is, hollow or ridge
 @group(0) @binding(10) var bones: texture_2d<f32>;  // from src/figure.rs: three rows of numbers for each bone, one line for each figure
+@group(0) @binding(13) var cells: texture_2d<u32>;  // from `cells` in src/picture.rs: which lights reach each part of the world
 
 const PI = 3.14159265;
 const LEAVES = 13.0; // their number in PATTERNS of src/world.rs
@@ -351,7 +354,7 @@ fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
 
 // How much of the light of a lamp comes here. `many` places are asked, turned by `first`.
 fn lamplit(i: i32, world: vec3f, normal: vec3f, first: f32, many: i32) -> f32 {
-  let line = g.lights[i].line;
+  let line = floor(g.lights[i].line);
   if (line < 0.5) { return 1.0; }
   let far = length(world - g.lights[i].at);
   // Away from the surface by about a texel, which is wider further away.
@@ -371,7 +374,7 @@ fn lamplit(i: i32, world: vec3f, normal: vec3f, first: f32, many: i32) -> f32 {
     sum += textureSampleCompareLevel(shadow_map, shadow_sampler, (corner + spot) / size, near);
     turn = vec2f(turn.x * -0.737369 - turn.y * 0.675490, turn.x * 0.675490 - turn.y * 0.737369);
   }
-  return sum / f32(many);
+  return mix(sum / f32(many), 1.0, fract(g.lights[i].line));
 }
 
 // Light from one direction on a surface, by the usual GGX model.
@@ -471,12 +474,28 @@ fn cloudless(at: vec3f) -> f32 {
   return 1.0 - 0.6 * smoothstep(0.5, 0.66, again(p, 12.0) * 0.6 + again(p, 33.0) * 0.4);
 }
 
-// Rows of blocks: which block, how far it is to its edge, and which row is shifted by how much.
-struct Block { id: vec2f, edge: vec2f }
+// Rows of blocks: which block, how far it is to its edge, and where its middle is from here.
+struct Block { id: vec2f, edge: vec2f, at: vec2f }
 fn block(uv: vec2f, size: vec2f, shift: f32) -> Block {
   let row = floor(uv.y / size.y);
   let at = vec2f(uv.x / size.x + shift * row, uv.y / size.y);
-  return Block(floor(at), (0.5 - abs(fract(at) - 0.5)) * size);
+  let here = fract(at) - 0.5;
+  return Block(floor(at), (0.5 - abs(here)) * size, here * size);
+}
+
+// How much rougher than the rest of it a pattern is here.
+var<private> dull: f32;
+
+// In the style `real`, blocks were laid by hand: each leans its own way and is as smooth as it is, its edges are worn pale, and dirt
+// lies in the joints. How much brighter and higher that makes it. `joint` is 0 in a joint and 1 on a block.
+fn laid(b: Block, uv: vec2f, joint: f32, blur: vec2f, lean: vec2f, worn: f32) -> vec2f {
+  if (g.look.x < 0.5) { return vec2f(1.0, 0.0); }
+  // It goes earlier than the joints, or it would flicker.
+  let fine = 1.0 - smoothstep(0.01, 0.07, max(blur.x, blur.y));
+  let way = vec2f(chance(b.id + 3.0), chance(b.id + 11.0)) - 0.5;
+  let near = 1.0 - smoothstep(0.0, worn * (0.4 + 1.2 * cloud(uv * 9.0)), min(b.edge.x, b.edge.y));
+  dull = (0.4 * (1.0 - joint) + 0.24 * way.x) * fine;
+  return vec2f(1.0 + (0.3 * near * joint - 0.2 * (1.0 - joint)) * fine, joint * (dot(way, b.at * lean) - near * near * worn * 0.16) * fine);
 }
 
 // How far it is to the nearest crack. Cracks run between cells of all sizes and are bent, so none is straight.
@@ -508,7 +527,8 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   if (kind < 1.5) {
     let b = block(uv, vec2f(0.5, 0.25), 0.5);
     let joint = min(smoothstep(0.01, 0.015 + blur.x, b.edge.x), smoothstep(0.01, 0.015 + blur.y, b.edge.y));
-    return vec2f(mix(mix(0.55, 0.85 + 0.3 * chance(b.id), joint), 0.92, far), joint * 0.012 * (1.0 - far));
+    let by = laid(b, uv, joint, blur, vec2f(0.14), 0.03);
+    return vec2f(mix(mix(0.55, 0.85 + 0.3 * chance(b.id), joint), 0.92, far) * by.x, joint * 0.012 * (1.0 - far) + by.y);
   }
   if (kind < 2.5) {
     let wave = sin(uv * PI) / max(blur * PI, vec2f(0.001));
@@ -524,19 +544,23 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
     let inside = round - length(corner);
     let stone = smoothstep(0.0, 0.02 + max(blur.x, blur.y), inside);
     let worn = 0.88 + 0.24 * cloud(uv * 11.0);
-    return vec2f(mix(mix(0.4, (0.72 + 0.5 * by) * worn, stone), 0.85, far), smoothstep(0.0, 0.1, inside) * 0.022 * (1.0 - far));
+    let own = laid(b, uv, stone, blur, vec2f(0.2), 0.0001);
+    let dome = smoothstep(0.0, 0.1, inside) * 0.022 + 0.014 * g.look.x * (1.0 - dot(b.at, b.at) * 8.0) * stone;
+    return vec2f(mix(mix(0.4, (0.72 + 0.5 * by) * worn, stone), 0.85, far) * own.x, dome * (1.0 - far) + own.y);
   }
   if (kind < 5.5) {
     let b = block(uv, vec2f(2.4, 0.3), 0.37);
     let joint = min(smoothstep(0.004, 0.012 + blur.x, b.edge.x), smoothstep(0.004, 0.012 + blur.y, b.edge.y));
     let grain = cloud(vec2f(uv.x * 2.0 + 9.0 * b.id.y, uv.y * 34.0)) * 0.22 * (1.0 - far);
-    return vec2f(mix(mix(0.4, 0.78 + 0.3 * chance(b.id) + grain, joint), 0.95, far), joint * 0.012 * (1.0 - far));
+    let by = laid(b, uv, joint, blur, vec2f(0.008, 0.1), 0.02);
+    return vec2f(mix(mix(0.4, 0.78 + 0.3 * chance(b.id) + grain, joint), 0.95, far) * by.x, joint * (0.012 + 0.004 * grain * g.look.x) * (1.0 - far) + by.y);
   }
   if (kind < 6.5) {
     // Floor tiles, square and flat, none quite like the next.
     let b = block(uv, vec2f(0.5), 0.0);
     let joint = min(smoothstep(0.006, 0.01 + blur.x, b.edge.x), smoothstep(0.006, 0.01 + blur.y, b.edge.y));
-    return vec2f(mix(mix(0.55, 0.94 + 0.12 * chance(b.id), joint), 0.97, far), joint * 0.006 * (1.0 - far));
+    let by = laid(b, uv, joint, blur, vec2f(0.04), 0.012);
+    return vec2f(mix(mix(0.55, 0.94 + 0.12 * chance(b.id), joint), 0.97, far) * by.x, joint * 0.006 * (1.0 - far) + by.y);
   }
   if (kind > 10.5) {
     // Roof tiles: every row lies on the one below.
@@ -544,7 +568,8 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
     let down = fract(uv.y / 0.3);
     let side = smoothstep(0.0, 0.03 + blur.x, b.edge.x);
     let shade = (0.7 + 0.35 * chance(b.id)) * mix(0.55, 1.0, smoothstep(0.0, 0.3, down)) * mix(0.7, 1.0, side);
-    return vec2f(mix(shade, 0.8, far), (down * 0.05 + side * 0.01) * (1.0 - far));
+    let by = laid(b, uv, side, blur, vec2f(0.14), 0.02);
+    return vec2f(mix(shade, 0.8, far) * by.x, (down * 0.05 + side * 0.01) * (1.0 - far) + by.y);
   }
   if (kind < 7.5) {
     let blades = cloud(uv * vec2f(22.0, 13.0)) * (1.0 - far) + 0.5 * far;
@@ -567,6 +592,7 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
       let open = min(smoothstep(thick - soft, thick + 0.012 + soft, wide), mix(0.6, 1.0, smoothstep(0.004 - soft, 0.012 + soft, thin)));
       bright = mix(0.16, bright * mix(1.12, 0.9, smoothstep(thick, thick + 0.12, wide)), open);
       high += open * 0.03 * (1.0 - far);
+      dull = 0.4 * (1.0 - open) * (1.0 - far);
     }
     return vec2f(bright, high);
   }
@@ -638,9 +664,24 @@ fn soft(at: vec3f, n: vec3f) -> vec4f {
   return vec4f(around * max(here.a, 0.12) + here.rgb * g.sunlight.rgb * 5.5 / PI, here.a);
 }
 
-// How bright a lamp is at a place.
-fn lamp(i: i32, far: f32) -> vec3f {
-  let fade = clamp(1.0 - far / g.lights[i].reach, 0.0, 1.0);
+// The lights that reach a place: where their list begins in `cells`, and how many there are. The world is cut into cells that come
+// again after 32, and after 8 upward: no light is too far away for its list, as it is dark there.
+fn close_by(at: vec3f) -> vec2i {
+  if (g.sky.w == 0.0) { return vec2i(0); }
+  let cell = vec3i(floor(at * g.valley.z)) & vec3i(31, 7, 31);
+  let head = vec4i(textureLoad(cells, vec2i(cell.x + cell.y * 32, cell.z), 0));
+  return vec2i(head.x + head.y * 256, head.z);
+}
+fn listed(list: vec2i, n: i32) -> i32 {
+  let at = list.x + (n >> 2u);
+  return i32(textureLoad(cells, vec2i(at & 255, at >> 8u), 0)[n & 3]);
+}
+
+// How bright a lamp is at a place. `to`: the way from there to the lamp.
+fn lamp(i: i32, to: vec3f, far: f32) -> vec3f {
+  var fade = clamp(1.0 - far / g.lights[i].reach, 0.0, 1.0);
+  let beam = g.lights[i].beam;
+  if (beam > 0.0) { fade *= smoothstep(beam, mix(beam, 1.0, 0.5), dot(to, g.lights[i].way) / -max(far, 0.001)); }
   // Bright in a wide pool, then softer, and exactly 0 at the end of its reach.
   let near = far / (g.lights[i].reach * 0.35);
   return g.lights[i].color * fade * fade * 20.0 / (1.0 + near * near);
@@ -682,10 +723,12 @@ fn foggy(way: vec3f) -> f32 {
   let p = g.sun_view * vec4f(in.world + n * g.sun.w * 3.0, 1.0);
   let sun = textureSampleCompareLevel(shadow_map, shadow_sampler, vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * half_map(), p.z);
   var light = max(dot(n, g.sun.xyz), 0.0) * sun * g.sunlight.rgb * 5.5 / PI;
-  for (var i = 0; i < i32(g.sky.w); i++) {
+  let close = close_by(in.world);
+  for (var k = 0; k < close.y; k++) {
+    let i = listed(close, k);
     let to = g.lights[i].at - in.world;
     let far = length(to);
-    let here = lamp(i, far);
+    let here = lamp(i, to, far);
     if (here.r + here.g + here.b > 0.0) { light += here * (max(dot(n, to / max(far, 0.001)), 0.0) * lamplit(i, in.world, n, 0.0, 1) / PI + 0.04); }
   }
   light += soft(in.world + n * 0.75 / max(g.low.w, 0.001), n).rgb;
@@ -780,7 +823,12 @@ fn leaf(in: Lit) -> vec2f {
   let hills = in.surface.z > 11.5 && !bare && !blades && !leaves;
   var plain = select(normalize(in.normal) * select(-1.0, 1.0, front || blades || sprigs), land.n, is_land);
   let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - plain.y + 0.14 * (again(in.world.xz, 1638.0) - 0.5)), hills);
-  let blur = max(fwidth(uv), vec2f(0.0001));
+  let steps = fwidth(in.local);
+  let most = max(steps.x, max(steps.y, steps.z));
+  let whole = fwidth(uv);
+  // Where a round thing takes its pattern from another side, the next pixel has another part of it, and says nothing about a slope.
+  let seam = max(whole.x, whole.y) > most;
+  let blur = max(min(whole, vec2f(most)), vec2f(0.0001));
   var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare || blades || leaves), uv, blur);
   if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
   if (is_land && land.worn != 0.0) { look = mix(look, pattern(9.0, in.world.xz, blur), min(abs(land.worn) * 1.5, 1.0)); }
@@ -828,7 +876,7 @@ fn leaf(in: Lit) -> vec2f {
     let up = (rx * du.y + ry * dv.y) * sign(size);
     plain = normalize(plain + 0.8 * (out.x * right / max(length(right), 1e-20) + out.y * up / max(length(up), 1e-20)));
   }
-  let slope = (rx * dpdx(look.y) + ry * dpdy(look.y)) * sign(size);
+  let slope = (rx * dpdx(look.y) + ry * dpdy(look.y)) * select(sign(size), 0.0, seam);
   var n = normalize(max(abs(size), 1e-9) * plain - slope);
 
   var metal = in.surface.x;
@@ -872,7 +920,7 @@ fn leaf(in: Lit) -> vec2f {
     n = normalize((right * bend.x - down * bend.y) / long + plain * sqrt(max(1.0 - dot(bend, bend), 0.01)));
   } else if (g.look.x > 0.5 && !is_land) {
     color *= 0.82 + 0.36 * worn;
-    rough = clamp(rough * (0.8 + 0.4 * worn), 0.03, 1.0);
+    rough = clamp(rough * (0.8 + 0.4 * worn) + dull, 0.03, 1.0);
   }
 
   var dark = 1.0;
@@ -892,10 +940,12 @@ fn leaf(in: Lit) -> vec2f {
   // Leaves let some of the light through that comes from behind them.
   if (leaves || (blades && g.look.x > 0.5)) { light += color * vec3f(1.1, 1.2, 0.5) * g.sunlight.rgb * 0.8 * pow(max(dot(-v, g.sun.xyz), 0.0), 3.0); }
   var lamps = vec3f(0.0);
-  for (var i = 0; i < i32(g.sky.w); i++) {
+  let close = close_by(in.world);
+  for (var k = 0; k < close.y; k++) {
+    let i = listed(close, k);
     let to = g.lights[i].at - in.world;
     let far = length(to);
-    let here = lamp(i, far);
+    let here = lamp(i, to, far);
     if (here.r + here.g + here.b > 0.0) {
       light += shine(n, v, to / max(far, 0.001), color, metal, rough) * here * lamplit(i, in.world, plain, scatter(in.screen.xy) * 2.0 * PI, 6);
       lamps += here;
@@ -973,7 +1023,12 @@ struct Puff {
   let turned = vec2f(uv.x * spin.x - uv.y * spin.y, uv.x * spin.y + uv.y * spin.x) * t.surface.zw;
   let world = t.place.xyz + right * turned.x + up * turned.y;
   var light = g.sky.rgb * 0.5 + g.sunlight.rgb * mix(0.55, 0.9, g.look.x);
-  for (var i = 0; i < i32(g.sky.w); i++) { light += lamp(i, length(g.lights[i].at - t.place.xyz)) * 0.3; }
+  let close = close_by(t.place.xyz);
+  for (var k = 0; k < close.y; k++) {
+    let i = listed(close, k);
+    let to = g.lights[i].at - t.place.xyz;
+    light += lamp(i, to, length(to)) * 0.3;
+  }
   var color = t.color.rgb * light;
   var air = sky(-to);
   if (g.look.x > 0.5) {
