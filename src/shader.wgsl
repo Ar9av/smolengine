@@ -44,7 +44,7 @@ struct Thing {
   @location(3) turn: vec4f,
   @location(4) color: vec4f,   // w: glow
   @location(5) surface: vec4f, // opacity, flash, size across, size upward
-  @location(6) tint: vec4f,    // w: 1 when it multiplies the color of the thing, and 2 more on a ring
+  @location(6) tint: vec4f,    // w: 1 when it multiplies the color of the thing, 2 more on a ring, and 4 more on a box
   @location(7) skin: vec4f,    // glow (below 0 for that of the thing), pattern, rough, metal
   @location(8) uv: vec2f,
   @location(9) joints: vec4u,  // the bones of a figure's corner, and how much each holds it
@@ -60,7 +60,7 @@ struct Lit {
   @location(4) color: vec4f,
   @location(5) @interpolate(flat) surface: vec4f,
   @location(6) uv: vec2f,
-  @location(7) @interpolate(flat) ground: vec3f, // for hills: 1 more than their layer, and how they are turned
+  @location(7) @interpolate(flat) ground: vec3f, // for hills: 1 more than their layer, and how they are turned. Else 0, and for a box half the size of this side
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
@@ -69,7 +69,7 @@ fn rotate(q: vec4f, v: vec3f) -> vec3f {
 
 // A ring that has not come all the way ends early: what is beyond moves back to its end.
 fn placed(t: Thing) -> vec3f {
-  if (t.tint.w < 1.5 || t.place.w >= 1.0) { return t.at; }
+  if (t.tint.w < 1.5 || t.tint.w > 3.5 || t.place.w >= 1.0) { return t.at; }
   let around = atan2(t.at.x, -t.at.z);
   let turn = min(select(around, around + 2.0 * PI, around < 0.0), t.place.w * 2.0 * PI);
   return vec3f(sin(turn), 0.0, -cos(turn)) * length(t.at.xz) + vec3f(0.0, t.at.y, 0.0);
@@ -130,10 +130,20 @@ fn windy(t: Thing) -> vec3f {
   return vec3f(sin(time * 1.6 + own) * far + small, 0.0, cos(time * 1.3 + own * 1.3) * far + small);
 }
 
-// Where a corner is in the world.
-fn stands(t: Thing) -> vec3f {
+// From the middle of a sprig of leaves to this corner, for those who look through `view` and are in the direction `to`. Far away
+// they shrink into the crown, and behind it nobody sees them.
+fn sprig(t: Thing, view: mat4x4f, to: vec3f) -> vec3f {
+  if (abs(t.skin.y - LEAVES) > 0.5 || t.uv.x == 0.0 || t.tint.w > 3.5 || dot(rotate(t.turn, t.normal), to) < -0.35 * length(t.normal) * length(to)) { return vec3f(0.0); }
+  let right = normalize(vec3f(view[0].x, view[1].x, view[2].x));
+  let up = normalize(vec3f(view[0].y, view[1].y, view[2].y));
+  let size = length(t.normal) * t.surface.z * (1.0 - smoothstep(45.0, 90.0, length(t.place.xyz - g.eye.xyz)));
+  return (right * sign(t.uv.x) + up * sign(t.uv.y)) * size * (0.5 + 0.5 * abs(t.uv.x) - step(2.5, abs(t.uv.x)));
+}
+
+// Where a corner is in the world, for those who look through `view`.
+fn stands(t: Thing, view: mat4x4f) -> vec3f {
   if (t.place.w < -0.5) { return rotate(t.turn, ground(t)) + t.place.xyz; }
-  return rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz + windy(t);
+  return rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz + windy(t) + sprig(t, view, g.sun.xyz);
 }
 
 // What the map of slopes says about a place on hills: the way it faces, in the world, how open to the sky it is, and whether it
@@ -173,21 +183,21 @@ fn faces(in: Lit) -> Land {
   }
   let at = placed(t);
   let bones = held(t);
-  let world = rotate(t.turn, (vec4f(at, 1.0) * bones) * t.surface.zwz) + t.place.xyz + windy(t);
+  let world = rotate(t.turn, (vec4f(at, 1.0) * bones) * t.surface.zwz) + t.place.xyz + windy(t) + sprig(t, g.view, g.eye.xyz - t.place.xyz);
   let follows = fract(t.tint.w * 0.5) * 2.0;
   let color = t.tint.rgb * mix(vec3f(1.0), t.color.rgb, follows);
   let glow = select(t.skin.x, t.color.w, t.skin.x < 0.0);
   return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, normalize((vec4f(t.normal, 0.0) * bones) / t.surface.zwz)), at, t.normal,
     vec4f(mix(color, vec3f(1.0), t.surface.y), glow + t.surface.y),
-    vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x), t.uv, vec3f(0.0));
+    vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x), t.uv, vec3f(0.0, abs(t.uv.x), select(0.0, abs(t.uv.y), t.tint.w > 3.5)));
 }
 
 @vertex fn shadow_vs(t: Thing) -> @builtin(position) vec4f {
-  return g.sun_view * vec4f(stands(t), 1.0);
+  return g.sun_view * vec4f(stands(t, g.sun_view), 1.0);
 }
 
 @vertex fn shadow_far_vs(t: Thing) -> @builtin(position) vec4f {
-  return g.sun_far * vec4f(stands(t), 1.0);
+  return g.sun_far * vec4f(stands(t, g.sun_far), 1.0);
 }
 
 // Which of its six sides a lamp sees something through: +x, -x, +y, -y, +z or -z.
@@ -564,6 +574,7 @@ fn foggy(far: f32) -> f32 {
 
 // The picture that mirrors show: simpler, and half as large.
 @fragment fn seen_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  if (abs(in.surface.z - LEAVES) < 0.5 && in.ground.y > 0.5 && in.ground.z == 0.0 && leaf(in).x < 0.0) { discard; }
   let land = faces(in);
   let n = select(normalize(in.normal) * select(-1.0, 1.0, front), land.n, in.ground.x > 0.5);
   let across = abs(in.local_normal);
@@ -641,6 +652,22 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   return vec4f(0.0);
 }
 
+// A sprig of leaves: how far from its middle a place is, and how bright. Below 0: one looks through there.
+fn leaf(in: Lit) -> vec2f {
+  let p = in.uv / in.ground.y;
+  let needles = in.ground.y > 2.5;
+  let own = in.ground.y - select(0.0, 2.0, needles);
+  let far = length(p);
+  // Two rounds of pointed leaves, the second one shorter and in front.
+  let around = (atan2(p.y, p.x) + own * 17.0) * select(2.5, 5.5, needles);
+  let long = abs(cos(around));
+  let short = abs(cos(around + 1.3)) * 0.72;
+  let edge = select(0.12 + 0.88 * max(long, short), 0.25 + 0.75 * max(long * long, short * short), needles);
+  if (far > edge) { return vec2f(-1.0); }
+  // Each leaf is brighter along its middle, and darker where it begins.
+  return vec2f(far, (0.55 + 0.55 * far) * (0.86 + 0.24 * select(long, short / 0.72, short > long)) * (0.62 + 0.28 * own));
+}
+
 @fragment fn thing_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let land = faces(in);
   let is_land = in.ground.x > 0.5;
@@ -651,15 +678,24 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   // Hills: grass where one can walk, and rock where it is steep.
   let blades = in.surface.z > 15.0 && !bare;
   let leaves = abs(in.surface.z - LEAVES) < 0.5;
+  let sprigs = leaves && in.ground.y > 0.5 && in.ground.z == 0.0;
+  var single = vec2f(1.0);
+  if (sprigs) { single = leaf(in); }
+  if (single.x < 0.0) { discard; }
   let hills = in.surface.z > 11.5 && !bare && !blades && !leaves;
-  let plain = select(normalize(in.normal) * select(-1.0, 1.0, front || blades), land.n, is_land);
+  var plain = select(normalize(in.normal) * select(-1.0, 1.0, front || blades || sprigs), land.n, is_land);
   let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - plain.y + 0.14 * (again(in.world.xz, 1638.0) - 0.5)), hills);
   let blur = max(fwidth(uv), vec2f(0.0001));
   var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare || blades || leaves), uv, blur);
   if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
   let to_eye = g.eye.xyz - in.world;
   let v = normalize(to_eye);
-  if (leaves) {
+  if (sprigs) {
+    look = vec2f(single.y * 1.15, 0.0);
+    // Round like a ball, a little.
+    let p = in.uv / in.ground.y;
+    plain = normalize(plain + 0.5 * (p.x * normalize(vec3f(g.view[0].x, g.view[1].x, g.view[2].x)) + p.y * normalize(vec3f(g.view[0].y, g.view[1].y, g.view[2].y))));
+  } else if (leaves) {
     // Far away single leaves would only flicker, and much further away whole branches.
     let pixel = length(to_eye) / (length(vec3f(g.view[0].y, g.view[1].y, g.view[2].y)) * f32(textureDimensions(corners).y));
     let fine = 1.0 - smoothstep(0.03, 0.12, pixel);
@@ -667,7 +703,18 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
     let many = mix(0.5, cloud3(in.local * 2.7 + 2.0), thick) * 0.55 + mix(0.5, cloud3(in.local * 9.7), fine) * 0.45;
     // At its edges one sees through.
     if (many < max(0.92 - 0.9 * abs(dot(plain, v)), 0.36) * thick) { discard; }
-    look = vec2f(0.2 + 1.4 * many, many * 0.3 * thick);
+    // Between the sprigs one looks into the dark crown.
+    let deep_in = select(1.0, mix(0.62, 1.0, smoothstep(45.0, 90.0, length(to_eye))), g.look.x > 0.5);
+    look = vec2f((0.2 + 1.4 * many) * deep_in, many * 0.3 * thick);
+  }
+  // Nothing real has one even color, or is equally smooth everywhere, or perfectly flat.
+  var worn = 0.5;
+  if (g.look.x > 0.5 && !bare && !is_land) {
+    let large = cloud(uv * 3.7);
+    let small = cloud(uv * 17.0);
+    worn = cloud(uv * 0.9 + 4.0) * 0.5 + large * 0.3 + small * 0.2;
+    let fine = 1.0 - smoothstep(0.008, 0.04, max(blur.x, blur.y));
+    look.y += (large * 0.008 + small * 0.0022) * fine * smoothstep(0.25, 0.6, in.surface.y);
   }
   // The slope of the surface, from how its height changes from one pixel to the next.
   let dx = dpdx(in.world);
@@ -675,6 +722,16 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   let rx = cross(dy, plain);
   let ry = cross(plain, dx);
   let size = dot(dx, rx);
+  if (g.look.x > 0.5 && in.ground.z > 0.0 && !is_land && !leaves) {
+    // Near its edges a side of a box turns a little toward the next one, unless that is smaller than a pixel.
+    let du = dpdx(in.uv);
+    let dv = dpdy(in.uv);
+    let edge = min(min(in.ground.y, in.ground.z) * 0.24, 0.035);
+    let out = clamp((abs(in.uv) - in.ground.yz + edge) / edge, vec2f(0.0), vec2f(1.0)) * sign(in.uv) * min(edge / max(length(du) + length(dv), 1e-6), 1.0);
+    let right = (rx * du.x + ry * dv.x) * sign(size);
+    let up = (rx * du.y + ry * dv.y) * sign(size);
+    plain = normalize(plain + 0.8 * (out.x * right / max(length(right), 1e-20) + out.y * up / max(length(up), 1e-20)));
+  }
   let slope = (rx * dpdx(look.y) + ry * dpdy(look.y)) * sign(size);
   var n = normalize(max(abs(size), 1e-9) * plain - slope);
 
@@ -708,8 +765,6 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
     let bend = relief.rg * 2.0 - 1.0;
     n = normalize((right * bend.x - down * bend.y) / long + plain * sqrt(max(1.0 - dot(bend, bend), 0.01)));
   } else if (g.look.x > 0.5 && !is_land) {
-    // Nothing real has one even color, or is equally smooth everywhere.
-    let worn = cloud(uv * 0.9 + 4.0) * 0.5 + cloud(uv * 3.7) * 0.3 + cloud(uv * 17.0) * 0.2;
     color *= 0.82 + 0.36 * worn;
     rough = clamp(rough * (0.8 + 0.4 * worn), 0.03, 1.0);
   }
@@ -952,9 +1007,36 @@ fn tone(color: vec3f) -> vec3f {
   return mix(color * new_peak / peak, vec3f(new_peak), white);
 }
 
+// A place of the finished picture. w: how bright it looks.
+fn shade(uv: vec2f, halo: vec3f) -> vec4f {
+  let c = clamp(tone(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb + halo), vec3f(0.0), vec3f(1.0));
+  return vec4f(c, sqrt(dot(c, vec3f(0.3, 0.6, 0.1))));
+}
+
+// About the same brightness, for less work: most pixels are not at an edge.
+fn bright(uv: vec2f, halo: vec3f) -> f32 {
+  return sqrt(min(dot(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb + halo, vec3f(0.3, 0.6, 0.1)), 1.0));
+}
+
 @fragment fn final_fs(in: Screen) -> @location(0) vec4f {
-  let light = textureSampleLevel(source, smooth_sampler, in.uv, 0.0).rgb + textureSampleLevel(bloom, smooth_sampler, in.uv, 0.0).rgb * 0.6;
-  let c = clamp(tone(light), vec3f(0.0), vec3f(1.0));
+  let halo = textureSampleLevel(bloom, smooth_sampler, in.uv, 0.0).rgb * 0.6;
+  let pixel = 1.0 / vec2f(textureDimensions(source));
+  let here = shade(in.uv, halo);
+  var c = here.rgb;
+  // Where leaves have holes the samples of a pixel are all the same, so steps remain: blur along them (after FXAA, Lottes 2009).
+  let a = bright(in.uv + pixel * vec2f(-0.5, -0.5), halo);
+  let b = bright(in.uv + pixel * vec2f(0.5, -0.5), halo);
+  let d = bright(in.uv + pixel * vec2f(-0.5, 0.5), halo);
+  let e = bright(in.uv + pixel * vec2f(0.5, 0.5), halo);
+  let low = min(min(a, b), min(d, e));
+  let high = max(max(a, b), max(d, e));
+  if (high - low > max(0.04, high * 0.12)) {
+    let way = vec2f((d + e) - (a + b), (a + d) - (b + e));
+    let along = clamp(way / (min(abs(way.x), abs(way.y)) + 0.03 * (a + b + d + e) + 0.01), vec2f(-6.0), vec2f(6.0)) * pixel;
+    let near = (shade(in.uv - along / 6.0, halo) + shade(in.uv + along / 6.0, halo)) * 0.5;
+    let wide = near * 0.5 + (shade(in.uv - along * 0.5, halo) + shade(in.uv + along * 0.5, halo)) * 0.25;
+    c = select(wide.rgb, near.rgb, wide.w < low || wide.w > high);
+  }
   return vec4f(select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)), 1.0);
 }
 

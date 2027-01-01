@@ -31,7 +31,11 @@ pub struct Vertex {
 pub const FOLLOWS: f32 = 1.0;
 /// Rings can end early, to show how far something has come.
 const RING: f32 = 2.0;
+/// The edges of a box catch the light as if they were a little round, and `uv` says where they are.
+const BOX: f32 = 4.0;
 const PLAIN: [f32; 4] = [1.0, 1.0, 1.0, FOLLOWS];
+/// In `uv`, where nothing else has one: a crown of this shape has needles.
+const NEEDLES: f32 = 2.0;
 const NO_SKIN: [f32; 4] = [-1.0, 0.0, 1.0, 0.0];
 
 impl Vertex {
@@ -121,6 +125,57 @@ pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
     }
 }
 
+/// How many sprigs a kind with leaves gets, whatever its size.
+const SPRIGS: f32 = 220.0;
+
+/// Small sprigs of leaves all over the crown of something, or None if it has no leaves. All four corners of a sprig are at its
+/// middle: the shader moves them apart, so that it always faces the eye. Their normal is that of the crown, as long as half a
+/// sprig, and `uv` says which corner it is, times a number of its own from 1 to 2, or 3 to 4 for needles. Only for drawing.
+pub fn leafy(mesh: &Mesh, leaves: f32) -> Option<Mesh> {
+    let mut new = Mesh::default();
+    let corner = |i: u32| &mesh.vertices[i as usize];
+    let crown = mesh.indices.chunks(3).map(|t| [0, 1, 2].map(|k| corner(t[k]))).filter(|t| t[0].skin[1] == leaves);
+    let all: Vec<([&Vertex; 3], f32)> = crown
+        .map(|t| {
+            let c = cross(sub(t[1].at, t[0].at), sub(t[2].at, t[0].at));
+            (t, (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() / 2.0)
+        })
+        .collect();
+    let area: f32 = all.iter().map(|t| t.1).sum();
+    if area <= 0.0 {
+        return None;
+    }
+    let half = (area / SPRIGS / 1.6).sqrt().clamp(0.14, 0.6);
+    let each = half * half * 1.6;
+    let dice = |n: u32| (crate::sim::hash(&n.to_le_bytes()) >> 24 & 0xffff) as f32 / 65536.0;
+    // As many on each triangle as its area says, and what is left over counts for the next one.
+    let (mut left, mut n) = (0.5, 0);
+    for (t, area) in all {
+        left += area / each;
+        while left >= 1.0 && n < SPRIGS as u32 * 2 {
+            (left, n) = (left - 1.0, n + 1);
+            let (a, b) = (dice(n * 4), dice(n * 4 + 1));
+            let (a, b) = if a + b > 1.0 { (1.0 - a, 1.0 - b) } else { (a, b) };
+            let mix = |f: fn(&Vertex) -> [f32; 3]| {
+                [0, 1, 2].map(|k| f(t[0])[k] + (f(t[1])[k] - f(t[0])[k]) * a + (f(t[2])[k] - f(t[0])[k]) * b)
+            };
+            let (at, normal) = (mix(|v| v.at), unit(mix(|v| v.normal)));
+            let (own, base) =
+                (1.0 + dice(n * 4 + 2) * 0.99 + if t[0].uv == [0.0, NEEDLES] { NEEDLES } else { 0.0 }, new.vertices.len() as u32);
+            let sprig = |x: f32, y: f32| Vertex {
+                at: [0, 1, 2].map(|k| at[k] - normal[k] * half * 0.2),
+                normal: normal.map(|k| k * half),
+                uv: [x * own, y * own],
+                color: [t[0].color[0], t[0].color[1], t[0].color[2], t[0].color[3] % BOX],
+                ..*t[0]
+            };
+            new.vertices.extend([sprig(-1.0, -1.0), sprig(1.0, -1.0), sprig(1.0, 1.0), sprig(-1.0, 1.0)]);
+            new.indices.extend([0, 1, 2, 0, 2, 3].map(|i| i + base));
+        }
+    }
+    Some(new)
+}
+
 pub fn shape(text: &str) -> Result<Mesh, String> {
     round(text, SEGMENTS)
 }
@@ -133,10 +188,20 @@ pub fn rough(text: &str) -> Result<Mesh, String> {
 fn round(text: &str, sides: usize) -> Result<Mesh, String> {
     let (name, n) = parse(text)?;
     Ok(match name {
-        "box" => hull(
-            &cuboid(n[0], n[1], n[2]),
-            &[&[0, 1, 2, 3], &[7, 6, 5, 4], &[4, 5, 1, 0], &[3, 2, 6, 7], &[1, 5, 6, 2], &[4, 0, 3, 7]],
-        ),
+        "box" => {
+            let mut m = hull(
+                &cuboid(n[0], n[1], n[2]),
+                &[&[0, 1, 2, 3], &[7, 6, 5, 4], &[4, 5, 1, 0], &[3, 2, 6, 7], &[1, 5, 6, 2], &[4, 0, 3, 7]],
+            );
+            // How far each corner is from the middle of its side, to the right and up.
+            for (i, side) in m.vertices.chunks_mut(4).enumerate() {
+                let [x, y] = [[0, 1], [0, 1], [0, 2], [0, 2], [2, 1], [2, 1]][i].map(|k| n[k] / 2.0);
+                for (v, [a, b]) in side.iter_mut().zip([[-x, -y], [x, -y], [x, y], [-x, y]]) {
+                    (v.uv, v.color[3]) = ([a, b], FOLLOWS + BOX);
+                }
+            }
+            m
+        }
         // A box whose top front edge is pushed down to the floor: a ramp that rises toward -z.
         "wedge" => {
             let c = cuboid(n[0], n[1], n[2]);
@@ -187,7 +252,9 @@ fn round(text: &str, sides: usize) -> Result<Mesh, String> {
             let (r, h) = (n[0], n[1] / 2.0);
             let slope = r.hypot(n[1]);
             let (nr, ny) = (n[1] / slope, r / slope);
-            lathe(sides, &[[0.0, h, nr, ny], [r, -h, nr, ny], [r, -h, 0.0, -1.0], [0.0, -h, 0.0, -1.0]])
+            let mut m = lathe(sides, &[[0.0, h, nr, ny], [r, -h, nr, ny], [r, -h, 0.0, -1.0], [0.0, -h, 0.0, -1.0]]);
+            m.vertices.iter_mut().for_each(|v| v.uv[1] = NEEDLES);
+            m
         }
         _ => {
             let (r, straight) = (n[0], n[1] / 2.0 - n[0]);
@@ -352,6 +419,21 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaves_stay_around_their_crown() {
+        let size = |m: &Mesh| [0, 1, 2].map(|k| m.vertices.iter().map(|v| v.at[k]).fold(0.0, f32::max));
+        assert!(leafy(&shape("sphere 1").unwrap(), 13.0).is_none());
+        for text in ["cone 1.7 2.2", "rock 3.4 2.6 3.2", "box 400 3 400", "sphere .1"] {
+            let crown = shape(text).unwrap().skin([-1.0, 13.0, 1.0, 0.0]);
+            let leaves = leafy(&crown, 13.0).unwrap();
+            let many = leaves.indices.len() / 6;
+            assert!(leaves.vertices.len() == many * 4 && (2..=SPRIGS as usize * 2).contains(&many), "{text}: {many}");
+            assert!(size(&leaves).iter().zip(size(&crown)).all(|(a, b)| *a <= b + 0.15), "{text}");
+            let own = if text.starts_with("cone") { 3.0..4.0 } else { 1.0..2.0 };
+            assert!(leaves.vertices.iter().all(|v| own.contains(&v.uv[0].abs())), "{text}");
+        }
+    }
     use std::collections::HashMap;
 
     fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {

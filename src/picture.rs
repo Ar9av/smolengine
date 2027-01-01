@@ -41,6 +41,10 @@ const SPARKS_EACH: u32 = 18;
 const MANY: usize = 1000;
 /// Half the height on the screen, in parts of it, below which a thing gets its simpler look, and below which it is not drawn.
 const SMALL: f32 = 0.03;
+/// Up to here trees have sprigs. In shader.wgsl they have shrunk to nothing a little before.
+const LEAFY: f32 = 95.0;
+/// The number of their pattern, there and in `PATTERNS`.
+const LEAVES: f32 = 13.0;
 const TINY: f32 = 0.0008;
 /// How much further the second shadow map reaches than the first.
 const FURTHER: f32 = 8.0;
@@ -209,6 +213,8 @@ pub struct Shapes {
     pub half: Vec<Vec3>,
     /// The mesh of each kind for things that are far away. The same number when there is none.
     rough: Vec<usize>,
+    /// The mesh of each kind's sprigs of leaves, which things have that are near. The number of the kind when there is none.
+    leafy: Vec<usize>,
     /// The heights and slopes of all hills.
     pub ground: Maps,
     /// Which kind each mesh belongs to.
@@ -246,25 +252,33 @@ impl Shapes {
         s.kinds = (0..s.meshes.len()).collect();
         s.rough = s.kinds.clone();
         s.ground = Maps::new(game.kinds.iter().filter_map(|k| k.land.as_ref()));
+        s.leafy = s.kinds.clone();
         if many(game) {
             for (i, k) in game.kinds.iter().enumerate().filter(|(_, k)| k.land.is_none()) {
-                s.simpler(i, k);
+                if let Some(m) = k.rough().filter(|m| m.indices.len() < s.meshes[i].len()) {
+                    s.rough[i] = s.more(i, &m);
+                }
+            }
+        }
+        if game.look.real {
+            for (i, k) in game.kinds.iter().enumerate().filter(|(_, k)| k.figure.is_none() && k.soft.is_none()) {
+                if let Some(m) = mesh::leafy(&k.mesh(), LEAVES) {
+                    s.leafy[i] = s.more(i, &m);
+                }
             }
         }
         s
     }
 
-    /// Adds how something looks that is far away.
-    fn simpler(&mut self, i: usize, k: &Kind) {
-        if let Some(m) = k.rough().filter(|m| m.indices.len() < self.meshes[i].len()) {
-            let (from, base) = (self.indices.len() as u32, self.corners.len() as u32 / 16);
-            self.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
-            self.holds.resize(self.corners.len() / 16, [0; 8]);
-            self.indices.extend(m.indices.iter().map(|i| i + base));
-            self.rough[i] = self.meshes.len();
-            self.meshes.push(from..self.indices.len() as u32);
-            self.kinds.push(i);
-        }
+    /// Adds another look of a kind, and says which mesh it is.
+    fn more(&mut self, i: usize, m: &mesh::Mesh) -> usize {
+        let (from, base) = (self.indices.len() as u32, self.corners.len() as u32 / 16);
+        self.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
+        self.holds.resize(self.corners.len() / 16, [0; 8]);
+        self.indices.extend(m.indices.iter().map(|i| i + base));
+        self.meshes.push(from..self.indices.len() as u32);
+        self.kinds.push(i);
+        self.meshes.len() - 1
     }
 }
 
@@ -491,7 +505,7 @@ impl Picture {
                 draws.push((i, from..things.len() as u32 / 16));
                 continue;
             }
-            let (mut near_ones, mut small) = (Vec::new(), Vec::new());
+            let (mut near_ones, mut small, mut leafy) = (Vec::new(), Vec::new(), Vec::new());
             let radius = radius(i);
             for t in (near[i].iter().map(|n| &w.things[*n]))
                 .filter(|t| t.alive && !(game.look.view == View::Eyes && me.is_some_and(|me| me.id == t.id)))
@@ -502,20 +516,32 @@ impl Picture {
                 if opacity < 1.0 || covers(t) {
                     seen_through.extend(large.map(|_| t));
                 } else if size > 0.0 {
+                    let close = || (Vec3::from(t.at) - eye).length() < LEAFY;
                     match large {
+                        Some((_, turn)) if shapes.leafy[i] != i && close() => leafy.push((turn, t)),
                         Some((n, turn)) if n > SMALL || shapes.rough[i] == i => near_ones.push((turn, t)),
                         Some((_, turn)) => small.push((turn, t)),
                         None => {}
                     }
                 }
             }
-            for (mesh, mut all) in [(i, near_ones), (shapes.rough[i], small)] {
+            // The nearest tree first, as it hides others.
+            leafy.sort_by(|a, b| {
+                (Vec3::from(a.1.at) - eye).length_squared().total_cmp(&(Vec3::from(b.1.at) - eye).length_squared())
+            });
+            for (mesh, mut all, leaves) in [(i, leafy, true), (i, near_ones, false), (shapes.rough[i], small, false)] {
                 if !all.is_empty() {
                     all.sort_by_key(|t| t.0);
                     let from = things.len() as u32 / 16;
                     all.iter().for_each(|t| add(&mut things, t.1));
-                    parts.push(divided(from, all.iter().map(|t| t.0)));
-                    draws.push((mesh, from..things.len() as u32 / 16));
+                    let (which, part) = (from..things.len() as u32 / 16, divided(from, all.iter().map(|t| t.0)));
+                    if leaves {
+                        // The shadows of far away things are too coarse for them.
+                        parts.push([part[0].clone(), 0..0, part[2].clone()]);
+                        draws.push((shapes.leafy[i], which.clone()));
+                    }
+                    parts.push(part);
+                    draws.push((mesh, which));
                 }
             }
         }

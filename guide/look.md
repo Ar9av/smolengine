@@ -102,7 +102,7 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 | `size` | 0 to 100, default 1 | drawn that much larger; what others touch stays |
 | `opacity` | 0 to 1, default 1 | 0.5 is like colored glass, 0 cannot be seen |
 | `arc` | 0 to 1, default 1 | how far its rings go around: 0.25 is a quarter |
-| `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `shingles`, `grass`, `water`, `grain`, `cracks`, `leaves`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves. `tiles` lie on floors, `shingles` on roofs. `grain` is for snow, ice, sand and stone; `cracks` for what is about to break. `leaves` make cones, rocks and spheres into trees and bushes: ragged, and moved by the wind |
+| `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `shingles`, `grass`, `water`, `grain`, `cracks`, `leaves`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves. `tiles` lie on floors, `shingles` on roofs. `grain` is for snow, ice, sand and stone; `cracks` for what is about to break. `leaves` make cones, rocks and spheres into trees and bushes: ragged, and moved by the wind. In the style `real` they get sprigs of leaves when near, and cones get needles |
 | `texture` | `"assets/wood.png"` | a picture instead of a pattern, see below |
 | `rough` | 0 to 1, default 0.7 | 0.1 is polished, 1 is chalk |
 | `metal` | 0 to 1, default 0 | mirrors the sky in its own color |
