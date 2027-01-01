@@ -1,0 +1,1 @@
+{ "input": "hold gas 0-1200; tap fire 480; hold left 500-560; tap fire 800; hold right 900-960; tap fire 1100", "ticks": 1200, "expect": ["felled > 20"] }

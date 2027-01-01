@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// A thing that did nothing for so many ticks falls asleep.
 const ASLEEP: u8 = 8;
 /// Sleeping things lie in squares of this size, so that whole squares can be out of view.
-pub const SQUARE: f32 = 32.0;
+pub const SQUARE: f32 = 64.0;
 
 /// The sleeping things of one kind in one square.
 #[derive(Clone)]
@@ -141,6 +141,23 @@ impl Things {
         all
     }
 
+    /// For each kind all that are awake, and those that sleep in squares that pass a test. It is told the kind, the middle of the
+    /// square, how far away from it they are at most, and the square.
+    pub fn some(&self, kinds: usize, test: impl Fn(usize, [f32; 3], f32, &Square) -> bool) -> Vec<Vec<usize>> {
+        let mut all = vec![Vec::new(); kinds];
+        self.awake().for_each(|i| all[self.all[i].kind].push(i));
+        for ((kind, x, z), s) in self.squares.iter() {
+            let (middle, deep) = ([x, z].map(|n| (*n as f32 + 0.5) * SQUARE), (s.high - s.low) / 2.0);
+            let far = libm::hypotf(SQUARE * std::f32::consts::FRAC_1_SQRT_2, deep);
+            if test(*kind as usize, [middle[0], s.low + deep, middle[1]], far, s) {
+                all[*kind as usize].extend(s.all.iter().map(|i| *i as usize));
+            }
+        }
+        // Made of sorted parts, which this kind of sorting likes.
+        all.iter_mut().for_each(|a| a.sort());
+        all
+    }
+
     pub fn asleep(&self, i: usize) -> bool {
         self.all[i].calm >= ASLEEP
     }
@@ -222,6 +239,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use crate::picture::{Extra, Picture, Shapes};
     use crate::play::Keys;
     use crate::sim::Sim;
     use crate::world::Game;
@@ -230,9 +248,9 @@ mod tests {
     /// Rules do all they can to things that sleep, next to a world in which nothing ever sleeps.
     #[test]
     fn who_sleeps_changes_nothing() {
-        let json = r##"{ "smolengine": 1, "name": "t", "game": { "log": "", "n": 0 }, "kinds": {
+        let json = r##"{ "smolengine": 1, "name": "t", "look": { "view": "behind" }, "game": { "log": "", "n": 0 }, "kinds": {
             "land": { "shape": "hills 200 12 200 3", "body": "fixed" }, "lake": { "shape": "plane 30 30", "body": "trigger", "liquid": 1 },
-            "me": { "shape": "capsule .4 1", "body": "character" }, "ball": { "shape": "sphere .5", "body": "dynamic" },
+            "me": { "shape": "capsule .4 1", "body": "character" }, "ball": { "shape": "sphere .5", "body": "dynamic", "light": 9, "shadows": true },
             "tree": { "shape": "cylinder .3 4", "body": "fixed", "fields": { "hits": 0 } }, "bush": { "shape": "sphere .6", "body": "none" },
             "shot": { "shape": "sphere .2", "body": "trigger" }, "chip": { "shape": "box .3 .3 .3", "body": "dynamic" } },
           "levels": { "a": [ { "kind": "land", "at": [0, 0, 0] }, { "kind": "lake", "at": [30, 0, 0] }, { "kind": "tree", "at": [3, 0] },
@@ -245,7 +263,7 @@ mod tests {
               let seen = ray(me, 40, 0, 10);
               g.log = `${count("tree")} ${count("bush")} ${t.x} ${b.z} ${if seen == () { 0 } else { seen.x }} ${sees(me, t)}`;
               if every(0.5) { let s = create("shot", me.x, me.y, me.z); s.vx = 30.0; }
-              if tick() % 40 == 39 { t.x += 1.0; t.color = "#ff0000"; b.y += 1; b.vy = 0.5; }
+              if tick() % 40 == 39 { t.x += 1.0; t.color = "#ff0000"; t.light = 7; b.y += 1; b.vy = 0.5; }
               if tick() % 70 == 69 { remove(nearest(me, "tree")); create("tree", me.x + 2, me.y, me.z); }
               if tick() == 100 { g.n = blast(me, 12, 6).len(); }
               if tick() == 130 { shatter(nearest(me, "tree"), "chip"); }
@@ -256,6 +274,7 @@ mod tests {
         "##;
         let game = Rc::new(Game::open(json, rules, &|_| Err(String::new())).unwrap());
         let [one, two] = [(); 2].map(|()| Sim::new(&game, 1, 0).unwrap());
+        let mut shapes = Shapes::new(&game);
         for tick in 0..420 {
             two.shared.world.borrow_mut().things.wake_all();
             one.step(Keys::default()).unwrap();
@@ -263,6 +282,9 @@ mod tests {
             let (a, b) = (one.world(), two.world());
             assert_eq!(a.game, b.game, "at tick {tick}");
             assert_eq!(a.hash(), b.hash(), "at tick {tick}");
+            let [c, d] = [&a, &b].map(|w| Picture::new(&game, &mut shapes, w, (320, 180), &Extra::default()));
+            assert!(c.things == d.things && c.globals.lights == d.globals.lights, "the picture at tick {tick}");
+            assert_eq!((c.draws, c.lamps, c.clear), (d.draws, d.lamps, d.clear), "at tick {tick}");
             let (all, awake) = (a.things.len(), a.things.awake().len());
             let asleep: usize = a.things.squares().values().map(|s| s.all.len()).sum();
             assert_eq!(awake + asleep, all, "at tick {tick}");

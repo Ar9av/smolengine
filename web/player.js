@@ -230,17 +230,15 @@ function draw() {
   ground.forEach((t, i) => { gl.activeTexture(gl.TEXTURE11 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); });
 
   // The last draws can be seen through, and each has its glow after all of them.
-  const count = (rest.length - clear) / 4, solid = count - clear;
+  const solid = (rest.length - clear * 5) / 8, through = rest.slice(solid * 8);
   const one = (from, to, first, last) => {
+    if (last === first) return;
     [2, 3, 4, 5].forEach((place, n) => gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 64, first * 64 + n * 16));
     gl.drawElementsInstanced(gl.TRIANGLES, to - from, gl.UNSIGNED_INT, from * 4, last - first);
   };
-  const some = (i, end, before) => {
-    for (; i < end; i++) {
-      const [from, to, first, last] = rest.slice(i * 4, i * 4 + 4);
-      before?.(rest[count * 4 + i - solid] / 255);
-      if (last !== first) one(from, to, first, last);
-    }
+  // Each pass draws only its part of everything: 0 and 1 are the shadows, 2 is what is in view.
+  const some = (many, part) => {
+    for (let i = 0; i < many * 8; i += 8) one(rest[i], rest[i + 1], rest[i + 2 + part * 2], rest[i + 3 + part * 2]);
   };
   gl.disable(gl.BLEND);
   gl.enable(gl.DEPTH_TEST);
@@ -261,7 +259,7 @@ function draw() {
   [pipes.shadow, pipes.further].slice(0, maps).forEach((pipe, i) => {
     gl.viewport(i * SHADOW, 0, SHADOW, SHADOW);
     gl.useProgram(pipe);
-    some(0, solid - grass);
+    some(solid - grass, i);
   });
   if (lamps) gl.useProgram(pipes.lamp);
   for (let i = 0; i < lamps; i++) {
@@ -279,7 +277,7 @@ function draw() {
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(pipes.seen);
-    some(0, solid - grass);
+    some(solid - grass, 2);
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(buffers.none);
     put(4, deep.texture);
@@ -298,7 +296,7 @@ function draw() {
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.useProgram(pipes.thing);
-  some(0, solid);
+  some(solid, 2);
   gl.bindVertexArray(buffers.none);
   gl.depthMask(false);
   gl.depthFunc(gl.LEQUAL);
@@ -312,18 +310,20 @@ function draw() {
     gl.bindVertexArray(buffers.solid);
     gl.useProgram(pipes.thing);
     // Only the front of a thing is seen through, not its other parts inside it, so the front is found first.
-    for (let i = solid; i < count; i++) {
-      const smoke = rest[count * 4 + i - solid] - 256;
-      if (smoke >= 0) {
+    for (let i = 0; i < clear; i++) {
+      const what = through.slice(i * 4, i * 4 + 4), glow = through[clear * 4 + i];
+      if (glow >= 256) {
         gl.useProgram(pipes.puff);
         gl.depthMask(false);
         gl.disable(gl.CULL_FACE);
-        some(i, i + 1, () => gl.blendColor(0, 0, 0, smoke / 255));
+        gl.blendColor(0, 0, 0, (glow - 256) / 255);
+        one(...what);
         continue;
       }
+      gl.blendColor(0, 0, 0, glow / 255);
       for (const paint of [false, true]) {
         gl.colorMask(paint, paint, paint, paint);
-        some(i, i + 1, (glow) => gl.blendColor(0, 0, 0, glow));
+        one(...what);
       }
     }
     gl.disable(gl.CULL_FACE);

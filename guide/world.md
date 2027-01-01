@@ -36,7 +36,7 @@ fn ranger_tick(g, me) {
 
 - `hills <width> <height> <depth> <seed>` is ground. Another seed gives other hills. Level places for houses can follow, each as x, z and radius: `0 0 18`. It reaches half its height up and down from its `at`. Grass and rock come by themselves.
 - `"at": [x, z]` with two numbers stands on the hills. What is `fixed` reaches a little into the ground.
-- `scatter` puts many things on the hills, turned at random: never closer than `apart`, never where it is too steep to walk, and never on level places. Optional: `in` `[x, z, x, z]` from corner to corner, `size` (a number, or from and to), `high` (from and to: the height of the ground, for trees only in valleys), `seed`. A level holds 10,000 things.
+- `scatter` puts many things on the hills, turned at random: never closer than `apart`, never where it is too steep to walk, and never on level places. Optional: `in` `[x, z, x, z]` from corner to corner, `size` (a number, or from and to), `high` (from and to: the height of the ground, for trees only in valleys), `seed`. All levels together hold 100,000 things; those that stand still cost no time.
 - `"view": "behind"` turns the camera with the player; `camera` is then how far to the side, up and behind. `"eyes"` sees what the player sees. Without `view` it always looks from the same side.
 - `ahead(me, 8)` walks where `turn` points. `height(x, z)` is how high the ground is there, or `()` beside it.
 - Water is a wide `plane` with the pattern `water` and the body `trigger`, at the height you want.

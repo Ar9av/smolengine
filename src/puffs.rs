@@ -146,7 +146,7 @@ struct Puff {
 /// The puffs of this picture: first those that glow, then how many these are. In both parts, the furthest come first.
 pub fn puffs(game: &Game, w: &World, now: u32, eye: Vec3, wet: bool) -> (Vec<f32>, usize) {
     let mut all: Vec<Puff> = Vec::new();
-    let mut from: Vec<&Thing> = w.things.iter().filter(|t| t.alive && !game.kinds[t.kind].emits.is_empty()).collect();
+    let mut from = w.of(game, |k| !k.emits.is_empty());
     let far = |at: [f32; 3]| (Vec3::from(at) - eye).length_squared();
     from.sort_by(|a, b| far(a.at).total_cmp(&far(b.at)).then(a.id.cmp(&b.id)));
     for t in from {
@@ -275,11 +275,11 @@ pub fn grass(game: &Game, w: &World, now: u32, eye: Vec3, sees: impl Fn(Vec3, f3
     // Nothing grows through floors and roads. What is higher hides it anyway.
     let sizes = |k: &Kind| mesh::parse(k.shape.as_ref().filter(|s| k.body == Body::Fixed && s.starts_with("box"))?).ok();
     let sizes: Vec<_> = game.kinds.iter().map(sizes).collect();
-    let boxes: Vec<_> = (w.things.iter().filter(|t| t.alive))
+    let boxes: Vec<_> = (w.of(game, |k| k.body == Body::Fixed).into_iter())
         .filter_map(|t| Some((t, &sizes[t.kind].as_ref()?.1)))
         .filter(|(t, n)| (Vec3::from(t.at) - eye).length() < MEADOW + n.iter().sum::<f32>())
         .collect();
-    for field in w.things.iter().filter(|t| t.alive && game.kinds[t.kind].grass > 0.0) {
+    for field in w.of(game, |k| k.grass > 0.0) {
         let (kind, pose) = (&game.kinds[field.kind], field.pose());
         let ground = kind.shape.as_ref().and_then(|s| mesh::parse(s).ok()).map(|s| s.1).unwrap_or_default();
         let color = linear(field.paint.unwrap_or(kind.paint).color);
@@ -339,7 +339,7 @@ pub fn grass(game: &Game, w: &World, now: u32, eye: Vec3, sees: impl Fn(Vec3, f3
 
 /// The color of the water that the eye is in, if it is in any.
 pub fn under(game: &Game, w: &World, eye: Vec3, half: &[Vec3]) -> Option<[f32; 3]> {
-    w.things.iter().filter(|t| t.alive && game.kinds[t.kind].liquid > 0.0).find_map(|t| {
+    w.of(game, |k| k.liquid > 0.0).into_iter().find_map(|t| {
         let (p, half) = (t.pose().inverse_transform_point(eye), half[t.kind]);
         let flat = game.kinds[t.kind].shape.as_ref().is_some_and(|s| s.starts_with("plane"));
         let inside = p.x.abs() < half.x && p.z.abs() < half.z && if flat { p.y < 0.0 } else { p.y.abs() < half.y };

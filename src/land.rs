@@ -177,23 +177,28 @@ impl Land {
         all
     }
 
-    /// The squares to draw for an eye over this place: small ones near it. Asks what can be `seen` of a ball.
-    pub fn patches(&self, eye: [f32; 2], seen: &impl Fn(Vector, f32) -> bool) -> Vec<Patch> {
+    /// The squares to draw for an eye over this place: small ones near it. Asks how a ball is `seen`, if it is.
+    pub fn patches<T>(&self, eye: [f32; 2], seen: &impl Fn(Vector, f32) -> Option<T>) -> Vec<(Patch, T)> {
         let mut out = Vec::new();
         self.split(self.bounds.len() - 1, [0, 0], eye, seen, &mut out);
         out
     }
 
-    fn split(&self, twice: usize, at: [usize; 2], eye: [f32; 2], seen: &impl Fn(Vector, f32) -> bool, out: &mut Vec<Patch>) {
+    fn split<T>(
+        &self,
+        twice: usize,
+        at: [usize; 2],
+        eye: [f32; 2],
+        seen: &impl Fn(Vector, f32) -> Option<T>,
+        out: &mut Vec<(Patch, T)>,
+    ) {
         let (wide, all) = &self.bounds[twice];
         let Some([low, high]) = all.get(at[1] * wide + at[0]).copied().filter(|_| at[0] < *wide) else { return };
         let side = PATCH << twice;
         let place = |cell: usize, a: usize| (cell.min(self.cells[a]) as f32 / self.cells[a] as f32 - 0.5) * self.size[a * 2];
         let [x, z] = [0, 1].map(|a| [place(at[a] * side, a), place((at[a] + 1) * side, a)]);
         let (low, high) = (Vector::new(x[0], low, z[0]), Vector::new(x[1], high, z[1]));
-        if !seen((low + high) / 2.0, (high - low).length() / 2.0) {
-            return;
-        }
+        let Some(seen_as) = seen((low + high) / 2.0, (high - low).length() / 2.0) else { return };
         let apart = |[from, to]: [f32; 2], eye: f32| (from - eye).max(eye - to).max(0.0);
         let far = libm::hypotf(apart(x, eye[0]), apart(z, eye[1]));
         let cell = self.cell();
@@ -202,7 +207,7 @@ impl Land {
                 self.split(twice - 1, [at[0] * 2 + i % 2, at[1] * 2 + i / 2], eye, seen, out);
             }
         } else {
-            out.push(Patch { from: at.map(|n| n * side), twice });
+            out.push((Patch { from: at.map(|n| n * side), twice }, seen_as));
         }
     }
 
@@ -430,8 +435,8 @@ mod tests {
             for i in 0..12 {
                 let eye = [0, 2].map(|a| (chance(5, i, a) - 0.5) * 1.3 * l.size[a as usize]);
                 let mut edges = std::collections::HashMap::<_, i32>::new();
-                let all = l.patches(eye, &|_, _| true);
-                for p in &all {
+                let all = l.patches(eye, &|_, _| Some(()));
+                for (p, ()) in &all {
                     let at = mesh.vertices.iter().map(|v| drawn(&l, *p, [v.at[0] as usize, v.at[2] as usize], eye));
                     let at: Vec<_> = at.map(|p| p.map(|n| (n * 100.0).round() as i32)).collect();
                     for t in mesh.indices.chunks(3) {
@@ -446,7 +451,7 @@ mod tests {
                 assert_eq!(open.count(), 0, "{text} from {eye:?}");
                 assert!(all.len() < 900, "{text}: {} squares", all.len());
             }
-            assert!(l.patches([0.0, 0.0], &|_, _| false).is_empty());
+            assert!(l.patches([0.0, 0.0], &|_, _| None::<()>).is_empty());
         }
     }
 

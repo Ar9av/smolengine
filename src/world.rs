@@ -6,7 +6,7 @@ use crate::land::{self, Land};
 use crate::mesh::{self, Mesh};
 use crate::puffs::{self, Emits, Weather};
 use crate::rules::{LONGEST_FIELD, LONGEST_LIST};
-use crate::sim::{MOST_THINGS, Rng};
+use crate::sim::Rng;
 use crate::soft::{self, Soft};
 use crate::texture::{self, Texture};
 use crate::{audio, model};
@@ -1289,7 +1289,7 @@ impl Reader {
             let half = (land.size()[0] / 2.0, land.size()[2] / 2.0);
             let middle = pose.translation;
             let whole = [middle.x - half.0, middle.z - half.1, middle.x + half.0, middle.z + half.1];
-            let many = self.number(&format!("{at}.scatter"), v.get("scatter"), 1.0, 1.0, 9000.0) as usize;
+            let many = self.number(&format!("{at}.scatter"), v.get("scatter"), 1.0, 1.0, MOST_PLACES as f32) as usize;
             let area = self.numbers(&format!("{at}.in"), v.get("in"), whole, "[x, z, x, z], from one corner to the other");
             let high =
                 self.numbers(&format!("{at}.high"), v.get("high"), [-1e4, 1e4], "[from, to], the height of the ground there");
@@ -1339,8 +1339,8 @@ impl Reader {
                 ));
             }
         }
-        if places.len() > MOST_THINGS {
-            self.say(at, format!("holds {} things, and the limit is {MOST_THINGS}", places.len()));
+        if places.len() > MOST_PLACES {
+            self.say(at, format!("holds {} things, and the limit is {MOST_PLACES}", places.len()));
         }
         places
     }

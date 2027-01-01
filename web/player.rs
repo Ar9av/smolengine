@@ -252,7 +252,8 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
 }
 
 /// Works out the picture: where the globals, things, rectangles and bones are, then the first and the number of the
-/// indices and things for each draw. The last draws are see-through: how many is said first, and how much they glow at the end.
+/// indices and things for each draw, three times the things: near shadows, far shadows, and in view. The last draws are
+/// see-through and have their things once: how many is said first, and how much they glow at the end.
 #[unsafe(no_mangle)]
 pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
     list(with(|p| {
@@ -282,8 +283,12 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
             let mesh = &p.shapes.meshes[*mesh];
             out.extend([*side, mesh.start, mesh.end, things.start, things.end].map(|n| n as usize));
         }
-        let solid = picture.draws.iter().map(|(mesh, things)| (mesh, things.clone()));
-        for (mesh, things) in solid.chain(clear).map(|(mesh, things)| (&p.shapes.meshes[*mesh], things)).chain(puffs) {
+        for ((mesh, _), parts) in picture.draws.iter().zip(&picture.parts) {
+            let mesh = &p.shapes.meshes[*mesh];
+            out.extend([mesh.start as usize, mesh.end as usize]);
+            out.extend(parts.iter().flat_map(|p| [p.start as usize, p.end as usize]));
+        }
+        for (mesh, things) in clear.map(|(mesh, things)| (&p.shapes.meshes[*mesh], things)).chain(puffs) {
             out.extend([mesh.start, mesh.end, things.start, things.end].map(|n| n as usize));
         }
         out.extend(picture.clear.iter().map(|c| (c.2 * 255.0) as usize));

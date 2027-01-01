@@ -36,7 +36,8 @@ limit "one tick of 500 things, microseconds" "$(awk '/ user / {print int($3 * 10
 "$work/smolengine" play tests/wild all > "$work/wild"
 "$work/smolengine" play tests/cloth all > "$work/cloth"
 "$work/smolengine" play games/moth-watch win > "$work/moth"
-mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" "$work/math" "$work/stones" "$work/wild" "$work/cloth" "$work/moth" | tr '\n' ' ')
-theirs=$(node tests/web.mjs tests/busy long games/starter win tests/math all tests/stones fall tests/wild all tests/cloth all games/moth-watch win)
-if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end seven plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
+"$work/smolengine" play tests/forest all > "$work/forest"
+mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" "$work/math" "$work/stones" "$work/wild" "$work/cloth" "$work/moth" "$work/forest" | tr '\n' ' ')
+theirs=$(node tests/web.mjs tests/busy long games/starter win tests/math all tests/stones fall tests/wild all tests/cloth all games/moth-watch win tests/forest all)
+if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end eight plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
 exit $failed

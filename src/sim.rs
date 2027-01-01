@@ -315,7 +315,9 @@ impl Thing {
             Body::None => self.vel == [0.0; 3] && self.glide.is_none(),
             _ => false,
         };
-        still && self.started && k.figure.is_none()
+        // Lamps are looked for among all of their kind, or among what is awake.
+        let plain = k.paint.looks[1] > 0.0 || self.paint.is_none_or(|p| p.looks[1] <= 0.0);
+        still && plain && self.started && k.figure.is_none()
     }
 }
 
@@ -530,6 +532,13 @@ impl World {
     /// The things of one kind that have not been removed.
     pub fn alive(&self, kind: usize) -> impl Iterator<Item = usize> {
         self.things.of(kind).filter(|i| self.things[*i].alive)
+    }
+
+    /// All things of some kinds, in their order.
+    pub(crate) fn of(&self, game: &Game, test: impl Fn(&Kind) -> bool) -> Vec<&Thing> {
+        let mut all: Vec<usize> = (0..game.kinds.len()).filter(|k| test(&game.kinds[*k])).flat_map(|k| self.alive(k)).collect();
+        all.sort_unstable();
+        all.into_iter().map(|i| &self.things[i]).collect()
     }
 
     /// Between the centres of two things.

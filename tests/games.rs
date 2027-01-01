@@ -70,6 +70,7 @@ fn recorded_plays_end_in_the_same_worlds_everywhere() {
         ("tests/wild", "all", "416fbb7a12b6523f"),
         ("tests/cloth", "all", "9028f33c7c6b6ee3"),
         ("games/moth-watch", "win", "755dfde831d5a385"),
+        ("tests/forest", "all", "322634444730cc40"),
     ] {
         let read = |file: &str| fs::read_to_string(format!("{}/{game}/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let world = Rc::new(Game::parse(&read("game.json"), &read("game.rhai")).unwrap());

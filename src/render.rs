@@ -572,16 +572,17 @@ impl Renderer {
 
         let Some(c) = &self.canvas else { return };
         let mut work = self.device.create_command_encoder(&Default::default());
-        let some = |pass: &mut RenderPass, draws: &[(usize, std::ops::Range<u32>)]| {
+        let solid = p.draws.len() - usize::from(p.grass);
+        // Each pass draws only its part of everything: 0 and 1 are the shadows, 2 is what is in view.
+        let some = |pass: &mut RenderPass, many: usize, part: usize| {
             pass.set_vertex_buffer(0, self.corners.slice(..));
             pass.set_vertex_buffer(1, self.things.slice(..));
             pass.set_vertex_buffer(2, self.holds.slice(..));
             pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
-            for (kind, which) in draws {
-                pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, which.clone());
+            for ((kind, _), parts) in p.draws.iter().zip(&p.parts).take(many).filter(|d| !d.1[part].is_empty()) {
+                pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, parts[part].clone());
             }
         };
-        let solid = &p.draws[..p.draws.len() - usize::from(p.grass)];
         {
             let mut pass = work.begin_render_pass(&RenderPassDescriptor {
                 depth_stencil_attachment: depth(&self.shadow, StoreOp::Store),
@@ -593,7 +594,7 @@ impl Renderer {
                 pass.set_viewport(i as f32 * side, 0.0, side, side, 0.0, 1.0);
                 pass.set_pipeline(pipe);
                 pass.set_bind_group(0, &self.shadow_groups[i], &[]);
-                some(&mut pass, solid);
+                some(&mut pass, solid, i);
             }
             if !p.lamps.is_empty() {
                 pass.set_pipeline(&self.shadow_lamp_pipe);
@@ -614,7 +615,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.seen_pipe);
             pass.set_bind_group(0, &c.to_seen, &[]);
-            some(&mut pass, solid);
+            some(&mut pass, solid, 2);
         }
         if game.look.real {
             full(&mut work, &self.corner_pipe, &c.to_noisy, &c.noisy);
@@ -628,7 +629,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.thing_pipe);
             pass.set_bind_group(0, &c.thing_groups[0], &[]);
-            some(&mut pass, &p.draws);
+            some(&mut pass, p.draws.len(), 2);
             pass.set_pipeline(&self.sky_pipe);
             pass.set_bind_group(0, &self.sky_group, &[]);
             pass.draw(0..3, 0..1);

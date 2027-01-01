@@ -738,7 +738,8 @@ impl Searcher {
         (look, clock, cell): (u32, Option<u32>, f32),
     ) -> Option<Route> {
         // ponytail: new places are dropped while this many wait; keep keys instead of worlds if a large game needs more.
-        let most_open = (60_000 / start.things.len().max(1)).clamp(200, 5000);
+        let many = start.things.len().max(1);
+        let most_open = (60_000 / many).clamp(200.min(1_000_000 / many), 5000);
         let mut nodes = vec![Node { parent: 0, held: held.to_vec(), ticks: 0, far: 0, world: Some(start.clone()) }];
         let mut situations = BTreeMap::from([(seen.situation(start), Situation { tries: 0, open: BTreeSet::from([(0, 0)]) })]);
         let mut known = BTreeSet::new();
