@@ -190,3 +190,32 @@ fn a_crowd_of_figures_does_not_stop_time() {
     (0..60).for_each(|_| sim.step(Keys::default()).unwrap());
     assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
 }
+
+/// A few small files that name each other again and again stand for more things than there are atoms.
+#[test]
+fn small_files_cannot_fill_a_level() {
+    let json =
+        r#"{ "smolengine": 1, "name": "T", "kinds": { "a": { "body": "none" } }, "levels": { "l": [{ "file": "0.json" }] } }"#;
+    let many = |one: &str| format!("[{}]", vec![one; 1000].join(","));
+    let start = std::time::Instant::now();
+    for (last, says) in [
+        ("[]".to_string(), "up to 100000 things"),
+        (many(r#"{ "kind": "a", "at": [0, 0, 0] }"#), "up to 100000 things"),
+        (many(r#"{ "file": "./0.json" }"#), "holds itself"),
+    ] {
+        let load = |f: &str| match f.trim_start_matches("./") {
+            "0.json" => Ok(many(r#"{ "file": "1.json" }"#).into_bytes()),
+            "1.json" => Ok(many(r#"{ "file": "2.json" }"#).into_bytes()),
+            _ => Ok(last.clone().into_bytes()),
+        };
+        let said = Game::open(json, "", &load).unwrap_err().join("\n");
+        assert!(said.contains(says) && said.lines().count() <= 100, "{said}");
+    }
+    // Each names the next one.
+    let load = |f: &str| {
+        let n: usize = f.trim_end_matches(".json").parse().unwrap();
+        Ok(if n < 50_000 { format!(r#"[{{ "file": "{}.json" }}]"#, n + 1) } else { "[]".into() }.into_bytes())
+    };
+    assert!(Game::open(json, "", &load).unwrap_err().join("\n").contains("up to 4 deep"));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}

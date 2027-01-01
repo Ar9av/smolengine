@@ -43,3 +43,18 @@ fn ranger_tick(g, me) {
 - Water is a wide `plane` with the pattern `water` and the body `trigger`, at the height you want.
 - In the style `real`, `fog` is thicker in valleys, so hills stand out of it, and shadows of clouds move slowly over the land. Nothing needs to be set for it.
 - Only what is in view is drawn, far things with fewer corners. So a large world costs no more than what you see of it.
+
+## Levels in several files
+
+```json
+"wild": [
+  { "kind": "land", "at": [0, 0, 0] },
+  { "file": "levels/village.json", "at": [120, -40] },
+  { "file": "levels/village.json", "at": [-300, 80], "turn": 90 }
+]
+```
+
+- `levels/village.json` holds a list as in a level, `[{ "kind": "house", "at": [0, 1.5, 0] }, ...]`, seen from the middle of the village. All of it stands where `at` says, `turn` degrees around up. So one village can stand in many places, and several agents can each write their own file.
+- With `"at": [x, z]` heights in the file count from the ground there, so put a level place of the hills there. Without `at` nothing moves. What has only `[x, z]` in the file stands on the hills.
+- `scatter` works in a file too. Its `in` goes along, and its sides stay along x and z.
+- A file can name others, up to 4 deep. `check` says the file and the place in it. The editor (F2) shows these things, but changes only those of game.json.

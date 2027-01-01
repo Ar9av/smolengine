@@ -432,7 +432,7 @@ impl Live {
             }
         };
         let now = self.sim.snapshot();
-        let goes_on = json == self.json && !self.broken && now.over.is_none();
+        let goes_on = json == self.json && game.pages == self.game.pages && !self.broken && now.over.is_none();
         let name = &self.game.levels[now.level].0;
         let level = game.levels.iter().position(|l| l.0 == *name).unwrap_or(game.first);
         self.once = saved::join(&self.once, &self.now_saved());
@@ -463,6 +463,21 @@ mod tests {
     fn numbers(l: &Live) -> (u32, String, String) {
         let w = l.sim.world();
         (w.tick, w.game[0].to_string(), w.game[1].to_string())
+    }
+
+    /// What a level takes from a file is part of the level.
+    #[test]
+    fn a_changed_file_of_a_level_starts_it_again() {
+        let json = JSON.replace(r#""a": []"#, r#""a": [{ "file": "a.json" }]"#).replace(r#""first": "b""#, r#""first": "a""#);
+        let file = Rc::new(std::cell::RefCell::new(r#"[{ "kind": "one", "at": [0, 0, 0] }]"#.to_string()));
+        let read = file.clone();
+        let mut l = Live::open(&json, RULES, None, Rc::new(move |_| Ok(read.borrow().clone().into_bytes()))).unwrap();
+        l.advance(TICK);
+        l.edit(&json, RULES);
+        assert_eq!(numbers(&l).0, 1, "nothing changed, so it goes on");
+        *file.borrow_mut() = r#"[{ "kind": "one", "at": [5, 0, 0] }]"#.into();
+        l.edit(&json, RULES);
+        assert!(numbers(&l).0 == 0 && l.sim.world().things[0].at[0] == 5.0);
     }
 
     #[test]

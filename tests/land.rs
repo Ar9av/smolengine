@@ -336,3 +336,79 @@ fn a_wide_forest_stays_when_a_rule_moves_the_hills() {
         assert!(trees(&rules) == still, "{lift}");
     }
 }
+
+/// A game on hills that are level at 0 0, with files that its level can name.
+fn from_files(things: &str, files: &[(&str, &str)]) -> Result<Game, String> {
+    let json = format!(
+        r#"{{ "smolengine": 1, "name": "files", "kinds": {{ "land": {{ "shape": "hills 300 40 300 7 0 0 30", "body": "fixed" }},
+          "house": {{ "shape": "box 4 3 6", "body": "fixed", "fields": {{ "file": "", "doors": 1 }} }}, "tree": {{ "shape": "cylinder .3 4", "body": "fixed" }} }},
+        "levels": {{ "one": [ {{ "kind": "land", "at": [0, 3, 0] }}, {things} ] }} }}"#
+    );
+    let load = |f: &str| files.iter().find(|n| n.0 == f).map(|n| n.1.as_bytes().to_vec()).ok_or("no such file".to_string());
+    Game::open(&json, "", &load).map_err(|e| e.join("\n"))
+}
+
+#[test]
+fn a_level_takes_things_from_files_and_moves_them() {
+    let village = r#"[ { "kind": "house", "at": [10, 2, 0], "turn": 30, "doors": 2 }, { "kind": "tree", "at": [0, 5] }, { "file": "levels/yard.json", "at": [10, 0, 10] } ]"#;
+    let yard = r#"[ { "kind": "tree", "at": [0, 1, 1] }, { "kind": "tree", "scatter": 9, "in": [0, 0, 20, 4], "apart": 1 } ]"#;
+    let files = [("levels/village.json", village), ("levels/yard.json", yard)];
+    let things = r#"{ "file": "levels/village.json", "at": [25, 0, 0] }, { "file": "levels/village.json", "at": [60, -50], "turn": 90 },
+        { "kind": "house", "at": [-9, 9, 9], "file": "a field of this kind" }"#;
+    let g = from_files(things, &files).unwrap_or_else(|e| panic!("{e}"));
+    let land = g.kinds.iter().find_map(|k| k.land.as_ref()).unwrap();
+    let all = &g.levels[0].1;
+    // Its own come first, then those of the files in their order, and what was scattered.
+    let near = |i: usize, at: [f32; 3], turn: f32| {
+        let p = &all[i];
+        assert!(
+            p.at.iter().zip(at).all(|(a, b)| (a - b).abs() < 0.01) && p.turn == turn,
+            "{i}: {:?} {}, not {at:?}",
+            p.at,
+            p.turn
+        );
+    };
+    assert_eq!((all.len(), all.iter().filter(|p| p.scattered).count()), (26, 18));
+    near(1, [-9.0, 9.0, 9.0], 0.0);
+    near(2, [35.0, 2.0, 0.0], 30.0);
+    near(4, [35.0, 1.0, 11.0], 0.0);
+    // A quarter turn around up takes x to -z. Heights count from the ground where the file was put.
+    let ground = land.at(60.0, -50.0).unwrap() + 3.0;
+    near(5, [60.0, ground + 2.0, -60.0], 120.0);
+    near(7, [71.0, ground + 1.0, -60.0], 90.0);
+    let tree = all[6].at;
+    assert!((tree[0] - 65.0).abs() < 0.01 && (tree[1] - 2.0 - land.at(tree[0], tree[2]).unwrap() - 3.0).abs() < 0.3, "{tree:?}");
+    for p in &all[8..17] {
+        assert!((35.0..55.0).contains(&p.at[0]) && (10.0..14.0).contains(&p.at[2]), "{:?}", p.at);
+    }
+    for p in &all[17..] {
+        assert!((70.0..74.0).contains(&p.at[0]) && (-80.0..-60.0).contains(&p.at[2]), "{:?}", p.at);
+    }
+}
+
+#[test]
+fn mistakes_in_files_of_a_level_name_the_file() {
+    for (file, says) in [
+        (r#"[ { "kind": "hause", "at": [0, 0, 0] } ]"#, r#"a.json: [0]: unknown kind "hause", did you mean "house"?"#),
+        (
+            r#"[ { "kind": "house", "at": [0, 0, 0] }, { "kind": "house", "at": [0], "doors": "two" } ]"#,
+            "a.json: [1].doors: it holds a number",
+        ),
+        (r#"[ { "kind": "house", "at": [900, 0] } ]"#, "a.json: [0].at: must be [x, y, z], or [x, z] where"),
+        (r#"[ { "kind": "house", "at": [25000, 0, 0] } ]"#, "a.json: [0].at: is more than 25000 from the middle"),
+        (r#"[ { "kind": "tree", "scatter": 5, "in": 3 } ]"#, "a.json: [0].in: must be [x, z, x, z]"),
+        (r#"[ { "kind": "tree", "scatter": 5, "at": [0, 0], "at": 1 } ]"#, r#"a.json: 1: "at" is here twice"#),
+        (r#"[ { "file": "b.json", "size": 3 } ]"#, r#"a.json: [0]: unknown setting "size""#),
+        (r#"[ { "file": "../b.json" } ]"#, "a.json: [0].file: must be a file inside the game's folder"),
+        (r#"[ { "file": "b.txt" } ]"#, "a.json: [0].file: must be a .json file"),
+        (r#"[ { "file": "c.json" } ]"#, "a.json: [0].file: cannot read c.json: no such file"),
+        (r#"[ { "file": "b.json" } ]"#, "b.json: [0]: a.json holds itself: a.json > b.json > a.json"),
+        ("[", "a.json: not valid JSON"),
+        ("{}", "a.json: must be a list"),
+    ] {
+        let files = [("a.json", file), ("b.json", r#"[ { "file": "a.json" } ]"#)];
+        let said =
+            from_files(r#"{ "file": "a.json", "at": [5, 0, 0] }, { "file": "a.json", "at": [6, 0, 0] }"#, &files).unwrap_err();
+        assert!(said.lines().filter(|l| l.contains(says)).count() == 1, "{file}: {said}");
+    }
+}

@@ -93,9 +93,10 @@ fn level(text: &str, name: &str) -> Option<(Span, Vec<Span>)> {
     Some((list, all))
 }
 
-/// Which of them are single things, in the order in which a world has them.
+/// Which of them are single things, in the order in which a world has them. Those of other files come after them.
 fn single(text: &str, all: &[Span]) -> Vec<usize> {
-    (0..all.len()).filter(|i| member(text, &all[*i], "scatter").is_none()).collect()
+    let has = |i: usize, name: &str| member(text, &all[i], name).is_some();
+    (0..all.len()).filter(|i| !has(*i, "scatter") && (has(*i, "kind") || !has(*i, "file"))).collect()
 }
 
 fn number(n: f32) -> String {
@@ -366,11 +367,16 @@ impl Editor {
     }
 
     fn select(&mut self, i: Option<usize>) {
-        self.chosen = i;
+        self.said.clear();
+        // What stands in another file is not in this text.
+        self.chosen = i.filter(|i| *i < self.written().len());
         if let Some(i) = i {
             self.kind = self.thing(i).kind;
+            if self.chosen.is_none() {
+                let name = &self.game.kinds[self.kind].name;
+                self.said = format!("This {name} comes from another file that the level names, and can only be changed there");
+            }
         }
-        self.said.clear();
         self.moment += 1;
     }
 
@@ -391,7 +397,8 @@ impl Editor {
                 None => Aabb::from_half_extents(Vector::ZERO, half).cast_ray(&t.pose(), &ray, REACH, true),
             }
         };
-        let many = self.written().len();
+        // Those of other files too, as they can hide others.
+        let many = self.game.levels[self.level].1.iter().take_while(|p| !p.scattered).count();
         // What surrounds the eye, like a large trigger, is not meant.
         let mut all: Vec<(usize, f32)> = (0..many).filter_map(|i| Some((i, hit(i)?))).filter(|h| h.1 > 0.0).collect();
         all.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -453,6 +460,9 @@ impl Editor {
         let ray = self.ray();
         let next = here.and_then(|n| all.get(n + 1).or(all.first())).map(|h| h.0);
         self.select(Some(i));
+        if self.chosen.is_none() {
+            return;
+        }
         let at = self.thing(i).at.into();
         // The whole ground would slip away under the mouse too easily. The arrow keys still move it.
         if self.game.kinds[self.thing(i).kind].land.is_some() {
@@ -827,6 +837,38 @@ mod tests {
         e.point((1.0, 1.0), SIZE);
         e.press();
         assert_eq!(e.chosen, None, "the sky");
+    }
+
+    /// Those of other files can be seen, but nothing that is done to them reaches the text.
+    #[test]
+    fn what_stands_in_other_files_stays_as_it_is() {
+        let kinds = r#""wheel": { "shape": "cylinder .3 .2", "body": "none" }, "car": { "shape": "box 1 .5 2", "body": "dynamic",
+            "wheels": { "kind": "wheel", "at": [0.5, -0.2, 0.7] } }, "hat": {"#;
+        let json = GAME
+            .replace(r#""a": ["#, r#""a": [{ "file": "a.json", "at": [3, 0, 0] }, "#)
+            .replace(r#""hat": {"#, kinds)
+            .replace(r#"{ "kind": "hat""#, r#"{ "kind": "car", "at": [-6, 1, 0] }, { "kind": "hat""#);
+        let file = br#"[{ "kind": "hat", "at": [0, 0.5, 0] }, { "kind": "car", "at": [4, 1, 3] }]"#.to_vec();
+        let mut e = Editor::new(&json, "", 0, Rc::new(move |_| Ok(file.clone()))).unwrap();
+        assert_eq!((e.written().len(), e.world.things.len()), (4, 6 + 8));
+        e.point(pixel(&e, [3.0, 0.5, 0.5]), SIZE);
+        e.press();
+        assert!(e.chosen.is_none() && e.view().lines[0].starts_with("This hat comes from another file"), "{:?}", e.view().lines);
+        e.point(pixel(&e, [0.0, 0.5, 3.0]), SIZE);
+        assert!(!e.release());
+        for key in ["Right", "R", "C", "X"] {
+            assert!(!e.key(key, true) && e.json() == json, "{key}");
+        }
+        // Each of its own is still the one that is meant.
+        for (i, new) in ["[0.1, -0.5, 0]", "[-5.9, 1, 0]", "[-2.9, 0.5, 0]", "[0.1, 0.85, 0]"].into_iter().enumerate() {
+            e.select(Some(i));
+            assert!(e.key("Right", true) && e.json().contains(new), "{i}: {}", e.json());
+            assert!(e.key("Z", true) && e.json() == json);
+        }
+        e.point(pixel(&e, [3.0, 1.0, 0.0]), SIZE);
+        e.kind = e.game.kind("hat").unwrap();
+        assert!(e.key("N", true) && e.chosen == Some(4) && (e.thing(4).at[1] - 1.5).abs() < 0.3, "on top: {:?}", e.thing(4).at);
+        assert!(e.key("X", true) && e.json() == json);
     }
 
     #[test]
