@@ -89,14 +89,26 @@ fn held(t: Thing) -> mat3x4f {
   return m;
 }
 
+// Two whole numbers below 2048 that came as one.
+fn two(n: f32) -> vec2i { return vec2i(i32(n) & 2047, i32(n) >> 11u); }
+
+// Hills this wide are not stored. Each layer then holds what is around the eye, twice as coarse as the one before, and a corner is
+// where its number modulo the size says. See `Clip` in src/land.rs.
+const WIDE = 256;
+const MAP = 256.0;
+fn high(kind: i32, corner: vec2i, twice: u32) -> f32 {
+  if (kind < WIDE) { return textureLoad(heights, corner, kind & 7, 0).x; }
+  return textureLoad(heights, (corner >> vec2u(twice)) & vec2i(255), i32(twice), 0).x;
+}
+
 // A corner of a square of hills. `place.w` is below 0 and holds the layer and how often the cells are twice as wide, `surface`
 // where the square begins, how many cells there are, and the size of one. Further away every other corner moves to the one before
 // it, so that at the end of its range a square looks like one with cells twice as wide. As in `drawn` in src/land.rs.
 fn ground(t: Thing) -> vec3f {
   let kind = i32(-t.place.w) - 1;
-  let many = vec2i(i32(t.surface.y) & 255, i32(t.surface.y) >> 8u) * 32;
-  let start = vec2i(i32(t.surface.x) & 255, i32(t.surface.x) >> 8u) * 16;
-  let twice = u32(kind >> 3u);
+  let many = two(t.surface.y) * 32;
+  let start = two(t.surface.x) * 16;
+  let twice = u32(kind >> 3u) & 31u;
   let corner = vec2i(t.at.xz);
   let a = min(start + vec2i(corner.x << twice, corner.y << twice), many);
   let b = min(start + vec2i((corner.x & ~1) << twice, (corner.y & ~1) << twice), many);
@@ -105,7 +117,7 @@ fn ground(t: Thing) -> vec3f {
   let eye = rotate(vec4f(-t.turn.xyz, t.turn.w), g.eye.xyz - t.place.xyz);
   let range = 4.4 * f32(16 << twice) * max(t.surface.z, t.surface.w);
   let part = clamp((length(here - eye.xz) / range - 0.84) / 0.15, 0.0, 1.0);
-  return mix(vec3f(here.x, textureLoad(heights, a, kind & 7, 0).x, here.y), vec3f(there.x, textureLoad(heights, b, kind & 7, 0).x, there.y), part);
+  return mix(vec3f(here.x, high(kind, a, twice), here.y), vec3f(there.x, high(kind, b, twice), there.y), part);
 }
 
 // Wind moves leaves, those further up more. Every tree has its own time.
@@ -130,7 +142,16 @@ struct Land { n: vec3f, free: f32, ridge: f32 }
 fn faces(in: Lit) -> Land {
   // Not beyond the last cells, or the other side shows.
   let half = 0.5 / vec2f(textureDimensions(slopes));
-  let s = textureSample(slopes, tile_sampler, clamp(in.uv, half, 1.0 - half), i32(max(in.ground.x - 1.0, 0.0)));
+  var s = textureSample(slopes, tile_sampler, clamp(in.uv, half, 1.0 - half), i32(clamp(in.ground.x - 1.0, 0.0, 7.0)));
+  if (in.ground.x > f32(WIDE)) {
+    // The finest map that reaches so far, and some of the next one, so that no line shows where they meet.
+    let near = length(in.world.xz - g.eye.xz) / (0.8 * MAP * 0.5 * (in.ground.x - f32(WIDE)));
+    let map = clamp(log2(max(near, 0.5)) + 1.0, 0.0, f32(textureNumLayers(slopes) - 1));
+    let a = i32(map);
+    let b = min(a + 1, i32(textureNumLayers(slopes)) - 1);
+    s = mix(textureSampleLevel(slopes, tile_sampler, in.uv / f32(1u << u32(a)), a, 0.0),
+      textureSampleLevel(slopes, tile_sampler, in.uv / f32(1u << u32(b)), b, 0.0), fract(map));
+  }
   let side = s.xy * 2.0 - 1.0;
   let n = vec3f(side.x, sqrt(max(1.0 - dot(side, side), 0.01)), side.y);
   return Land(rotate(vec4f(0.0, in.ground.y, 0.0, in.ground.z), n), s.z, s.w - 0.5);
@@ -140,11 +161,15 @@ fn faces(in: Lit) -> Land {
   if (t.place.w < -0.5) {
     let at = ground(t);
     let world = rotate(t.turn, at) + t.place.xyz;
-    let many = vec2f(vec2i(i32(t.surface.y) & 255, i32(t.surface.y) >> 8u) * 32);
-    let map = (at.xz / t.surface.zw + many * 0.5) / (vec2f(textureDimensions(heights)) - 1.0);
+    let map = (at.xz / t.surface.zw + vec2f(two(t.surface.y) * 16)) / (vec2f(textureDimensions(heights)) - 1.0);
+    let kind = i32(-t.place.w) - 1;
     let glow = select(t.skin.x, t.color.w, t.skin.x < 0.0);
-    return Lit(g.view * vec4f(world, 1.0), world, vec3f(0.0, 1.0, 0.0), at, vec3f(0.0, 1.0, 0.0), vec4f(t.color.rgb, glow),
-      vec4f(t.skin.w, t.skin.z, t.skin.y, 1.0), map, vec3f(f32((i32(-t.place.w) - 1) & 7) + 1.0, t.turn.yw));
+    // Small patterns need a place that is not far from where the graphics card counts.
+    // ponytail: they change when that place moves, every 4096 units. `again` for these too, if anybody sees it.
+    let near = select(at, world, kind >= WIDE);
+    return Lit(g.view * vec4f(world, 1.0), world, vec3f(0.0, 1.0, 0.0), near, vec3f(0.0, 1.0, 0.0), vec4f(t.color.rgb, glow),
+      vec4f(t.skin.w, t.skin.z, t.skin.y, 1.0), map,
+      vec3f(select(f32((kind & 7) + 1), f32(WIDE) + max(t.surface.z, t.surface.w), kind >= WIDE), t.turn.yw));
   }
   let at = placed(t);
   let bones = held(t);
@@ -325,6 +350,16 @@ fn cloud(p: vec2f) -> f32 {
   return mix(mix(chance(i), chance(i + vec2f(1.0, 0.0)), u.x), mix(chance(i + vec2f(0.0, 1.0)), chance(i + vec2f(1.0, 1.0)), u.x), u.y);
 }
 
+// Smooth random values that come again every 4096 units, `many` times on that way: the middle of pictures moves in such steps.
+fn again(p: vec2f, many: f32) -> f32 {
+  let q = p * many / 4096.0;
+  let f = fract(q);
+  let u = f * f * (3.0 - 2.0 * f);
+  let i = floor(q) - floor(floor(q) / many) * many;
+  let k = (i + 1.0) * step(i + 1.5, vec2f(many));
+  return mix(mix(chance(i), chance(vec2f(k.x, i.y)), u.x), mix(chance(vec2f(i.x, k.y)), chance(k), u.x), u.y);
+}
+
 // The same in space.
 fn cloud3(p: vec3f) -> f32 {
   let k = floor(p.z);
@@ -336,8 +371,8 @@ fn cloud3(p: vec3f) -> f32 {
 // rock. `stone`: how much of it is rock, `look`: the pattern there.
 fn grown(in: Lit, color: vec3f, look: f32, steep: f32, ridge: f32, stone: f32) -> vec3f {
   let p = in.world.xz;
-  let wide = cloud(p * 0.021) * 0.6 + cloud(p * 0.09) * 0.4;
-  let near = cloud(p * 0.35) * 0.6 + cloud(p * 1.1 + 7.0) * 0.4;
+  let wide = again(p, 86.0) * 0.6 + again(p, 369.0) * 0.4;
+  let near = again(p, 1434.0) * 0.6 + again(p, 4506.0) * 0.4;
   let dry = smoothstep(0.35, 0.85, wide * 0.8 + near * 0.3 + ridge * 2.0);
   let grass = color * mix(vec3f(0.5, 0.68, 0.5), vec3f(1.3, 1.02, 0.66), dry) * (0.55 + 0.6 * near);
   let earth = vec3f(0.13, 0.088, 0.052) * (0.55 + 0.9 * near);
@@ -618,7 +653,7 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   let leaves = abs(in.surface.z - LEAVES) < 0.5;
   let hills = in.surface.z > 11.5 && !bare && !blades && !leaves;
   let plain = select(normalize(in.normal) * select(-1.0, 1.0, front || blades), land.n, is_land);
-  let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - plain.y + 0.14 * (cloud(in.world.xz * 0.4) - 0.5)), hills);
+  let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - plain.y + 0.14 * (again(in.world.xz, 1638.0) - 0.5)), hills);
   let blur = max(fwidth(uv), vec2f(0.0001));
   var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare || blades || leaves), uv, blur);
   if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
@@ -651,7 +686,7 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
     color = grown(in, in.color.rgb, look.x, 1.0 - plain.y, land.ridge, stone);
   } else if (hills || blades) {
     // Seen from afar, no meadow is one even green.
-    let wide = cloud(in.world.xz * 0.021) * 0.6 + cloud(in.world.xz * 0.09) * 0.4;
+    let wide = again(in.world.xz, 86.0) * 0.6 + again(in.world.xz, 369.0) * 0.4;
     color = mix(color * mix(vec3f(0.72, 0.8, 0.8), vec3f(1.3, 1.14, 0.9), wide), vec3f(0.27, 0.25, 0.23) * look.x * (0.7 + 0.6 * wide), stone);
   }
   // A texture lies on the sides like a pattern, upright, or where the model says.

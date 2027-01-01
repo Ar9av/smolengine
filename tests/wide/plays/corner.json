@@ -1,0 +1,1 @@
+{ "level": "corner", "input": "hold gas 0-1200; hold left 300-360; hold right 700-760", "ticks": 1200, "expect": ["gone > 18200"] }

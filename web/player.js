@@ -227,7 +227,17 @@ function draw() {
   put(10, bones.texture);
   if (poseCount) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, bones.wide, poseCount / 4 / bones.wide, gl.RGBA, gl.FLOAT, f32(pose, poseCount));
 
-  ground.forEach((t, i) => { gl.activeTexture(gl.TEXTURE11 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); });
+  const [tall, slope, ...fresh] = list(engine.ground());
+  ground.forEach((t, i) => {
+    gl.activeTexture(gl.TEXTURE11 + i);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    // Those of wide hills move with the eye.
+    const side = 257 - i, many = side * side;
+    for (const map of fresh) {
+      if (i) gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, map, side, side, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, slope + map * many * 4, many * 4));
+      else gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, map, side, side, 1, gl.RED, gl.FLOAT, f32(tall + map * many * 4, many));
+    }
+  });
 
   // The last draws can be seen through, and each has its glow after all of them.
   const solid = (rest.length - clear * 5) / 8, through = rest.slice(solid * 8);

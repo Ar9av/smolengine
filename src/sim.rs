@@ -4,7 +4,7 @@
 use crate::aim::Aim;
 use crate::figure::Motion;
 use crate::forces::Car;
-use crate::land;
+use crate::land::{self, Land};
 use crate::mesh;
 use crate::play::Keys;
 use crate::route::Way;
@@ -16,7 +16,7 @@ use rapier3d::parry::query::{
 };
 use rapier3d::prelude::*;
 use std::cell::{Cell, Ref};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 pub(crate) const DT: f32 = 1.0 / crate::play::TICKS_PER_SECOND as f32;
@@ -167,7 +167,10 @@ impl Space<'_> {
 pub type Shapes = Vec<Option<SharedShape>>;
 
 pub fn shapes(game: &Game) -> Shapes {
-    let one = |k: &Kind| k.land.as_ref().map(|l| l.shape()).or_else(|| shape(k.shape.as_ref()?));
+    let one = |k: &Kind| match &k.land {
+        Some(land) => land.shape(),
+        None => shape(k.shape.as_ref()?),
+    };
     game.kinds.iter().map(one).collect()
 }
 
@@ -381,6 +384,8 @@ pub struct World {
     lands: Vec<u32>,
     /// How many sleeping things the last questions had to look at, so that rules cannot ask without end.
     pub(crate) looked: Cell<u64>,
+    /// The squares of wide hills that the physics engine knows.
+    tiles: BTreeMap<[usize; 2], ColliderHandle>,
     /// What `after` put off: when, for which thing, and the name of the rule.
     pub(crate) later: Vec<(u32, u32, String)>,
     /// The tick, and the places looked at in it to find ways.
@@ -411,6 +416,7 @@ impl World {
             next_id: 1,
             lands: Vec::new(),
             looked: Cell::new(0),
+            tiles: BTreeMap::new(),
             later: Vec::new(),
             searched: (0, 0),
             cars: Vec::new(),
@@ -424,6 +430,7 @@ impl World {
     fn enter(&mut self, game: &Game, shapes: &Shapes, level: usize) -> Result<(), String> {
         self.things.clear();
         self.lands.clear();
+        self.tiles.clear();
         self.later.clear();
         self.cars.clear();
         (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
@@ -507,6 +514,9 @@ impl World {
                 collider = collider.mass(mass);
             }
             t.body = Some(self.physics.0.insert(b.pose(t.pose()), collider).0);
+        } else if k.land.is_some() && k.body == Body::Fixed {
+            // The squares of wide hills come with those who are near.
+            t.body = Some(self.physics.0.bodies.insert(RigidBodyBuilder::fixed().pose(t.pose())));
         }
         self.things.push(t);
         let i = self.things.len() - 1;
@@ -592,6 +602,7 @@ impl World {
             }
         }
         self.push(game, shapes);
+        self.near_tiles(game);
         self.physics.0.step();
         self.place_wheels();
         self.place_soft(game);
@@ -623,6 +634,43 @@ impl World {
         }
         self.look_around(game);
         was
+    }
+
+    /// Wide hills, if there are any: a game has no others then, and they are not turned.
+    pub(crate) fn wide_land<'a>(&self, game: &'a Game) -> Option<(usize, &'a Land)> {
+        let i = self.find(*self.lands.first()?)?;
+        Some((i, game.kinds[self.things[i].kind].land.as_deref().filter(|l| l.wide())?))
+    }
+
+    /// Tells the physics engine about the squares of wide hills that somebody will be near in the next half second.
+    fn near_tiles(&mut self, game: &Game) {
+        let Some((i, land)) = self.wide_land(game) else { return };
+        let (middle, id, kind) = (self.things[i].at, self.things[i].id, &game.kinds[self.things[i].kind]);
+        let Some(body) = self.things[i].body else { return };
+        let mut wanted = BTreeSet::new();
+        let moves = |t: &&Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger | Body::Fixed);
+        for t in self.things.awake().map(|i| &self.things[i]).filter(moves) {
+            let reach = 12.0 + Vector::from(t.vel).length() * 0.5;
+            wanted.extend(land.around(t.at[0] - middle[0], t.at[2] - middle[2], reach.min(200.0)));
+        }
+        let p = &mut self.physics.0;
+        // Not at once, as somebody may come back.
+        if self.tick.is_multiple_of(64) {
+            self.tiles.retain(|at, tile| {
+                let stays = wanted.contains(at);
+                if !stays {
+                    p.colliders.remove(*tile, &mut p.islands, &mut p.bodies, &mut p.soft_bodies, false);
+                }
+                stays
+            });
+        }
+        for at in wanted {
+            self.tiles.entry(at).or_insert_with(|| {
+                let (place, shape) = land.tile(at);
+                let tile = ColliderBuilder::new(shape).restitution(kind.bounce).friction(kind.friction).user_data(u128::from(id));
+                p.colliders.insert_with_parent(tile.translation(place), body, &mut p.bodies)
+            });
+        }
     }
 
     /// What the camera of a player follows.
@@ -725,11 +773,17 @@ impl World {
     pub fn ray(&self, game: &Game, shapes: &Shapes, i: usize, way: [f32; 3]) -> Option<usize> {
         let ray = Ray::new(self.things[i].at.into(), way.into());
         let solid = |t: &Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger);
-        self.meets(shapes, &ray, |n, t| n != i && solid(t)).map(|h| h.0)
+        self.meets(game, shapes, &ray, |n, t| n != i && solid(t)).map(|h| h.0)
     }
 
     /// The first thing on a way, and how much of the way is before it. What sleeps is where the physics engine knows it.
-    pub(crate) fn meets(&self, shapes: &Shapes, ray: &Ray, test: impl Fn(usize, &Thing) -> bool) -> Option<(usize, f32)> {
+    pub(crate) fn meets(
+        &self,
+        game: &Game,
+        shapes: &Shapes,
+        ray: &Ray,
+        test: impl Fn(usize, &Thing) -> bool,
+    ) -> Option<(usize, f32)> {
         let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
         let asleep = fixed.intersect_ray(*ray, 1.0, true).filter_map(|(_, c, _)| self.find(c.user_data as u32));
         let asleep = asleep.filter(|i| self.things.asleep(*i)).inspect(|_| self.looked.set(self.looked.get() + 1));
@@ -738,6 +792,9 @@ impl World {
             let (pose, shape) = self.outside(shapes, n).filter(|_| shapes[self.things[n].kind].is_some())?;
             Some((n, shape.cast_ray(&pose, ray, 1.0, true)?))
         });
+        let wide = self.wide_land(game).filter(|(n, _)| test(*n, &self.things[*n]));
+        let wide = wide.and_then(|(n, land)| Some((n, land.cast(ray.origin - Vector::from(self.things[n].at), ray.dir)?)));
+        let hits = hits.chain(wide);
         hits.min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
     }
 
@@ -882,14 +939,16 @@ impl World {
         }
         let was = |i: usize| was.binary_search_by_key(&i, |w| w.0).map_or(self.things[i].at, |n| was[n].1);
         let start = |pose: &Pose, moved: Vector| Pose::from_parts(pose.translation - moved, pose.rotation);
-        let solid = |i: usize| {
+        // Wide hills have no shape, but that of each square.
+        let solid = |i: usize, tile: Option<&Collider>| {
             let (t, k) = (&self.things[i], &game.kinds[self.things[i].kind]);
             if !t.alive || k.body == Body::None {
                 return None;
             }
-            let (pose, shape) = self.outside(shapes, i)?;
+            let tile = || tile.filter(|_| k.land.is_some()).map(|c| (*c.position(), c.shared_shape().clone()));
+            let (pose, shape) = self.outside(shapes, i).or_else(tile)?;
             let soft = t.soft.is_some();
-            let moved = if soft { Vector::ZERO } else { pose.translation - Vector::from(was(i)) };
+            let moved = if soft || k.land.is_some() { Vector::ZERO } else { pose.translation - Vector::from(was(i)) };
             let area = shape.compute_swept_aabb(&start(&pose, moved), &pose).loosened(TOUCH);
             Some(Solid { i, pose, moved, shape, area, wants: wants(t.kind), body: k.body, land: k.land.is_some(), soft })
         };
@@ -926,13 +985,13 @@ impl World {
             }
         };
         let still = |i: usize| !first && game.kinds[self.things[i].kind].body == Body::Fixed && self.things[i].at == was(i);
-        let mut loose: Vec<Solid> = self.things.awake().filter(|i| !still(*i)).filter_map(solid).collect();
+        let mut loose: Vec<Solid> = self.things.awake().filter(|i| !still(*i)).filter_map(|i| solid(i, None)).collect();
         let fixed_wants = (0..game.kinds.len()).any(|k| game.kinds[k].body == Body::Fixed && wants(k));
         let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
         for a in loose.iter().filter(|a| !first && (a.wants || fixed_wants)) {
             let near = fixed.intersect_aabb_conservative(a.area.loosened(TOUCH));
-            for i in near.filter_map(|(_, c)| self.find(c.user_data as u32)).filter(|i| still(*i)) {
-                solid(i).iter().for_each(|b| compare(a, b));
+            for (i, c) in near.filter_map(|(_, c)| Some((self.find(c.user_data as u32)?, c))).filter(|(i, _)| still(*i)) {
+                solid(i, Some(c)).iter().for_each(|b| compare(a, b));
             }
         }
         // From left to right, so that only neighbors are compared.
@@ -941,6 +1000,8 @@ impl World {
             loose[n + 1..].iter().take_while(|b| b.area.mins.x <= a.area.maxs.x).for_each(|b| compare(a, b));
         }
         out.sort_unstable();
+        // Somebody can stand on two squares of the same hills.
+        out.dedup();
         out
     }
 

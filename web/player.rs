@@ -224,6 +224,16 @@ pub extern "C" fn shapes() -> *const usize {
     }))
 }
 
+/// Where the heights and the slopes of all hills are, and which of their pictures are new since the last call.
+#[unsafe(no_mangle)]
+pub extern "C" fn ground() -> *const usize {
+    list(with(|p| {
+        let g = &mut p.shapes.ground;
+        let new = g.clip.as_mut().map(|c| std::mem::take(&mut c.changed)).unwrap_or_default();
+        [vec![at(&g.heights)[0], at(&g.slopes)[0]], new].concat()
+    }))
+}
+
 /// The light that bounces in the level that was drawn last: 1 more than its number, how many points there are each way, and where
 /// they are.
 #[unsafe(no_mangle)]

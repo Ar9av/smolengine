@@ -359,6 +359,8 @@ const MOST_CORNERS: usize = 1_000_000;
 /// Kinds of hills in a game, and things in all levels together.
 const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
+/// How far from the middle of a level something can begin.
+const FAR: f32 = 25000.0;
 /// Whether so many solid things overlap that the physics engine would fill the memory with pairs of them.
 fn piled(kinds: &[Kind], places: &[Place]) -> bool {
     const MOST: usize = 10_000_000;
@@ -396,6 +398,8 @@ pub(crate) struct Reader {
     figures: usize,
     room: usize,
     lands: usize,
+    /// Whether some are too wide to be stored.
+    wide: bool,
     looking: usize,
     /// What `check` says about the levels.
     notes: Vec<String>,
@@ -418,6 +422,7 @@ impl Reader {
             figures: 0,
             room: figure::ROOM,
             lands: 0,
+            wide: false,
             looking: 0,
             notes: Vec::new(),
         };
@@ -495,9 +500,9 @@ impl Reader {
             v.and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_f64).map(|n| n as f32).collect();
         let whole = v.and_then(Json::as_array).is_some_and(|a| a.len() == 3);
         match numbers[..] {
-            [x, y, z] if whole && numbers.iter().all(|n| n.abs() <= 10000.0) => [x, y, z],
+            [x, y, z] if whole && numbers.iter().all(|n| n.abs() <= FAR) => [x, y, z],
             _ => {
-                self.say(at, "must be [x, y, z], each from -10000 to 10000");
+                self.say(at, format!("must be [x, y, z], each from -{FAR} to {FAR}"));
                 [0.0; 3]
             }
         }
@@ -1075,6 +1080,10 @@ impl Reader {
         if self.lands > MOST_LANDS {
             self.say(&at, format!("only {MOST_LANDS} kinds can be hills"));
         }
+        self.wide |= land.as_ref().is_some_and(|l| l.wide());
+        if self.wide && self.lands > 1 {
+            self.say(&at, format!("hills wider than {} must be the only kind of hills in a game", land::STORED));
+        }
         if let Some(land) = &land {
             note = Some(format!("note: {name}: {:.0}% of these hills can be walked on", land.walkable() * 100.0));
             if v.get("parts").or(v.get("model")).is_some() {
@@ -1292,6 +1301,14 @@ impl Reader {
             self.say(at, format!("holds {} hills, and the limit is {MOST_LANDS}", lands.len()));
             return places;
         }
+        let flat = |p: &Place| [p.at[0], p.at[2], p.turn] == [0.0; 3] && kinds[p.kind].body == Body::Fixed;
+        if self.wide && (lands.len() > 1 || !places.iter().filter(|p| kinds[p.kind].land.is_some()).all(flat)) {
+            self.say(
+                at,
+                format!("hills wider than {} must be \"fixed\", at [0, height, 0], not turned, and only once", land::STORED),
+            );
+            return places;
+        }
         for (i, p) in written.into_iter().zip(&mut places).filter(|(_, p)| p.at[1].is_nan()) {
             match stand(p.kind, p.at[0], p.at[2], p.paint.unwrap_or(kinds[p.kind].paint).looks[3]) {
                 Some(y) => p.at[1] = y,
@@ -1384,7 +1401,7 @@ impl Reader {
         let Some(v) = v else { return usual };
         let all: Vec<f32> = v.as_array().into_iter().flatten().filter_map(Json::as_f64).map(|n| n as f32).collect();
         match <[f32; N]>::try_from(all) {
-            Ok(n) if n.iter().all(|n| n.abs() <= 1e4) && v.as_array().is_some_and(|a| a.len() == N) => n,
+            Ok(n) if n.iter().all(|n| n.abs() <= FAR) && v.as_array().is_some_and(|a| a.len() == N) => n,
             _ => {
                 self.say(at, format!("must be {what}"));
                 usual

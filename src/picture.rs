@@ -45,6 +45,8 @@ const TINY: f32 = 0.0008;
 const FURTHER: f32 = 8.0;
 /// Figures with a line of their own in the picture of all bones. Others of the same kind then move like the first one.
 const MOST_FIGURES: usize = 512;
+/// How far apart the places are from which the graphics card counts. What `again` in shader.wgsl draws fits into it.
+const MIDDLES: f32 = 4096.0;
 const WHITE: [f32; 4] = [1.0; 4];
 /// Behind texts.
 const DARK: [f32; 4] = [0.02, 0.02, 0.06, 0.66];
@@ -242,7 +244,7 @@ impl Shapes {
         }
         s.kinds = (0..s.meshes.len()).collect();
         s.rough = s.kinds.clone();
-        s.ground = Maps::new(game.kinds.iter().filter_map(|k| k.land.as_deref()));
+        s.ground = Maps::new(game.kinds.iter().filter_map(|k| k.land.as_ref()));
         if many(game) {
             for (i, k) in game.kinds.iter().enumerate().filter(|(_, k)| k.land.is_none()) {
                 s.simpler(i, k);
@@ -283,8 +285,8 @@ struct Seen {
 const IN_ALL: usize = 2;
 
 impl Seen {
-    fn new(eye: Vec3, view: Mat4, suns: [[f32; 16]; 2]) -> Self {
-        let suns = suns.map(|s| Mat4::from_cols_array(&s)).map(|s| (s, 1.0 / s.row(0).truncate().length()));
+    fn new(eye: Vec3, view: Mat4, suns: [Mat4; 2]) -> Self {
+        let suns = suns.map(|s| (s, 1.0 / s.row(0).truncate().length()));
         let side = |s: Vec4| s / s.truncate().length();
         let w = view.row(3);
         let sides = [w + view.row(0), w - view.row(0), w + view.row(1), w - view.row(1)].map(side);
@@ -359,10 +361,17 @@ impl Picture {
         let edit = extra.edit.as_ref();
         let (eye, target) = edit.map_or_else(|| camera(game, w, extra.player, extra.look), |e| (e.eye, e.target));
         let (eye, target) = (eye + shaken(w, now), target + shaken(w, now));
-        let view = view(eye, target, size);
+        // Far from the middle of the world numbers are coarse, so the graphics card counts from a place that is never far away.
+        let middle = Vec3::new((eye.x / MIDDLES).round(), 0.0, (eye.z / MIDDLES).round()) * MIDDLES;
+        let (near_eye, near_target) = (eye - middle, target - middle);
+        let (from_middle, near_view) = (Mat4::from_translation(-middle), view(near_eye, near_target, size));
+        let view = near_view * from_middle;
+        if !shapes.counting {
+            shapes.ground.follow(eye.x, eye.z);
+        }
 
         let water = puffs::under(game, w, eye, &shapes.half);
-        let mut globals = globals(game, w, now, eye, target, view, shapes.bounce.as_ref());
+        let mut globals = globals(game, w, now, near_eye, near_target, near_view, middle, shapes.bounce.as_ref());
         if let Some([r, g, b]) = water {
             let day = w.show.scene(game, 1, now).into_iter().fold(0.0, f32::max);
             globals.sky[..3].copy_from_slice(&[r, g, b].map(|c| c * (0.25 + 0.6 * day)));
@@ -371,7 +380,8 @@ impl Picture {
         }
         // Shadows from far away count too, where there are any.
         let far_sun = if globals.look[2] > 0.0 { globals.sun_far } else { globals.sun_view };
-        let seen = many(game).then(|| Seen::new(eye, view, [far_sun, globals.sun_view]));
+        let seen = many(game)
+            .then(|| Seen::new(eye, view, [far_sun, globals.sun_view].map(|s| Mat4::from_cols_array(&s) * from_middle)));
         let me = w.followed(game, extra.player).filter(|_| game.look.view != View::Fixed && edit.is_none());
         // What is drawn between the camera and what it follows turns see-through. But who is in a house wants to see it.
         let covers = |t: &Thing| {
@@ -461,7 +471,8 @@ impl Picture {
                     patches.extend(land.patches([eye.x, eye.z], &turn).into_iter().map(|(patch, turn)| {
                         let [x, y, z, w] = pose.rotation.to_array();
                         let [c, d, e, f] = land.numbers(patch);
-                        let last = -((1 + layer + patch.twice * 8) as f32);
+                        let wide = if land.wide() { 256 } else { 0 };
+                        let last = -((1 + layer + patch.twice * 8 + wide) as f32);
                         (turn, [t.at[0], t.at[1], t.at[2], last, x, y, z, w, r, g, b, p.looks[0], c, d, e, f])
                     }));
                 }
@@ -546,7 +557,7 @@ impl Picture {
         let clear = clear.collect();
         let mut lamps: Vec<(u32, usize, Range<u32>)> = Vec::new();
         for (i, l) in globals.lights.iter().enumerate().filter(|l| l.1[7] > 0.0 && !shapes.counting) {
-            let (from, reach) = (Vec3::from([l[0], l[1], l[2]]), l[3]);
+            let (from, reach) = (Vec3::from([l[0], l[1], l[2]]) + middle, l[3]);
             // A lamp does not stand in its own light, and neither does who carries it.
             let holds = |t: &Thing| {
                 let at = t.pose().inverse_transform_point(from);
@@ -599,8 +610,11 @@ impl Picture {
         }
         let (from, (numbers, bright)) = (things.len() as u32 / 16, puffs::puffs(game, w, now, eye, water.is_some()));
         things.extend(&numbers);
-        let (middle, to) = (from + bright as u32, things.len() as u32 / 16);
-        let puffs = [(from..middle, 1.0), (middle..to, 0.0)].into_iter().filter(|p| !p.0.is_empty()).collect();
+        let (half, to) = (from + bright as u32, things.len() as u32 / 16);
+        let puffs = [(from..half, 1.0), (half..to, 0.0)].into_iter().filter(|p| !p.0.is_empty()).collect();
+        if middle != Vec3::ZERO {
+            things.as_chunks_mut::<16>().0.iter_mut().for_each(|t| (t[0], t[2]) = (t[0] - middle.x, t[2] - middle.z));
+        }
         let flat = over(game, w, target, view, size, extra);
         // From pixels to the graphics card's -1 to 1.
         let (x, y) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
@@ -668,7 +682,18 @@ pub struct Globals {
     pub sun_far: [f32; 16],
 }
 
-fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4, bounce: Option<&Bounce>) -> Globals {
+/// `eye` and `target` are seen from `middle`, as is everything in the globals.
+#[allow(clippy::too_many_arguments)]
+fn globals(
+    game: &Game,
+    w: &World,
+    now: u32,
+    eye: Vec3,
+    target: Vec3,
+    view: Mat4,
+    middle: Vec3,
+    bounce: Option<&Bounce>,
+) -> Globals {
     let four = |v: Vec3, last: f32| [v.x, v.y, v.z, last];
     let sun = Vec3::from(game.look.sun).normalize();
     // Shadows cover what is around the camera's target. Further away there are none, or all of them would be coarse.
@@ -694,7 +719,7 @@ fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4
     shining.extend(w.things.awake().map(|i| &w.things[i]).filter(|t| t.alive && game.kinds[t.kind].paint.looks[1] <= 0.0));
     shining.retain(|t| paint(game, t).looks[1] > 0.0);
     shining.sort_by(|a, b| {
-        let far = |at: [f32; 3]| (Vec3::from(at) - target).length_squared();
+        let far = |at: [f32; 3]| (Vec3::from(at) - middle - target).length_squared();
         far(a.at).total_cmp(&far(b.at)).then(a.id.cmp(&b.id))
     });
     let mut lights = [[0.0; 8]; MOST_LIGHTS];
@@ -702,7 +727,7 @@ fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4
     for (to, t) in lights.iter_mut().zip(&shining) {
         let p = paint(game, t);
         let [_, reach, bright, ..] = p.looks;
-        let at = lamp_at(game, t);
+        let at = lamp_at(game, t) - middle;
         let [r, g, b] = linear(p.color).map(|c| c * bright);
         let line = Some(t).filter(|t| game.kinds[t.kind].shadows).and_then(|_| lines.next()).unwrap_or(0);
         *to = [at.x, at.y, at.z, reach, r, g, b, line as f32];
@@ -719,7 +744,7 @@ fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4
         lights,
         look: [f32::from(u8::from(game.look.real)), (eye - target).length() * 0.1, f32::from(u8::from(hills)), 0.0],
         tiles: std::array::from_fn(|i| game.textures.get(i).map_or(1.0, |t| t.size)),
-        low: bounce.map_or([0.0; 4], |b| four(b.low, 1.0 / b.step)),
+        low: bounce.map_or([0.0; 4], |b| four(b.low - middle, 1.0 / b.step)),
         points: bounce.map_or([1.0; 4], |b| four(Vec3::from(b.points.map(|n| n as f32)), 0.0)),
         sun_far: if hills { around(reach * FURTHER).0 } else { sun_view }.to_cols_array(),
     }

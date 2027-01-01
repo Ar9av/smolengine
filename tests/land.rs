@@ -155,3 +155,69 @@ fn mistakes_with_hills_are_reported() {
     assert!(g.notes[0].contains("of 9000 x found a place"), "{:?}", g.notes);
     assert!(g.kinds.iter().any(|k| k.body == Body::Fixed));
 }
+
+/// Hills wider than 4096 are only worked out near what moves. This is 18 km from their middle.
+#[test]
+fn wide_hills_hold_what_moves_far_from_their_middle() {
+    let json = r#"{ "smolengine": 1, "name": "wide", "controls": { "up": "W", "right": "D" }, "game": { "hits": 0, "found": false, "seen": "" },
+        "kinds": { "land": { "shape": "hills 40960 300 40960 5", "body": "fixed" }, "hero": { "shape": "capsule .4 1.6", "body": "character" },
+          "fox": { "shape": "box .6 .6 .6", "body": "character" }, "fast": { "shape": "sphere .3", "body": "dynamic" },
+          "ball": { "shape": "sphere .5", "body": "dynamic", "friction": 0 }, "wall": { "shape": "box 12 4 1", "body": "fixed" } },
+        "levels": { "one": [ { "kind": "land", "at": [0, 3, 0] }, { "kind": "hero", "at": [18000, 18000] }, { "kind": "fox", "at": [18060, 18050] },
+          { "kind": "wall", "at": [18035, 18030], "turn": 40 }, { "kind": "fast", "at": [18031, 300, 17990] }, { "kind": "fast", "at": [18032, 300, 17995] },
+          { "kind": "ball", "at": [17981, 17960] } ] } }"#;
+    let rules = r#"
+        fn hero_tick(g, me) {
+          ahead(me, held("up") * 8); me.turn += held("right");
+          if tick() == 5 { g.seen = ray(me, 0, -50, 0).kind; }
+        }
+        fn hero_touch(g, me, other) { if other.kind == "land" { g.hits += 1; } }
+        fn fast_start(g, me) { me.vy = -300; }
+        fn ball_start(g, me) { me.vx = 6; }
+        fn fox_tick(g, me) { if route(me, nearest(me, "hero"), 5) { g.found = true; } }"#;
+    let game = Game::parse(json, rules).unwrap_or_else(|e| panic!("{e:#?}"));
+    let s = Sim::new(&Rc::new(game), 1, 0).unwrap();
+    let input = "hold up 0-900; hold right 300-380";
+    let (mut last, mut crossed) = ([0.0; 3], 0);
+    for tick in 0..600 {
+        run(&s, input, 1);
+        let w = s.world();
+        let high = above(&s, &w, 1);
+        assert!((0.75..1.3).contains(&high), "tick {tick}: {high}");
+        // No square kicks a ball that comes from the one before: one ends here.
+        let (at, now) = (w.things[6].at[0], w.things[6].vel);
+        crossed += i32::from((at - 17984.0).abs() < 0.5);
+        let kick = (now[0] - last[0]).hypot(now[1] - last[1]).hypot(now[2] - last[2]);
+        assert!((at - 17984.0).abs() > 1.0 || kick < 0.5, "tick {tick}: from {last:?} to {now:?}");
+        last = now;
+    }
+    assert!(crossed > 2, "{crossed}");
+    let w = s.world();
+    assert!((1..w.things.len()).all(|i| above(&s, &w, i) > 0.1));
+    assert!(
+        w.game[0] == Value::Bool(true) && matches!(w.game[1], Value::Int(500..=600)) && w.game[2] == Value::Text("land".into()),
+        "{:?}",
+        w.game
+    );
+    drop(w);
+    let then = s.snapshot();
+    run(&s, input, 300);
+    let hash = s.world().hash();
+    s.restore(&then);
+    run(&s, input, 300);
+    assert_eq!(s.world().hash(), hash);
+}
+
+#[test]
+fn mistakes_with_wide_hills_are_reported() {
+    let wrong = |shape: &str, things: &str, says: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "wide", "kinds": {{ "land": {{ "shape": "{shape}", "body": "fixed" }}, "more": {{ "shape": "hills 64 5 64 1", "body": "fixed" }} }},
+            "levels": {{ "one": [ {things} ] }} }}"#
+        );
+        let said = Game::parse(&json, "").err().unwrap_or_default().join("\n");
+        assert!(said.contains(says), "{shape} {things}: {said}");
+    };
+    wrong("hills 50000 100 50000 1", r#"{ "kind": "land", "at": [0, 0, 0] }"#, "40960");
+    wrong("hills 5000 100 5000 1", r#"{ "kind": "land", "at": [0, 0, 0] }"#, "the only kind of hills");
+}

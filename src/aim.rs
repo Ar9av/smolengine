@@ -103,7 +103,7 @@ impl World {
     /// The first thing on a way that a player can point at, and how much of the way is before it.
     pub fn first_on(&self, game: &Game, shapes: &Shapes, from: Vector, way: Vector, not: Option<u32>) -> Option<(usize, f32)> {
         let ray = Ray::new(from, way);
-        self.meets(shapes, &ray, |_, t| Some(t.id) != not && self.shown(game, t))
+        self.meets(game, shapes, &ray, |_, t| Some(t.id) != not && self.shown(game, t))
     }
 
     /// The place that a player points at, and what is there.
@@ -123,11 +123,11 @@ impl World {
         }
         // What is nearest to the place. Inside of something large, its walls count.
         let near = |n: usize, t: &Thing| {
-            let (pose, shape) = self.outside(shapes, n)?;
             if let Some(land) = &game.kinds[t.kind].land {
                 let high = crate::land::height([(t.pose(), &**land)].into_iter(), to.x, to.z)?;
                 return Some((to.y - high).abs());
             }
+            let (pose, shape) = self.outside(shapes, n)?;
             Some(shape.distance_to_point(&pose, to, false).abs())
         };
         let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());

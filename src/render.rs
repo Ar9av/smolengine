@@ -458,8 +458,11 @@ impl Renderer {
         self.holds = buffer(&self.device, self.shapes.holds.len() * 8, BufferUsages::VERTEX);
         self.queue.write_buffer(&self.holds, 0, self.shapes.holds.as_flattened());
         self.bones = bones(&self.device, self.shapes.bones);
-        // They are only needed there too.
-        self.ground = ground(&self.device, &self.queue, &std::mem::take(&mut self.shapes.ground));
+        self.ground = ground(&self.device, &self.queue, &self.shapes.ground);
+        // They are only needed there too, unless they move.
+        if self.shapes.ground.clip.is_none() {
+            self.shapes.ground = Maps::default();
+        }
         let pipes = [&self.shadow_pipe, &self.shadow_far_pipe, &self.shadow_lamp_pipe];
         self.shadow_groups = shadow_groups(&self.device, pipes, &self.globals, &self.bones, &self.ground[0]);
         self.indices = buffer(&self.device, indices.len() * 4, BufferUsages::INDEX);
@@ -567,6 +570,19 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.things, 0, bytemuck::cast_slice(&p.things));
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&p.globals));
+        let maps = &mut self.shapes.ground;
+        for map in maps.clip.iter_mut().flat_map(|c| std::mem::take(&mut c.changed)) {
+            for (i, view) in self.ground.iter().enumerate() {
+                let side = view.texture().width();
+                let all: &[u8] = if i == 0 { bytemuck::cast_slice(&maps.heights) } else { &maps.slopes };
+                let bytes = (side * side * 4) as usize;
+                let to = Origin3d { z: map as u32, ..Origin3d::ZERO };
+                let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: None };
+                let size = Extent3d { width: side, height: side, depth_or_array_layers: 1 };
+                let to = TexelCopyTextureInfo { origin: to, ..view.texture().as_image_copy() };
+                self.queue.write_texture(to, &all[map * bytes..][..bytes], layout, size);
+            }
+        }
         if !p.bones.is_empty() {
             let wide = self.shapes.bones[0] as u32;
             let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide * 48), rows_per_image: None };

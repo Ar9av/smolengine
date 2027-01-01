@@ -70,16 +70,26 @@ impl Ground<'_> {
                 kind.is_some_and(|k| matches!(k.body, Body::Fixed | Body::Moving) && (land || k.land.is_none()))
             }
         };
-        let (any, walls) = (solid(true), solid(false));
+        let hills = world.wide_land(game);
+        let (any, walls) = (solid(hills.is_none()), solid(false));
         let physics = &world.physics.0;
         let above = self.cell.max(STEP) + 0.1;
         let down = Ray::new(Vector::new(x, feet + above, z), -Vector::Y);
         let under = physics.query_pipeline_with_filter(QueryFilter::default().predicate(&any));
         let hit = under.cast_ray_and_get_normal(&down, above + DROP, true).map(|hit| hit.1);
+        // Physics does not know all squares of wide hills, but their height is known everywhere.
+        let hill = hills.and_then(|(i, land)| {
+            let middle = world.things[i].at;
+            let high = |x: f32, z: f32| Some(land.at(x - middle[0], z - middle[2])? + middle[1]);
+            let (y, slope) = (high(x, z)?, [high(x + 0.1, z)? - high(x - 0.1, z)?, high(x, z + 0.1)? - high(x, z - 0.1)?]);
+            (y < feet + above && y > feet - DROP).then_some((y, slope.map(|n| n / 0.2), (c.0, c.1)))
+        });
+        let hill = hill.filter(|(y, ..)| hit.is_none_or(|h| feet + above - h.time_of_impact < *y));
         let ground = hit.filter(|h| h.time_of_impact > 0.0 && h.normal.y > 0.7).map(|h| {
             let n = h.normal;
             (feet + above - h.time_of_impact, [-n.x / n.y, -n.z / n.y], (c.0, c.1))
         });
+        let ground = hill.map_or(ground, |hill| Some(hill).filter(|(_, [a, b], _)| a * a + b * b < 1.04));
         let free = ground.filter(|(y, slope, _)| {
             // A slope rises within its own width.
             let low = y + STEP + if libm::hypotf(slope[0], slope[1]) > 0.14 { wide } else { 0.0 };
