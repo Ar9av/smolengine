@@ -1,5 +1,6 @@
 //! Figures that move: the bones and movements of a `.glb` model, which of them a thing shows now, and how it stands then.
-//! All of it is only to be seen. Rules cannot read it, and no world ends differently because of it.
+//! All of it is only to be seen: rules cannot read it, and no world ends differently because of it. Only how long a movement takes
+//! and its `Move::at` reach the world, and those are as in the files.
 
 use crate::mesh::Mesh;
 use crate::model::{File, whole};
@@ -123,7 +124,7 @@ pub struct Clip {
     frames: Vec<Stand>,
     pub seconds: f32,
     /// The legs are a part of it, as when somebody falls or sits down.
-    whole: bool,
+    pub whole: bool,
     /// How far the feet carry it in a second, as large as it is in the file.
     speed: Option<f32>,
     /// How often its first foot rises, and how much of a step is over when it begins.
@@ -131,7 +132,24 @@ pub struct Clip {
     ahead: f32,
 }
 
+/// One that a kind can show.
+#[derive(Clone, Debug)]
+pub struct Move {
+    /// The name for rules.
+    pub name: String,
+    pub clip: Arc<Clip>,
+    /// Its legs must move too.
+    pub whole: bool,
+    /// After how many ticks a rule with its name runs.
+    pub at: Option<u32>,
+}
+
 impl Clip {
+    /// How long it takes.
+    pub fn ticks(&self) -> u32 {
+        (self.seconds * TICKS_PER_SECOND as f32).ceil() as u32
+    }
+
     /// Brings joints toward how they stand in it, each as much as `share` says. `part` is how much of it is over.
     fn mix(&self, part: f32, own: &mut [Stand], share: impl Fn(usize) -> f32) {
         let last = self.frames.len() / own.len() - 1;
@@ -500,8 +518,8 @@ pub type Ground<'a> = &'a dyn Fn(Vec3, f32) -> (f32, Vec3);
 /// The movements of a kind.
 #[derive(Clone, Debug)]
 pub struct Figure {
-    /// The name for rules, the movement, and whether its legs must move too. The first is how it stands.
-    pub moves: Vec<(String, Arc<Clip>, bool)>,
+    /// The first is how it stands.
+    pub moves: Vec<Move>,
     /// Those of `PLAIN`.
     plain: [Option<usize>; 7],
     rig: Arc<Rig>,
@@ -519,17 +537,11 @@ pub struct Figure {
 }
 
 impl Figure {
-    /// Makes it as high as the shape, standing on its bottom. Its width does not count: arms can reach far. Of each movement it
-    /// wants to know whether the legs must move too. Nothing: whether it looks so.
-    pub fn new(
-        moves: Vec<(String, Arc<Clip>, Option<bool>)>,
-        bones: &Bones,
-        mesh: &mut Mesh,
-        shape: &Mesh,
-    ) -> Result<Self, String> {
+    /// Makes it as high as the shape, standing on its bottom. Its width does not count: arms can reach far.
+    pub fn new(moves: Vec<Move>, bones: &Bones, mesh: &mut Mesh, shape: &Mesh) -> Result<Self, String> {
         let (low, high) = mesh_bounds(shape.vertices.iter().map(|v| Vec3::from(v.at)));
         let mut first = bones.rig.rest();
-        moves.first().ok_or("it has no movements")?.1.mix(0.0, &mut first, |_| 1.0);
+        moves.first().ok_or("it has no movements")?.clip.mix(0.0, &mut first, |_| 1.0);
         let first = bones.rig.stand(&first);
         let sole = bones.rig.legs.iter().map(|l| place(&first[l[2]]).y).fold(f32::MAX, f32::min);
         let first: Vec<_> = bones.bones.iter().map(|(n, m)| rows(first[*n] * *m)).collect();
@@ -546,8 +558,7 @@ impl Figure {
         mesh.vertices.iter_mut().for_each(|v| v.at = v.at.map(|a| a * scale * inner));
         let middle = (from + to) / 2.0;
         let by = Vec3::new((low.x + high.x) / 2.0, low.y, (low.z + high.z) / 2.0) - Vec3::new(middle.x, from.y, middle.z) * scale;
-        let plain = PLAIN.map(|p| moves.iter().position(|m| m.0 == p.0));
-        let moves = moves.into_iter().map(|(name, clip, whole)| (name, clip.clone(), whole.unwrap_or(clip.whole))).collect();
+        let plain = PLAIN.map(|p| moves.iter().position(|m| m.name == p.0));
         let (rig, holds) = (bones.rig.clone(), bones.holds.clone());
         Ok(Self {
             moves,
@@ -575,7 +586,7 @@ impl Figure {
             return Err(format!("a model that carries something can have {} bones", MOST_BONES - 1));
         }
         let mut first = self.rig.rest();
-        self.moves[0].1.mix(0.0, &mut first, |_| 1.0);
+        self.moves[0].clip.mix(0.0, &mut first, |_| 1.0);
         let at = self.rig.stand(&first);
         let (rows, seen) = (self.rows(&at, 0), |i: usize| place(&at[i]) * self.scale + self.by);
         // Its middle is that of the corners there.
@@ -632,12 +643,12 @@ impl Figure {
     /// The speed at which a movement goes as in the file.
     fn pace(&self, which: usize) -> f32 {
         let usual = if self.plain[2] == Some(which) { 3.0 } else { 1.2 };
-        self.moves[which].1.speed.map_or(usual, |s| s * self.scale)
+        self.moves[which].clip.speed.map_or(usual, |s| s * self.scale)
     }
 
     /// How much of a movement that a thing shows by itself is over after this time.
     fn part(&self, which: usize, time: f32) -> f32 {
-        let clip = &self.moves[which].1;
+        let clip = &self.moves[which].clip;
         let part = time / clip.seconds;
         // A jump ends in one pose. What is made for falling goes on.
         if self.plain[3] != Some(which) || clip.name.ends_with("Loop") { part.rem_euclid(1.0) } else { part }
@@ -692,7 +703,7 @@ impl Figure {
         for (i, share) in m.shares.iter().enumerate().filter(|s| *s.1 > 0.0) {
             sum += share;
             let which = self.plain[i].unwrap_or(0);
-            let clip = &self.moves[which].1;
+            let clip = &self.moves[which].clip;
             let part = match i {
                 0 => self.part(which, m.time + if self.plain[0].is_some() { more } else { 0.0 }),
                 3 => self.part(which, m.fell),
@@ -703,10 +714,10 @@ impl Figure {
         let upper = self.rig.waist.map_or(0..own.len(), |w| self.rig.part(w));
         for a in m.acts.iter().rev().filter(|a| a.share > 0.0) {
             // A game that was changed while it runs can have fewer movements.
-            let clip = &self.moves[a.which.min(self.moves.len() - 1)].1;
+            let clip = &self.moves[a.which.min(self.moves.len() - 1)].clip;
             let share = a.share * a.share * (3.0 - 2.0 * a.share);
             let legs = share * (1.0 - m.apart);
-            clip.mix((a.time + more) / clip.seconds, &mut own, |i| if upper.contains(&i) { share } else { legs });
+            clip.mix((a.ticks + after) as f32 * DT / clip.seconds, &mut own, |i| if upper.contains(&i) { share } else { legs });
         }
         let mut at = self.rig.stand(&own);
         if let Some(waist) = self.rig.waist.filter(|_| m.aside != 0.0) {
@@ -741,7 +752,7 @@ fn mesh_bounds(all: impl Iterator<Item = Vec3>) -> (Vec3, Vec3) {
 #[derive(Clone, Copy, Debug, Default)]
 struct Act {
     which: usize,
-    time: f32,
+    ticks: u32,
     /// How much of it is seen.
     share: f32,
     /// It is not over, or stays as it ends.
@@ -788,7 +799,7 @@ fn near(now: &mut f32, to: f32) {
 impl Motion {
     pub fn new(id: u32, turn: f32, figure: Option<&Figure>) -> Self {
         // Many of them must not all breathe at once.
-        let time = figure.filter(|f| f.plain[0].is_some()).map_or(0.0, |f| (id as f32 * 0.618).fract() * f.moves[0].1.seconds);
+        let time = figure.filter(|f| f.plain[0].is_some()).map_or(0.0, |f| (id as f32 * 0.618).fract() * f.moves[0].clip.seconds);
         Self {
             shares: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             time,
@@ -811,11 +822,16 @@ impl Motion {
     /// Plays a movement once. The same one goes on if it is under way.
     pub fn act(&mut self, figure: &Figure, which: usize, stay: bool) {
         let now = self.acts[0];
-        if !(now.on && now.which == which && (now.stay || now.time < figure.moves[which].1.seconds)) {
+        if !(now.on && now.which == which && (now.stay || now.ticks < figure.moves[which].clip.ticks())) {
             // ponytail: what was seen of a third one is gone at once. Keep the last pose if that is ever seen.
             self.acts = [Act { which, on: true, ..Act::default() }, now];
         }
         self.acts[0].stay = stay;
+    }
+
+    /// The next `act` begins anew.
+    pub fn end(&mut self) {
+        self.acts[0].on = false;
     }
 
     /// Takes one of `Figure::carried` into its place, or puts it away.
@@ -874,21 +890,22 @@ impl Motion {
         let (mut pace, mut long) = (0.0, 0.0);
         for (i, share) in to.iter().enumerate().filter(|s| s.0 != 0 && s.0 != 3) {
             if let Some(which) = figure.plain[i] {
-                let (clip, fast) = (&figure.moves[which].1, figure.pace(which) * share);
+                let (clip, fast) = (&figure.moves[which].clip, figure.pace(which) * share);
                 (pace, long) = (pace + fast, long + fast * clip.seconds / clip.strides);
             }
         }
         if long > 0.0 {
             let on = speed.min(pace * 3.0) * DT / long;
             let on = if self.backs && figure.plain[4].is_none() { -on } else { on };
-            self.stride = (self.stride + on).rem_euclid(12.0);
+            // A broken model can be larger than any number.
+            self.stride = if on.is_finite() { (self.stride + on).rem_euclid(12.0) } else { 0.0 };
         }
         self.time += if figure.plain[0].is_some() { DT } else { 0.0 };
         self.fell = if air && self.shares[3] > 0.0 { self.fell + DT } else { self.fell * self.shares[3].ceil() };
         (0..7).for_each(|i| near(&mut self.shares[i], to[i]));
 
         let [now, before] = &mut self.acts;
-        let (_, clip, whole) = &figure.moves[now.which.min(figure.moves.len() - 1)];
+        let Move { clip, whole, .. } = &figure.moves[now.which.min(figure.moves.len() - 1)];
         let apart = f32::from(u8::from(to[0] < 0.7 && !whole));
         // What begins while it walks leaves the legs alone from the start.
         if now.share > 0.0 {
@@ -897,7 +914,7 @@ impl Motion {
             self.apart = apart
         }
         for a in [&mut *now, &mut *before] {
-            a.time += DT;
+            a.ticks = a.ticks.saturating_add(1);
         }
         near(&mut self.planted, f32::from(u8::from(flies.is_none() && !(now.on && *whole))));
         // Without movements to the side its legs turn there, if it has two.
@@ -911,7 +928,7 @@ impl Motion {
             let left = to - *now;
             *now = if left.abs() < 1e-3 { to } else { *now + (left * 0.15).clamp(-0.08, 0.08) };
         }
-        now.on &= now.stay || now.time < clip.seconds;
+        now.on &= now.stay || now.ticks < clip.ticks();
         near(&mut now.share, f32::from(u8::from(now.on)));
         if now.share >= 1.0 {
             before.share = 0.0;

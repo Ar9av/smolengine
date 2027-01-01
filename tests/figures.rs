@@ -58,7 +58,7 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn who_waves_while_walking_walks_on() {
     let game = open(r#""wave": "Wave", "fall": "Fall", "all": { "move": "Wave", "whole": true }"#, "", "").unwrap();
     let figure = game.kinds.iter().find_map(|k| k.figure.as_ref()).unwrap();
-    let which = |name: &str| figure.moves.iter().position(|m| m.0 == name).unwrap();
+    let which = |name: &str| figure.moves.iter().position(|m| m.name == name).unwrap();
     // After 40 ticks of a movement, while it walks and while it stands: where the bones are, and where they would be without.
     let after = |name: &str, speed: f32| {
         let (mut plain, mut both) = (Motion::new(0, 0.0, Some(figure)), Motion::new(0, 0.0, Some(figure)));
@@ -237,4 +237,50 @@ fn steps_fit_to_the_speed_and_the_direction() {
     // Here somebody stands still while he goes to his left, so that one is used.
     let own = open(r#", "back": "Walk", "left": "Idle", "right": "Walk""#);
     assert!(slides(&own, [1.2, 0.0]) > 1.1 && slides(&own, [0.0, 1.2]) < 0.4);
+}
+
+#[test]
+fn a_movement_runs_a_rule_at_its_moment() {
+    let run = |moves: &str, rules: &str, ticks: u32| {
+        let game = open(moves, r#", "fields": { "hits": 0, "last": 0 }"#, rules).map_err(|e| e.join("\n"))?;
+        let sim = Sim::new(&Rc::new(game), 1, 0).map_err(|e| e.join("\n"))?;
+        (0..ticks).try_for_each(|_| sim.step(Keys::default()))?;
+        let (w, g) = (sim.world(), &sim.shared.game);
+        let t = w.things.iter().find(|t| g.kinds[t.kind].figure.is_some()).unwrap();
+        Ok::<_, String>((format!("{:?}", t.fields), w.hash()))
+    };
+    // It takes 1.8 seconds, which are 108 ticks.
+    let moves = r#""slash": { "move": "Wave", "at": 0.5 }, "wave": "Wave""#;
+    let rules = |tick: &str| {
+        format!("fn walker_slash(g, me) {{ me.hits += 1; me.last = tick(); }} fn walker_tick(g, me) {{ let t = tick(); {tick} }}")
+    };
+    let hits = |tick: &str, ticks: u32| run(moves, &rules(tick), ticks).unwrap().0;
+    let now = |many: u32, last: u32| hits(&format!("me.hits = {many}; me.last = {last};"), 1);
+    let once = r#"if t == 10 { act(me, "slash"); }"#;
+    assert_eq!([hits(once, 40), hits(once, 41), hits(once, 300)], [now(0, 0), now(1, 40), now(1, 40)]);
+    // It begins again when it is over, and not before.
+    assert_eq!(hits(r#"act(me, "slash");"#, 300), now(3, 246));
+    // One that stays as it ends is not over.
+    assert_eq!(hits(r#"act(me, "slash", true);"#, 300), now(1, 30));
+    // Another one comes between, and then the first begins anew.
+    assert_eq!(hits(r#"if t == 10 { act(me, "slash"); } if t == 30 { act(me, "wave"); }"#, 300), now(0, 0));
+    assert_eq!(hits(r#"if t == 10 { act(me, "slash"); } if t == 30 { act(me, "wave"); act(me, "slash"); }"#, 300), now(1, 60));
+    // A world knows that it is under way, and only then.
+    let hash = |tick: &str, ticks: u32| run(moves, &rules(tick), ticks).unwrap().1;
+    assert_ne!(hash(once, 30), hash("", 30));
+    assert_eq!(hash(r#"if t == 10 { act(me, "wave"); }"#, 30), hash("", 30));
+    assert_eq!(hash(&format!("{once} if t == 50 {{ me.hits = 0; me.last = 0; }}"), 200), hash("", 200));
+
+    for (moves, rules, says) in [
+        (moves, "", "write fn walker_slash(g, me)"),
+        (moves, "fn walker_slash(g) { }", "write fn walker_slash(g, me)"),
+        (r#""slash": { "move": "Wave", "at": 2 }"#, "", "must be a number from 0 to 1.8"),
+        (r#""slash": { "move": "Wave", "at": "x" }"#, "", "must be a number from 0 to 1.8"),
+        (r#""walk": { "move": "Walk", "at": 0.1 }"#, "", "cannot have \"at\""),
+        (r#""touch": { "move": "Wave", "at": 0.1 }"#, "", "cannot have \"at\""),
+        (r#""slash": "Wave""#, "fn walker_slash(g, me) { }", "nothing ever calls walker_slash"),
+    ] {
+        let said = run(moves, rules, 0).unwrap_err();
+        assert!(said.contains(says), "{said}");
+    }
 }

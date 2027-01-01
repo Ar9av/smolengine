@@ -286,6 +286,8 @@ pub struct Thing {
     pub squash: Option<(u32, f32)>,
     /// Which movement of its model it shows. Only to be seen.
     pub motion: Motion,
+    /// The movement with an `at` that it does: since which tick, which one, and whether it stays as it ends.
+    pub(crate) deed: Option<(u32, usize, bool)>,
     /// If it looks different from its kind.
     pub paint: Option<Paint>,
     /// The way it is on, if it goes somewhere with `route`.
@@ -499,6 +501,7 @@ impl World {
             flash: None,
             squash: None,
             motion: Motion::new(id, turn, game.kinds[kind].figure.as_ref()),
+            deed: None,
             paint: None,
             way: None,
             drive: None,
@@ -662,6 +665,20 @@ impl World {
         }
         self.look_around(game);
         was
+    }
+
+    /// Whose movements are at their `Move::at` in this tick, and the names of those.
+    fn moments<'a>(&mut self, game: &'a Game) -> Vec<(usize, &'a str)> {
+        let (tick, mut all) = (self.tick, Vec::new());
+        for i in self.things.awake().collect::<Vec<_>>() {
+            let t = &mut self.things[i];
+            let Some((since, which, stay)) = t.deed else { continue };
+            // A game that was changed while it runs can have fewer.
+            let wanted = game.kinds[t.kind].figure.as_ref().and_then(|f| f.moves.get(which));
+            all.extend(wanted.filter(|m| m.at == Some(tick - since)).map(|m| (i, m.name.as_str())));
+            t.deed = t.deed.filter(|_| stay || wanted.is_some_and(|m| tick - since < m.clip.ticks()));
+        }
+        all
     }
 
     /// Wide hills, if there are any: a game has no others then, and they are not turned.
@@ -1089,6 +1106,9 @@ impl World {
             if t.shot {
                 b.push(1);
             }
+            if let Some(d) = &t.deed {
+                b.extend(format!("{d:?}").bytes());
+            }
             if let Some(w) = &t.way {
                 b.extend(format!("{} {:?}", w.made, w.points.first()).bytes());
             }
@@ -1188,6 +1208,10 @@ impl Sim {
             if let Some(i) = i {
                 self.rules.later(i, &name)?;
             }
+        }
+        let moments = s.world.borrow_mut().moments(&s.game);
+        for (i, name) in moments.into_iter().filter(|m| alive(m.0)) {
+            self.rules.later(i, name)?;
         }
         let mut from = 0;
         // The list can grow while this runs, so that a thing made now also starts now.

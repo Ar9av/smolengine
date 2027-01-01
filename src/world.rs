@@ -1,11 +1,12 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
-use crate::figure::{self, Bones, Clip, Figure};
+use crate::figure::{self, Bones, Clip, Figure, Move};
 use crate::forces;
 use crate::land::{self, Land};
 use crate::mesh::{self, Mesh};
+use crate::play::TICKS_PER_SECOND;
 use crate::puffs::{self, Emits, Weather};
-use crate::rules::{LONGEST_FIELD, LONGEST_LIST};
+use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, Rng};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown};
@@ -400,9 +401,6 @@ fn piled(kinds: &[Kind], places: &[Place]) -> bool {
 /// How much looking for places `scatter` may do in a game.
 const MOST_LOOKING: usize = 200_000_000;
 
-/// What a kind calls a movement, the movement, and whether the legs must move too.
-type Move = (String, Arc<Clip>, Option<bool>);
-
 /// Collects mistakes instead of stopping at the first one. Each is `file: where: what`.
 pub(crate) struct Reader {
     file: String,
@@ -632,18 +630,19 @@ impl Reader {
         let plain = figure::PLAIN.map(|p| p.0);
         let guess = plain.into_iter().zip(figure::guess(&names)).filter_map(|(name, i)| Some((name, i?)));
         let mut wanted: Vec<(&str, usize)> = guess.collect();
-        let mut whole = BTreeMap::new();
+        let (mut whole, mut moments) = (BTreeMap::new(), BTreeMap::new());
         for (name, clip) in self.object(&at, v, &[]) {
             let at = format!("{at}.{name}");
             self.name(&at, name);
             let own = clip.as_object();
-            own.iter().for_each(|_| drop(self.object(&at, Some(clip), &["move", "whole"])));
+            own.iter().for_each(|_| drop(self.object(&at, Some(clip), &["move", "whole", "at"])));
             if let Some(legs) = own.and_then(|o| o.get("whole")) {
                 match legs.as_bool() {
                     Some(legs) => _ = whole.insert(name, legs),
                     None => self.say(&format!("{at}.whole"), "must be true or false: whether the legs move too while it walks"),
                 }
             }
+            moments.extend(own.and_then(|o| o.get("at")).map(|v| (name, v)));
             let clip = self.text(&at, own.map_or(Some(clip), |o| o.get("move")));
             match names.iter().position(|n| n == clip) {
                 Some(i) => {
@@ -664,7 +663,15 @@ impl Reader {
                 let new = new.map_err(|e| self.say(&at, format!("{path}: the movement \"{}\": {e}", names[*i])));
                 self.clips.insert(key.clone(), new.ok().map(Arc::new));
             }
-            moves.extend(self.clips[&key].clone().map(|c| (name.to_string(), c, whole.get(name).copied())));
+            let Some(clip) = self.clips[&key].clone() else { continue };
+            let when = moments.get(name).copied();
+            if when.is_some() && plain.iter().chain(&EVENTS).any(|n| n == name) {
+                self.say(&format!("{at}.{name}"), "cannot have \"at\": give the movement that act() plays a name of its own");
+            }
+            let seconds = self.number(&format!("{at}.{name}.at"), when, 0.0, 0.0, clip.seconds);
+            // Those of this tick have already run.
+            let when = when.map(|_| ((seconds * TICKS_PER_SECOND as f32).round() as u32).max(1));
+            moves.push(Move { name: name.to_string(), whole: whole.get(name).copied().unwrap_or(clip.whole), clip, at: when });
         }
         let shown: Vec<String> = wanted.iter().map(|(name, i)| format!("{name} is \"{}\"", names[*i])).collect();
         let rest: Vec<&str> =

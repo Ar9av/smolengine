@@ -1,4 +1,5 @@
 //! Rules from somebody else that try to get past the limits.
+use smolengine::picture::{Extra, Picture, Shapes};
 use smolengine::play::Keys;
 use smolengine::sim::Sim;
 use smolengine::world::Game;
@@ -76,4 +77,72 @@ fn many_things_cannot_fill_the_memory_or_stop_time() {
         assert!(said.is_some_and(|e| e.contains("never ends")), "{rule}");
     }
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// A model and a game from somebody else, where anything can be broken.
+#[test]
+fn a_broken_figure_cannot_stop_the_program() {
+    let model = std::fs::read("games/stroll/assets/figure.glb").unwrap();
+    let game = |kind: &str, rules: &str, model: &[u8]| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "hat": {{ "shape": "box .1 .1 .1", "body": "none" }}, "floor": {{ "shape": "box 90 1 90", "body": "fixed" }},
+            "a": {{ "shape": "capsule .3 1.8", "model": "a.glb", "body": "character", {kind} }} }},
+            "levels": {{ "l": [{{ "kind": "floor", "at": [0, -0.5, 0] }}, {{ "kind": "a", "at": [0, 1, 0] }}] }} }}"#
+        );
+        Game::open(&json, rules, &|_| Ok(model.to_vec())).map(Rc::new).map_err(|e| e.join("\n"))
+    };
+    let good = r#""moves": { "hit": { "move": "Wave", "at": 0.1 } }, "carries": { "hat": "hand" }"#;
+    let rules = r#"fn a_hit(g, me) { carry(me, "hat", tick() % 2 == 0); }
+        fn a_tick(g, me) { act(me, "hit"); gaze(me, nearest(me, "a")); me.vx = 2.0 * sin(tick()); me.vz = 3; }"#;
+    for (kind, says) in [
+        (r#""carries": 5"#, "a.carries"),
+        (r#""carries": { "a": "hand" }"#, "a.carries"),
+        (r#""carries": { "no": "hand" }"#, "no"),
+        (r#""carries": { "hat": "nose" }"#, "unknown place"),
+        (r#""carries": { "hat": { "on": "hand", "at": [1e30, 0, 0] } }"#, "a.carries.hat.at"),
+        (r#""moves": { "hit": { "move": "Wave", "at": 1e30 } }"#, "a.moves.hit.at"),
+        (r#""moves": { "hit": { "move": "Wave", "at": -1 } }"#, "a.moves.hit.at"),
+        (r#""moves": { "hit": { "move": 5, "whole": 5 } }"#, "a.moves.hit"),
+    ] {
+        let said = game(kind, "", &model).unwrap_err();
+        assert!(said.contains(says), "{kind}: {said}");
+    }
+    for rule in ["gaze(me, 1.0 / 0.0);", "carry(me, \"a\");", "act(me, \"\");"] {
+        let game = game(good, &format!("fn a_hit(g, me) {{ }} fn a_tick(g, me) {{ {rule} }}"), &model);
+        assert!(game.and_then(|g| Sim::new(&g, 1, 0).map_err(|e| e.join("\n"))?.step(Keys::default())).is_err(), "{rule}");
+    }
+    let (mut n, mut ran) = (1_u32, 0);
+    for _ in 0..300 {
+        let mut bad = model.clone();
+        for _ in 0..3 {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let at = 20 + (n >> 4) as usize % (bad.len() - 24);
+            // Huge, tiny, no number, or a byte of the text.
+            bad[at..at + 4].copy_from_slice(&[f32::MAX, 1e-38, f32::NAN, 7.0][n as usize >> 30].to_le_bytes());
+        }
+        let Ok(game) = game(good, rules, &bad) else { continue };
+        ran += 1;
+        let sim = Sim::new(&game, 1, 0).unwrap();
+        let mut shapes = Shapes::new(&game);
+        for _ in 0..30 {
+            sim.step(Keys::default()).unwrap();
+            Picture::new(&game, &mut shapes, &sim.world(), (100, 100), &Extra::default());
+        }
+    }
+    assert!(ran > 20, "{ran}");
+}
+
+/// Everybody acts and looks at somebody on every tick.
+#[test]
+fn a_crowd_of_figures_does_not_stop_time() {
+    let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "floor": { "shape": "box 90 1 90", "body": "fixed" },
+        "a": { "shape": "capsule .3 1.8", "model": "a.glb", "body": "none", "moves": { "hit": { "move": "Wave", "at": 0.1 } } } },
+        "levels": { "l": [{ "kind": "floor", "at": [0, -0.5, 0] }MORE] } }"#;
+    let more: String = (0..900).map(|i| format!(r#", {{ "kind": "a", "at": [{}, 1, {}] }}"#, i % 30, i / 30)).collect();
+    let rules = r#"fn a_hit(g, me) { } fn a_start(g, me) { gaze(me, nearest(me, "a")); } fn a_tick(g, me) { act(me, "hit"); }"#;
+    let game = Game::open(&json.replace("MORE", &more), rules, &|_| Ok(std::fs::read("games/stroll/assets/figure.glb").unwrap()));
+    let sim = Sim::new(&Rc::new(game.map_err(|e| e.join("\n")).unwrap()), 1, 0).unwrap();
+    let start = std::time::Instant::now();
+    (0..60).for_each(|_| sim.step(Keys::default()).unwrap());
+    assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
 }

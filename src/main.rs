@@ -374,7 +374,8 @@ fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
 /// Writes a folder with a web page that plays the game.
 fn export_web(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
     let (game, mut files) = finished(folder, out)?;
-    let moves = game.kinds.iter().filter_map(|k| k.figure.as_ref()).flat_map(|f| &f.moves).map(|m| m.1.name.as_str()).collect();
+    let moves =
+        game.kinds.iter().filter_map(|k| k.figure.as_ref()).flat_map(|f| &f.moves).map(|m| m.clip.name.as_str()).collect();
     let mut all = player()?;
     let size = |files: &pack::Files| files.values().map(Vec::len).sum::<usize>() >> 10;
     let before = size(&files);

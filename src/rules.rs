@@ -206,7 +206,7 @@ fn missing(kind: &Kind, name: &str) -> String {
 }
 
 fn no_move(kind: &Kind, name: &str) -> String {
-    let known = kind.figure.iter().flat_map(|f| &f.moves).map(|m| m.0.as_str());
+    let known = kind.figure.iter().flat_map(|f| &f.moves).map(|m| m.name.as_str());
     format!("{} (declare it in game.json under kinds.{}.moves)", unknown("movement", name, known), kind.name)
 }
 
@@ -615,10 +615,20 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let Some(figure) = &k.figure else {
             return Err(format!("{} cannot act: it has no \"model\" with movements", k.name).into());
         };
-        let Some(which) = figure.moves.iter().position(|known| known.0 == name) else {
+        let Some(which) = figure.moves.iter().position(|known| known.name == name) else {
             return Err(no_move(k, name).into());
         };
-        c.world.borrow_mut().things[m.0].motion.act(figure, which, stay);
+        {
+            let w = &mut *c.world.borrow_mut();
+            let (now, t, wanted) = (w.tick, &mut w.things[m.0], &figure.moves[which]);
+            // The same one goes on if it is under way, and another one ends it.
+            let goes_on = t.deed.filter(|d| d.1 == which && (d.2 || now - d.0 < wanted.clip.ticks()));
+            if wanted.at.is_some() && goes_on.is_none() {
+                t.motion.end();
+            }
+            t.deed = wanted.at.map(|_| (goes_on.map_or(now, |d| d.0), which, stay));
+            t.motion.act(figure, which, stay);
+        }
         c.log(What::Act(kind, name.into()));
         Ok(())
     };
@@ -1205,6 +1215,16 @@ impl Reading<'_> {
             }
             body.statements().iter().for_each(|s| self.walk(s, &roles));
         }
+        for k in &self.game.kinds {
+            for m in k.figure.iter().flat_map(|f| &f.moves).filter(|m| m.at.is_some()) {
+                let name = format!("{}_{}", k.name, m.name);
+                if self.functions.get(&name).is_none_or(|n| !n.contains(&2)) {
+                    self.out
+                        .push(format!("game.rhai: {name} has an \"at\" in game.json: write fn {name}(g, me), which runs then"));
+                }
+                self.used.push(name);
+            }
+        }
         let hooks: Vec<String> = self.game.kind_names().flat_map(|k| EVENTS.map(|e| format!("{k}_{e}"))).collect();
         for (name, at) in others {
             // A helper that is not used yet is fine. One that was meant to be a rule is not.
@@ -1375,7 +1395,7 @@ impl Reading<'_> {
             Sound => ("sound", g.sounds.iter().map(|s| s.0.as_str()).collect()),
             Names::Kind => ("kind", g.kind_names().collect()),
             Names::Move => {
-                let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.0.as_str());
+                let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.name.as_str());
                 ("movement", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())
             }
             Names::Rule => {
