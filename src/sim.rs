@@ -670,9 +670,9 @@ impl World {
     /// Whose movements are at their `Move::at` in this tick, and the names of those.
     fn moments<'a>(&mut self, game: &'a Game) -> Vec<(usize, &'a str)> {
         let (tick, mut all) = (self.tick, Vec::new());
-        for i in self.things.awake().collect::<Vec<_>>() {
+        let busy: Vec<_> = self.things.awake().filter_map(|i| Some((i, self.things[i].deed?))).collect();
+        for (i, (since, which, stay)) in busy {
             let t = &mut self.things[i];
-            let Some((since, which, stay)) = t.deed else { continue };
             // A game that was changed while it runs can have fewer.
             let wanted = game.kinds[t.kind].figure.as_ref().and_then(|f| f.moves.get(which));
             all.extend(wanted.filter(|m| m.at == Some(tick - since)).map(|m| (i, m.name.as_str())));
