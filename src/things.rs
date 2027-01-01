@@ -41,6 +41,12 @@ impl Deref for Things {
     }
 }
 
+impl std::fmt::Debug for Things {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.all.fmt(f)
+    }
+}
+
 impl Index<usize> for Things {
     type Output = Thing;
     fn index(&self, i: usize) -> &Thing {
