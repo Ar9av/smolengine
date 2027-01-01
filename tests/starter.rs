@@ -121,8 +121,9 @@ fn the_rules_in_the_other_guides_are_right() {
         "lift": { "shape": "box 1 1 1", "body": "moving", "fields": { "up": false } },"#;
     let json =
         json.replacen(r#""kinds": {"#, extra, 1).replacen(r#""speed": 5,"#, r#""speed": 5, "hopping": false, "stood": true,"#, 1);
-    let json = json.replacen(r#""sounds": {"#, r#""sounds": { "hop": "sine 300 .1", "bang": "noise .1", "land": "noise .1","#, 1);
+    let json = json.replacen(r#""sounds": {"#, r#""sounds": { "hop": "sine 300 .1", "bang": "noise .1", "land": "noise .1", "music": { "sound": "noise 1", "loop": true }, "engine": { "sound": "saw 70 .5", "loop": true },"#, 1);
     let json = json.replacen(r#""controls": {"#, r#""controls": { "fire": "Mouse","#, 1);
+    let json = json.replacen(r#""game": {"#, r#""game": { "says": "","#, 1);
     let mut found = 0;
     for guide in [include_str!("../guide/move.md"), include_str!("../guide/look.md"), include_str!("../guide/feel.md")] {
         for rules in guide.split("```").skip(1).step_by(2).filter(|b| b.trim_start().starts_with("fn ")) {
@@ -130,7 +131,7 @@ fn the_rules_in_the_other_guides_are_right() {
             found += 1;
         }
     }
-    assert_eq!(found, 9);
+    assert_eq!(found, 11);
 }
 
 #[test]

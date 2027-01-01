@@ -35,8 +35,8 @@ strip = true
 [profile.release.package.rhai]
 opt-level = "s"
 
-# Cloth and jelly are much slower with "z". Level 3 makes them a quarter faster again, for 0.2 MB: web/build.sh takes that, as the
-# browser is the slowest place and has room.
+# Cloth and jelly are much slower with "z". ponytail: level 2 makes them a fifth faster again, but then the Mac program is 0.04 MB over
+# its limit: take it when there is room. web/build.sh takes level 3, as the browser is the slowest place and has room.
 [profile.release.package.rapier3d]
 opt-level = "s"
 

@@ -2,7 +2,7 @@
 
 use crate::play::{Inputs, Keys, TICKS_PER_SECOND};
 use crate::run::Play;
-use crate::sim::{Event, Over, Sim, What};
+use crate::sim::{Over, Sim, What};
 use crate::world::{Game, Value, fill};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -26,8 +26,8 @@ fn seen_at_all(game: &Game, kind: usize) -> bool {
 fn differ(a: &Sim, b: &Sim) -> bool {
     let (v, w, game) = (a.world(), b.world(), &a.shared.game);
     let hud = |w: &[Value]| game.hud.iter().map(|h| fill(&h.text, &game.fields, w)).collect::<Vec<_>>();
-    let noticed = |s: &Sim| -> Vec<Event> {
-        s.shared.events.borrow().iter().filter(|e| effect(game, &e.what).is_some()).cloned().collect()
+    let noticed = |s: &Sim| -> Vec<(u32, String)> {
+        s.shared.events.borrow().iter().filter_map(|e| Some((e.tick, effect(game, &e.what)?))).collect()
     };
     let seen = |k: usize| seen_at_all(game, k) || game.look.follow.contains(&Some(k));
     let shown =
@@ -43,6 +43,8 @@ fn differ(a: &Sim, b: &Sim) -> bool {
         || p.len() != q.len()
         || !(0..p.len()).all(same)
         || hud(&v.game) != hud(&w.game)
+        || v.show.loops != w.show.loops
+        || v.show.shot != w.show.shot
         || noticed(a) != noticed(b)
 }
 
@@ -50,12 +52,14 @@ fn differ(a: &Sim, b: &Sim) -> bool {
 fn effect(game: &Game, what: &What) -> Option<String> {
     let of = |name: &str, kind: usize| Some(format!("{name} of {}", game.kinds[kind].name));
     match what {
-        What::Sound(name) => Some(format!("sound \"{name}\"")),
+        What::Sound(which, ..) => Some(format!("sound \"{}\"", game.sounds[*which].name)),
+        What::Hush(which) => Some(format!("hush \"{}\"", game.sounds[*which].name)),
         What::Burst(kind) => of("burst", *kind),
         What::Flash(kind) => of("flash", *kind),
         What::Squash(kind) => of("squash", *kind),
         What::Act(kind, which) => of(which, *kind),
         What::Shake => Some("shake".into()),
+        What::Shot => Some("shot".into()),
         _ => None,
     }
 }

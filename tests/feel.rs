@@ -114,6 +114,119 @@ fn effects_change_nothing_but_the_picture() {
     }
 }
 
+/// What is heard is worked out from the world each time, so loops end with their thing, and never twice.
+#[test]
+fn sounds_have_places_and_loops_end_with_their_things() {
+    let json = r##"{ "smolengine": 1, "name": "T", "controls": { "gone": "G", "next": "N", "hush": "H", "win": "W" }, "look": { "follow": "ear" },
+        "sounds": { "hum": { "sound": "sine 100 .5", "loop": true, "far": 10, "volume": 0.5 }, "music": { "sound": "sine 300 1", "loop": true }, "ping": "sine 880 .1" },
+        "kinds": { "ear": { "body": "none" }, "car": { "shape": "box 1 1 1", "body": "moving" } },
+        "levels": { "a": [{ "kind": "ear", "at": [0, 0, 0] }, { "kind": "car", "at": [-12, 0, 0] }], "b": [{ "kind": "ear", "at": [0, 0, 0] }] }, "first": "a" }"##;
+    let rules = r#"fn ear_start(g, me) { sound("music"); }
+        fn ear_tick(g, me) { if pressed("next") { level("b"); } if pressed("win") { win(); } }
+        fn car_tick(g, me) { me.vx = 6; sound(me, "hum", 1.0 + tick() / 60.0);
+            if pressed("gone") { sound(me, "ping"); remove(me); } if pressed("hush") { hush("music"); } }"#;
+    let start = || Live::new(json, rules, None).unwrap();
+    let after = |l: &mut Live, seconds: f64| {
+        let mut events = Vec::new();
+        (0..(seconds * 60.0) as u32).for_each(|_| events.extend(l.advance(1.0 / 60.0)));
+        l.heard(&events)
+    };
+    let tap = |l: &mut Live, key: &str| {
+        l.key(key, true);
+        let now = after(l, 1.0 / 60.0);
+        l.key(key, false);
+        now
+    };
+    let mut l = start();
+    let [_, on] = after(&mut l, 0.1);
+    assert!(on.len() == 1 && on[0].sides == [1.0; 2], "the car is 11 away, and heard up to 10: {on:?}");
+    let [_, left] = after(&mut l, 0.8);
+    let [_, near] = after(&mut l, 1.1);
+    let of = |all: &[smolengine::audio::Voice]| *all.iter().find(|v| v.sound == 0).unwrap();
+    let (far, close) = (of(&left), of(&near));
+    assert!(far.sides[0] > far.sides[1] * 3.0 && far.sides[0] < 0.1, "{far:?}");
+    assert!(close.sides[0] > 0.45 && close.sides[1] > 0.45 && close.pitch > far.pitch + 0.8, "{close:?}");
+    let [_, right] = after(&mut l, 0.8);
+    assert!(of(&right).sides[1] > of(&right).sides[0] * 2.0, "{right:?}");
+    // Back in time, the same loops are on.
+    let then = l.sim.snapshot();
+    let [starts, on] = tap(&mut l, "G");
+    assert!(starts.len() == 1 && starts[0].sides[1] > starts[0].sides[0], "heard from where it was: {starts:?}");
+    assert!(on.len() == 1 && on[0].sound == 1, "{on:?}");
+    l.sim.restore(&then);
+    assert_eq!(l.heard(&[])[1], right);
+    // Music goes on in the next level, also when its rule is called again there.
+    let [starts, on] = tap(&mut l, "N");
+    assert!(starts.is_empty() && on.len() == 1 && on[0].sound == 1);
+    assert_eq!(after(&mut l, 0.5)[1], on);
+    l.restart();
+    assert!(l.heard(&[])[1].is_empty());
+    // After the end only music, and nothing in a pause.
+    let mut l = start();
+    after(&mut l, 2.0);
+    assert!(tap(&mut l, "W")[1].len() == 1 && !l.quiet());
+    let mut l = start();
+    after(&mut l, 2.0);
+    assert!(tap(&mut l, "H")[1].iter().all(|v| v.sound == 0) && !l.quiet());
+    l.toggle_pause();
+    assert!(l.quiet());
+
+    let game = Rc::new(Game::parse(json, rules).unwrap());
+    let r = play(&game, &one("tap hush 30; tap gone 120", 200)).unwrap();
+    for says in [
+        "loop \"hum\" of car at tick 0, 0% to 45% loud, left to middle, 1 to 2.9 times as high",
+        "loop \"music\" at tick 0",
+        "hush \"music\" at tick 30",
+        "sound \"ping\" of car at tick 120, 100% loud",
+    ] {
+        assert!(r.story.iter().any(|s| s.starts_with(says)), "{says}: {:#?}", r.story);
+    }
+    // Only to be heard.
+    let silent = Rc::new(
+        Game::parse(json, &rules.replace(r#"sound(me, "hum", 1.0 + tick() / 60.0);"#, "").replace(r#"sound("music");"#, ""))
+            .unwrap(),
+    );
+    assert_eq!(play(&silent, &one("tap hush 30; tap gone 120", 200)).unwrap().hash, r.hash);
+}
+
+/// Three shots and back: the camera never jumps, except where a shot takes no time, and the world does not notice.
+#[test]
+fn shots_glide_from_one_to_the_next_and_back_to_the_player() {
+    let json = r#"{ "smolengine": 1, "name": "T", "look": { "follow": "hero", "view": "behind" }, "kinds": { "hero": { "body": "none" } },
+        "levels": { "a": [{ "kind": "hero", "at": [0, 1, 0] }] } }"#;
+    let rules = "fn hero_tick(g, me) { me.x += 0.05; let t = tick();
+        if t >= 10 && t < 60 { shot(0, 3, 8, 0, 1, 0, 0.5); } if t == 60 { shot(0, 3, -8, 0, 1, 0, 1); }
+        if t == 90 { shot(20, 30, 0, 20, 0, 0, 1); } if t == 200 { shot(5, 5, 5, 0, 0, 0, 0); shot(5, 5, 9, 0, 0, 0, 1); }
+        if t >= 300 { shot(); } }";
+    let run = |rules: &str| {
+        let sim = Sim::new(&Rc::new(Game::parse(json, rules).unwrap()), 1, 0).unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..400 {
+            sim.step(Keys::default()).unwrap();
+            seen.push(smolengine::picture::camera(&sim.shared.game, &sim.world(), 0, None));
+        }
+        let hash = sim.world().hash();
+        (seen, hash)
+    };
+    let (usual, before) = run("fn hero_tick(g, me) { me.x += 0.05; }");
+    let (seen, after) = run(rules);
+    assert_eq!(before, after);
+    let apart = |a: usize, b: usize| (seen[a].0 - seen[b].0).length();
+    let near = |tick: usize, at: [f32; 3]| (0..3).all(|i| (seen[tick].0.to_array()[i] - at[i]).abs() < 0.01);
+    assert!(seen[..10] == usual[..10] && seen[370..] == usual[370..]);
+    assert!(near(50, [0.0, 3.0, 8.0]), "said on every tick, it still arrives: {:?}", seen[50]);
+    assert!(near(180, [20.0, 30.0, 0.0]) && near(290, [5.0, 5.0, 9.0]), "{:?}", seen[180]);
+    for t in 1..400 {
+        let (eye, target) = seen[t];
+        assert!(eye.is_finite() && (eye - target).length() > 5.0, "{t}: {eye} {target}");
+        // Half a turn in 30 ticks is 9 degrees in the fastest one.
+        let turned = (target - eye).normalize().dot((seen[t - 1].1 - seen[t - 1].0).normalize());
+        let calm = apart(t - 1, t) < 1.5 && (target - seen[t - 1].1).length() < 1.5 && turned > 9.5f32.to_radians().cos();
+        assert!(calm || t == 200, "{t}: {:?} to {eye} {target}", seen[t - 1]);
+    }
+    assert!(apart(199, 200) > 10.0 && near(200, [5.0, 5.0, 5.0]), "{:?}", seen[200]);
+}
+
 #[test]
 fn the_report_finds_late_keys_and_silent_moments() {
     let things = format!(r#"{HERO}, {{ "kind": "coin", "at": [2, 0.8, 0] }}"#);

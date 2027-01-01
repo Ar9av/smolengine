@@ -632,7 +632,7 @@ mod gate {
         assert_eq!((s.world().game[0].clone(), count(&s, "coin")), (Value::Int(0), 1), "a bat takes nothing");
         let s = start(0, 5, 2, 3, r#"{ "kind": "coin", "at": [0, 0, 0] }, { "kind": "player", "at": [0, 0, 0] }"#);
         run(&s, "", 3);
-        let sounds = s.shared.events.borrow().iter().filter(|e| e.what == smolengine::sim::What::Sound("ping".into())).count();
+        let sounds = s.shared.events.borrow().iter().filter(|e| matches!(e.what, smolengine::sim::What::Sound(0, ..))).count();
         assert_eq!((s.world().game[0].clone(), count(&s, "coin"), sounds), (Value::Int(1), 0, 1));
     }
 

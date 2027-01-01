@@ -130,6 +130,34 @@ fn sparks((from, at, _): (u32, [f32; 3], usize), now: u32) -> impl Iterator<Item
 
 /// The eye and the point it looks at. A pure function of the world: a replay is filmed the same way.
 pub fn camera(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> (Vec3, Vec3) {
+    filmed(game, w, player, look, w.tick)
+}
+
+/// The same a while later, because a shot goes on after the end of the game.
+fn filmed(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>, now: u32) -> (Vec3, Vec3) {
+    let usual = || following(game, w, player, look);
+    let Some(shot) = w.show.shot(player, now) else { return usual() };
+    let end = |e: Option<[[f32; 3]; 2]>| e.map_or_else(usual, |e| (e[0].into(), e[1].into()));
+    let part = shot.part(now);
+    if part >= 1.0 {
+        return end(shot.to);
+    }
+    // Around what it looks at, so it never comes too close to that, also on the way to the other side.
+    let [(a, from), (b, to)] = [shot.from, shot.to].map(end);
+    let [(far_a, way_a), (far_b, way_b)] = [a - from, b - to].map(|v| {
+        let far = v.length().max(0.01);
+        (far, [v.x.atan2(v.z), (v.y / far).clamp(-1.0, 1.0).asin()])
+    });
+    let round = std::f32::consts::TAU;
+    let turn = way_a[0] + ((way_b[0] - way_a[0] + round * 1.5).rem_euclid(round) - round / 2.0) * part;
+    let up = way_a[1] + (way_b[1] - way_a[1]) * part;
+    let target = from.lerp(to, part);
+    let way = Vec3::new(turn.sin() * up.cos(), up.sin(), turn.cos() * up.cos());
+    (target + way * (far_a + (far_b - far_a) * part), target)
+}
+
+/// Where the game has the camera, without shots.
+fn following(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> (Vec3, Vec3) {
     if let Some(t) = w.followed(game, player) {
         let at = Vec3::from(t.at);
         let turned = w.show.turn[player].unwrap_or(t.turn);
@@ -212,7 +240,7 @@ pub(crate) fn sizes(game: &Game) -> Vec<Vec3> {
 }
 
 /// A direction that is safely "up" for something that looks along `way`.
-fn upward(way: Vec3) -> Vec3 {
+pub(crate) fn upward(way: Vec3) -> Vec3 {
     if way.normalize().y.abs() > 0.999 { Vec3::NEG_Z } else { Vec3::Y }
 }
 
@@ -432,7 +460,7 @@ impl Picture {
         let size = (size.0.max(1), size.1.max(1));
         let now = w.tick + extra.after;
         let edit = extra.edit.as_ref();
-        let (eye, target) = edit.map_or_else(|| camera(game, w, extra.player, extra.look), |e| (e.eye, e.target));
+        let (eye, target) = edit.map_or_else(|| filmed(game, w, extra.player, extra.look, now), |e| (e.eye, e.target));
         let (eye, target) = (eye + shaken(w, now), target + shaken(w, now));
         // Far from the middle of the world numbers are coarse, so the graphics card counts from a place that is never far away.
         let middle = Vec3::new((eye.x / MIDDLES).round(), 0.0, (eye.z / MIDDLES).round()) * MIDDLES;
@@ -455,7 +483,8 @@ impl Picture {
         let far_sun = if globals.look[2] > 0.0 { globals.sun_far } else { globals.sun_view };
         let seen = many(game)
             .then(|| Seen::new(eye, view, [far_sun, globals.sun_view].map(|s| Mat4::from_cols_array(&s) * from_middle)));
-        let me = w.followed(game, extra.player).filter(|_| game.look.view != View::Fixed && edit.is_none());
+        let shot = w.show.shot(extra.player, now).is_some();
+        let me = w.followed(game, extra.player).filter(|_| game.look.view != View::Fixed && edit.is_none() && !shot);
         // What is drawn between the camera and what it follows turns see-through. But who is in a house wants to see it.
         let covers = |t: &Thing| {
             me.filter(|me| me.id != t.id && game.kinds[t.kind].land.is_none()).is_some_and(|me| {
@@ -987,8 +1016,8 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
             }
         }
     }
-    if game.aims && game.look.view != View::Fixed && w.over.is_none() && !extra.paused && w.followed(game, extra.player).is_some()
-    {
+    let playing = w.over.is_none() && !extra.paused && w.show.shot(extra.player, w.tick).is_none();
+    if game.aims && game.look.view != View::Fixed && playing && w.followed(game, extra.player).is_some() {
         // What is in the middle is what the player points at.
         for [x, y] in
             [[wide, high], [wide + 9.0 * d, high], [wide - 9.0 * d, high], [wide, high + 9.0 * d], [wide, high - 9.0 * d]]
@@ -1001,8 +1030,8 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
     if !extra.labels {
         end(game, w, size, extra, &mut flat);
     }
-    if !extra.caption.is_empty() {
-        flat.plate(edge, high - edge - 7.0 * d, &extra.caption, WHITE);
+    for (i, line) in extra.caption.lines().rev().enumerate() {
+        flat.plate(edge, high - edge - 7.0 * d - i as f32 * (HIGH + 1.0) * d, line, WHITE);
     }
     if !extra.alarm.is_empty() {
         let lines = wrap(&extra.alarm, ((wide - 2.0 * edge) / flat.width(" ")) as usize);

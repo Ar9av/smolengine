@@ -236,6 +236,28 @@ pub struct Show {
     pub turn: [Option<f32>; 2],
     /// How far up it looks. Only in games that ask where players point.
     pub tilt: [Option<f32>; 2],
+    /// The loops that are on, by the thing they come from and the number of the sound: how high, and how loud. What sounds is always
+    /// worked out from this, so nothing goes on after a rewind, a new start or a new level.
+    pub loops: BTreeMap<(Option<u32>, usize), [f32; 2]>,
+    /// Where rules want the camera of each player.
+    pub shot: [Option<Shot>; 2],
+}
+
+/// The camera on its way: an eye and what it looks at. `None` is where the game has it, which can move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    pub from: Option<[[f32; 3]; 2]>,
+    pub to: Option<[[f32; 3]; 2]>,
+    pub start: u32,
+    pub ticks: u32,
+}
+
+impl Shot {
+    /// From 0 to 1, slow where it begins and ends.
+    pub fn part(&self, now: u32) -> f32 {
+        let t = (now.saturating_sub(self.start) as f32 / self.ticks.max(1) as f32).min(1.0);
+        if self.ticks == 0 { 1.0 } else { t * t * (3.0 - 2.0 * t) }
+    }
 }
 
 /// A change of the scene that takes some time.
@@ -251,6 +273,11 @@ pub struct Fade {
 pub const SCENE: [&str; 3] = ["sky", "sunlight", "fog"];
 
 impl Show {
+    /// The shot that a player sees, until the camera is back where the game has it.
+    pub fn shot(&self, player: usize, now: u32) -> Option<Shot> {
+        self.shot[player].filter(|s| s.to.is_some() || s.part(now) < 1.0)
+    }
+
     /// The sky, the sunlight or the fog at a tick.
     pub fn scene(&self, game: &Game, which: usize, now: u32) -> [f32; 3] {
         if let Some(f) = &self.scene[which] {
@@ -464,6 +491,7 @@ impl World {
         self.aim.iter_mut().for_each(|a| *a = a.filter(|a| matches!(a, Aim::Kind(_))));
         self.show.bursts.clear();
         self.show.scene = [None; 3];
+        self.show.shot = [None; 2];
         self.physics = Physics(PhysicsWorld { gravity: Vector::new(0.0, -game.gravity, 0.0), ..PhysicsWorld::default() });
         self.physics.0.integration_parameters.dt = DT;
         self.level = level;
@@ -1186,13 +1214,17 @@ pub struct Event {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
-    Sound(String),
+    /// Which one, the kind of the thing it comes from and where that was, how high and how loud. For a loop, that it began.
+    Sound(usize, Option<(usize, [f32; 3])>, [f32; 2]),
+    /// A rule ended these loops.
+    Hush(usize),
     Burst(usize),
     Flash(usize),
     Squash(usize),
     /// The kind, and the movement.
     Act(usize, String),
     Shake,
+    Shot,
     Created(usize),
     Removed(usize),
     Print(String),
@@ -1284,9 +1316,14 @@ impl Sim {
             }
             from = i + 1;
         }
+        let clock = || s.clock.get().map_or(0.0, |now| now());
+        let began = clock();
         let was = s.world.borrow_mut().advance(&s.game, &s.shapes);
+        let moved = clock();
         self.rules.look(|| "movement".into());
+        let touched = clock();
         let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, |kind| self.rules.has(kind, 2), false);
+        s.physics.set(s.physics.get() + moved - began + clock() - touched);
         for (a, b) in pairs {
             if alive(a) && alive(b) {
                 self.rules.call(2, a, Some(b))?;
@@ -1317,6 +1354,11 @@ impl Sim {
         w.show.bursts.retain(|b| now <= b.0 + SPARKS);
         if let Some(level) = w.next_level.take() {
             w.enter(&s.game, &s.shapes, level)?;
+        }
+        if !w.show.loops.is_empty() {
+            let mut loops = std::mem::take(&mut w.show.loops);
+            loops.retain(|(of, _), _| of.is_none_or(|id| w.find(id).is_some()));
+            w.show.loops = loops;
         }
         drop(w);
         if next.is_some() {

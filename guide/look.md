@@ -152,6 +152,7 @@ A `.glb` with movements (bones, or parts that move) stands, walks, runs and jump
 ```
 
 - The engine picks `idle`, `walk` and `run` by the speed of the thing, and `air` for a `character` without ground, and blends between them. The feet keep step with the ground at any speed, and find stairs, slopes and hills near the camera if their bones have `foot` in their names. It finds the movements by their names in the file; `check` says which ones it took and lists the others.
+- `smolengine look assets/figure.glb out.png` shows every movement in a file, each with its name and how long it takes: look before you choose.
 - `moves` names more of them, or better ones: `"moves": { "run": "Sprint_Loop", "hit": "Sword_Attack" }`.
 - `act(me, "wave")` plays one once. `act(me, "fall", true)` stays as it ends, until the next `act`. Like `flash`, it is only to be seen. While the thing walks, only the body above its legs plays it, and the legs walk on. What needs the legs, like falling or a roll, is played with them anyway; `"kick": { "move": "Kick", "whole": true }` in `moves` says so for others, and `false` the opposite.
 - `"moves": { "slash": { "move": "Sword_Attack", "at": 0.45 } }` runs `fn player_slash(g, me)` when the movement that `act(me, "slash")` began is 0.45 seconds old. There the sword hits, so there belongs what it does: a sound, or `near(me, "goblin", 1.5)`. This is the same in every play. If another `act` comes before that, it never runs; the same `act` again changes nothing until the movement is over.

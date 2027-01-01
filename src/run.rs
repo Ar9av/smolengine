@@ -1,10 +1,11 @@
 //! Checking a game and playing it without pictures. Everything here works on text, so it runs anywhere.
 
+use crate::audio::Ears;
 use crate::describe::{describe, point};
 use crate::picture::{Extra, Picture, Shapes, many};
 use crate::play::{Inputs, TICKS_PER_SECOND};
 use crate::rules::{GONE, MOST_EVENTS};
-use crate::sim::{Over, Sim, Thing, What, World};
+use crate::sim::{Event, Over, Sim, Thing, What, World};
 use crate::world::{Game, Reader, unknown};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -317,6 +318,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     let changes = input.changes();
     let (mut path, mut whose) = (Vec::new(), walk.as_ref().map(|k| k.id));
     see(&sim.world());
+    let mut loud = BTreeMap::new();
     let mut reached = 0;
     let mut lost_things = BTreeSet::new();
     while (until.is_empty() || reached < until.len()) && sim.world().over.is_none() && sim.world().tick < last {
@@ -348,6 +350,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         }
         let w = sim.world();
         see(&w);
+        listen(game, &w, &sim.shared.events.borrow(), tick, &mut loud);
         for t in w.things.awake().map(|i| &w.things[i]) {
             if t.at[1] < -1000.0 && lost_things.insert(t.kind) {
                 r.notes.push(format!("a {} fell out of the world at {}", game.kinds[t.kind].name, seconds(w.tick)));
@@ -454,20 +457,74 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     if let Some(k) = &walk {
         r.story.extend(flights.lines(&game.kinds[k.kind].name));
     }
-    r.story.extend(events(game, &sim));
+    r.story.extend(events(game, &sim, &loud));
     r.last = game.fields.iter().zip(&w.game).map(|(f, v)| (f.0.clone(), v.to_string())).collect();
     r.last.extend(walk.iter().map(|k| (format!("{} at", game.kinds[k.kind].name), point(k.now))));
     (r.end, r.hash, r.ticks) = (describe(game, &w), w.hash(), w.tick);
     Ok(r)
 }
 
+/// For each sound: how loud it was at the least and at the most, how far to the right, and how high.
+type Loud = BTreeMap<String, [[f32; 2]; 3]>;
+
+/// What a sound is called in a report.
+fn called(game: &Game, which: usize, kind: Option<usize>) -> String {
+    let s = &game.sounds[which];
+    let of = kind.map_or(String::new(), |k| format!(" of {}", game.kinds[k].name));
+    format!("{} \"{}\"{of}", if s.loops { "loop" } else { "sound" }, s.name)
+}
+
+/// Notes what one hears after a tick. Loops change slowly, so they are not asked every time.
+fn listen(game: &Game, w: &World, events: &[Event], tick: u32, loud: &mut Loud) {
+    let new = events.iter().rev().take_while(|e| e.tick == tick);
+    let new = new.filter_map(|e| if let What::Sound(which, from, how) = e.what { Some((which, from, how)) } else { None });
+    let on = w.show.loops.iter().filter(|_| tick.is_multiple_of(6) && w.over.is_none()).filter_map(|((of, which), how)| {
+        let t = of.map(|id| w.find(id).map(|i| &w.things[i]));
+        // One that is gone is silent.
+        (!matches!(t, Some(None))).then(|| (*which, t.flatten().map(|t| (t.kind, t.at)), *how))
+    });
+    let mut ears = None;
+    for (which, from, [pitch, volume]) in new.chain(on) {
+        let s = &game.sounds[which];
+        let sides = from.map_or([1.0; 2], |f| ears.get_or_insert_with(|| Ears::new(game, w, 0, None)).hear(s, f.1));
+        let most = sides[0].max(sides[1]);
+        let one = [most * volume * s.volume, if most > 0.0 { sides[1] - sides[0] } else { 0.0 } / most.max(1e-6), pitch];
+        let known = loud.entry(called(game, which, from.map(|f| f.0))).or_insert(one.map(|n| [n, n]));
+        known.iter_mut().zip(one).for_each(|(k, n)| *k = [k[0].min(n), k[1].max(n)]);
+    }
+}
+
+/// How loud a sound was, in words. Nothing when it was always as it is.
+fn how_loud([volume, side, pitch]: &[[f32; 2]; 3]) -> String {
+    let range = |from: String, to: String| if from == to { from } else { format!("{from} to {to}") };
+    let percent = |n: f32| format!("{}%", (n * 100.0).round());
+    let mut out = match volume {
+        [1.0, 1.0] => String::new(),
+        [_, most] if *most < 0.005 => return ", but too far away or too quiet to be heard".into(),
+        [least, most] => format!(", {} loud", range(percent(*least), percent(*most))),
+    };
+    let way = |n: f32| ["left", "middle", "right"][if n < -0.15 { 0 } else { 1 + usize::from(n > 0.15) }].to_string();
+    let sides = range(way(side[0]), way(side[1]));
+    if sides != "middle" {
+        out += &format!(", {sides}");
+    }
+    if *pitch != [1.0, 1.0] {
+        out += &format!(", {} times as high", range(round(pitch[0]).to_string(), round(pitch[1]).to_string()));
+    }
+    out
+}
+
 /// Sounds, creations, removals and printed lines, each group on one line.
-fn events(game: &Game, sim: &Sim) -> Vec<String> {
+fn events(game: &Game, sim: &Sim, loud: &Loud) -> Vec<String> {
     let mut groups: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let w = sim.world();
+    let kind = |id: &u32| w.find(*id).map(|i| w.things[i].kind);
+    let on: BTreeSet<String> = w.show.loops.keys().map(|(of, which)| called(game, *which, of.as_ref().and_then(kind))).collect();
     let mut printed = Vec::new();
     for e in sim.shared.events.borrow().iter() {
         let what = match &e.what {
-            What::Sound(name) => format!("sound \"{name}\""),
+            What::Sound(which, from, _) => called(game, *which, from.map(|f| f.0)),
+            What::Hush(which) => format!("hush \"{}\"", game.sounds[*which].name),
             What::Created(kind) => format!("created {}", game.kinds[*kind].name),
             What::Removed(kind) => format!("removed {}", game.kinds[*kind].name),
             What::Burst(kind) => format!("burst of {}", game.kinds[*kind].name),
@@ -475,6 +532,7 @@ fn events(game: &Game, sim: &Sim) -> Vec<String> {
             What::Squash(kind) => format!("squash of {}", game.kinds[*kind].name),
             What::Act(kind, which) => format!("{} of {}", which, game.kinds[*kind].name),
             What::Shake => "shake".to_string(),
+            What::Shot => "shot".to_string(),
             What::Level(i) => format!("level \"{}\"", game.levels[*i].0),
             What::Print(text) => {
                 printed.push(format!("printed at tick {}: {text}", e.tick));
@@ -487,7 +545,9 @@ fn events(game: &Game, sim: &Sim) -> Vec<String> {
     for (what, ticks) in groups {
         let some: Vec<String> = ticks.iter().take(8).map(u32::to_string).collect();
         let more = if ticks.len() > 8 { format!(" and {} more times", ticks.len() - 8) } else { String::new() };
-        out.push(format!("{what} at tick {}{more}", some.join(", ")));
+        let how = loud.get(&what).map(how_loud).unwrap_or_default();
+        let on = if on.contains(&what) { ", still on at the end" } else { "" };
+        out.push(format!("{what} at tick {}{more}{how}{on}", some.join(", ")));
     }
     // The first lines and the last ones, which are usually the ones to look at.
     if printed.len() > 20 {

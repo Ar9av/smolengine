@@ -35,6 +35,24 @@ fn why_names_the_rule_and_the_tick() {
     assert!(!good && said.contains("did you mean \"score\""), "{said}");
 }
 
+/// The table adds up to what the report says anyway, and asking changes nothing.
+#[test]
+fn cost_counts_the_steps_of_each_rule() {
+    let rules = "fn one_tick(g, me) { g.tiny = all(\"one\").len; if tick() == 7 { for i in 0..100 { g.tiny += i; } } }";
+    let g = tiny("cost", "", rules);
+    let (said, good) = run(&["play", &g, "", "--ticks", "20", "--cost"]);
+    assert!(good, "{said}");
+    let line = said.lines().find(|l| l.starts_with("cost: one_tick")).unwrap();
+    let n: Vec<u64> = line.split_whitespace().skip(2).map_while(|n| n.parse().ok()).collect();
+    let worst = said.split("most script steps in one tick: ").nth(1).unwrap().split(',').next().unwrap();
+    assert!(n.len() == 3 && n[0] == 20 && n[2].to_string() == worst && n[1] > n[2] && n[2] > 200, "{said}");
+    let plain = run(&["play", &g, "", "--ticks", "20"]).0;
+    let without: Vec<&str> = said.lines().filter(|l| !l.starts_with("cost: ")).collect();
+    assert_eq!(without, plain.lines().collect::<Vec<_>>());
+    let (said, _) = run(&["play", "games/starter", "win", "--cost", "--vary", "need=3"]);
+    assert!(said.contains("--vary only compares"), "{said}");
+}
+
 #[test]
 fn vary_compares_every_combination() {
     let (said, good) = run(&["play", STARTER, "win", "--vary", "player.jump=0.2,1.6", "--vary", "need=3,9"]);

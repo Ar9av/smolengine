@@ -285,6 +285,19 @@ pub struct Hud {
     pub color: u32,
 }
 
+/// One of the game's own sounds.
+#[derive(Clone, Debug)]
+pub struct Sound {
+    pub name: String,
+    /// What it is made of, which can also be a file in `waves`.
+    pub text: String,
+    pub volume: f32,
+    /// It goes on until a rule ends it.
+    pub loops: bool,
+    /// From so far away nobody hears it, if it has a place.
+    pub far: f32,
+}
+
 /// Gives the content of a file in the game's folder.
 pub type Load<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
 
@@ -298,8 +311,7 @@ pub struct Game {
     pub fields: Fields,
     /// Those of the fields that stay when the game is closed.
     pub saved: Vec<usize>,
-    /// The name and the text of each, which can also be a file in `waves`.
-    pub sounds: Vec<(String, String)>,
+    pub sounds: Vec<Sound>,
     pub waves: BTreeMap<String, Vec<u8>>,
     pub look: Look,
     pub budget: Budget,
@@ -980,7 +992,18 @@ impl Reader {
         let (mut sounds, mut waves, mut seconds) = (Vec::new(), BTreeMap::new(), 0.0);
         for (name, v) in self.object("sounds", get("sounds"), &[]) {
             let at = format!("sounds.{name}");
-            let text = self.text(&at, Some(v));
+            let more = v.is_object().then_some(v);
+            self.object(&at, more, &["sound", "volume", "loop", "far"]);
+            let get = |key: &str| more.and_then(|m| m.get(key));
+            let text = self.text(&at, if more.is_some() { get("sound") } else { Some(v) });
+            let volume = self.number(&format!("{at}.volume"), get("volume"), 1.0, 0.0, 4.0);
+            let far = self.number(&format!("{at}.far"), get("far"), 30.0, 1.0, 10_000.0);
+            let loops = get("loop").is_some_and(|l| {
+                if !l.is_boolean() {
+                    self.say(&format!("{at}.loop"), "must be true or false");
+                }
+                l == true
+            });
             if text.ends_with(".wav") {
                 let bytes = self.file(&at, text, load);
                 match bytes.as_ref().map(|b| audio::wav(b, 1000)) {
@@ -990,7 +1013,7 @@ impl Reader {
                 }
                 waves.insert(text.to_string(), bytes.unwrap_or_default());
             } else if !text.is_empty() {
-                match audio::sound(text, 1000) {
+                match audio::sound(text, 1000, loops) {
                     Ok(sound) => seconds += sound.len() as f32 / 1000.0,
                     Err(e) => self.say(&at, e),
                 }
@@ -999,7 +1022,7 @@ impl Reader {
                 self.say(&at, format!("all sounds together can last up to {MOST_SOUND} seconds"));
                 break;
             }
-            sounds.push((name.to_string(), text.to_string()));
+            sounds.push(Sound { name: name.to_string(), text: text.to_string(), volume, loops, far });
         }
 
         let hills = get("kinds")

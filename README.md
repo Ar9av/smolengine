@@ -6,7 +6,7 @@
 
 Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agents to build games with. A whole game is a few thousand letters, so it fits into its own link. No account, no upload, nothing to install for who plays.
 
-> **Status: early.** You can write, check, film, play, share and export games. In a browser every game runs with WebGL 2, on phones too, though the large world of valley-run was not tried on one. The window is tested on a Mac only, and sound outside of a browser comes out only there. No public player page exists yet: until then, `share` needs a page that you put on the web yourself, which takes the three lines below.
+> **Status: early.** You can write, check, film, play, share and export games. In a browser every game runs with WebGL 2, on phones too, though the large world of valley-run was not tried on one. The window is tested on a Mac only. Sound comes out in browsers and on a Mac; for Windows and Linux it is written, but nobody has heard it there yet. No public player page exists yet: until then, `share` needs a page that you put on the web yourself, which takes the three lines below.
 
 ## The idea
 
@@ -17,9 +17,9 @@ Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agent
 - **Mistakes are loud.** A misspelled field, action or rule is an error that says what you probably meant.
 - **Few calls, small guide.** An agent gets three tools: `guide`, `check` and `play`. It edits files the way it already does.
 - **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. The winning plays of all games below but the starter, stroll, valley-run and moth-watch were found like this. The one of valley-run comes from a small script that drove the car; `find` was not tried there. The one of moth-watch says `aim moth` and holds the button. In stroll it did not find the running jump over the brook at the right moment within 90 seconds.
-- **Questions have tools.** `--why score` names the rule that changed a number, `--vary player.jump=1.2,1.6` compares values, and `--feel` tells which keys answer late and what happens without a sound.
+- **Questions have tools.** `--why score` names the rule that changed a number, `--vary player.jump=1.2,1.6` compares values, `--feel` tells which keys answer late and what happens without a sound, and `--cost` which rules are expensive.
 - **Small is tested.** Package count and guide length have limits that fail `cargo test`. Program size, memory and speed have limits that fail [tests/limits.sh](tests/limits.sh).
-- **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one file of 5.7 MB to copy, and a play ends in exactly the same world there as on a Mac or on the web.
+- **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one file of 5.5 MB to copy, and a play ends in exactly the same world there as on a Mac or on the web.
 
 ## Try it
 
@@ -29,7 +29,7 @@ cargo run --release -- play games/starter "hold right 0-5s; tap jump 50" --until
 cargo run --release -- run games/last-light
 ```
 
-`--film` saves six moments of the play as one picture. `run` opens a window: A and D walk, Space jumps, P pauses, M turns the sound off, F1 shows names, F5 starts again. What a game [keeps](guide/move.md) is there again the next time; `--fresh` forgets it. Save a file of the game and the window takes it over; a mistake is shown over the game until you repair it.
+`--film` saves six moments of the play as one picture. `run` opens a window: A and D walk, Space jumps, P pauses, M turns the sound off, F1 shows names, F3 shows where the time goes, F5 starts again. What a game [keeps](guide/move.md) is there again the next time; `--fresh` forgets it. Save a file of the game and the window takes it over; a mistake is shown over the game until you repair it.
 
 **F2 changes the level with the mouse.** Drag things, turn, copy and delete them, add new ones, go back, and press F2 again to play it. Each change goes into `game.json` at once, so an agent can work on the same file: whoever writes first counts, and the window takes over what the other one wrote. Trees and stones that `scatter` put on hills cannot be moved one by one.
 
@@ -107,12 +107,12 @@ Unreal was not installed or run for this table: its numbers come from the linked
 | | Smolengine | Unreal Engine 5.9 |
 |---|---|---|
 | Looks | One sun and up to four lamps with shadows, patterns and PNG pictures, smoke, fire, rain, snow and grass, and trees with leaves and needles. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
-| What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act. Hills up to 40 km wide with millions of trees and stones, of which up to 100,000 around the player are there at once, cars, joints with motors, water to swim in, walls that break, cloth, jelly, aiming with the mouse, saved progress, and chasers that find a way around walls. A simple editor for levels | **Far more**: a full editor for everything, characters whose feet find the ground and whose faces move, worlds larger still and far richer, consoles, a store with ready-made things |
+| What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump, act while they walk, carry things, look at others and find steps with their feet. Hills up to 40 km wide with roads, rivers and ridges, and millions of trees and stones, of which up to 100,000 around the player are there at once. Levels put together from several files, sounds that come from a place, music, camera shots, cars, joints with motors, water to swim in, walls that break, cloth, jelly, aiming with the mouse, saved progress, and chasers that find a way around walls. A simple editor for levels | **Far more**: a full editor for everything, characters whose faces move and whose movements blend far better, worlds larger still and far richer, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
-| Download before you play | **1.6 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
+| Download before you play | **1.7 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
 | Making the web page | 53 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
 | Where the page can live | Any web host, and a small game fits into the link | A host with HTTPS that sends [three special headers](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) |
-| Program without a browser | **5.7 to 6.0 MB** | For an empty project, reports go from [under 80 MB to over 321 MB](https://www.strayspark.studio/blog/ue5-packaging-shipping-build-size-optimization), by version and settings; [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for one user of 5.6 |
+| Program without a browser | **5.5 to 5.9 MB** | For an empty project, reports go from [under 80 MB to over 321 MB](https://www.strayspark.studio/blog/ue5-packaging-shipping-build-size-optimization), by version and settings; [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for one user of 5.6 |
 | Computer to make games with | `check` and `play` need no graphics card, and 13 MB of memory for 500 busy things | [32 GB of memory and 8 GB of graphics memory](https://dev.epicgames.com/documentation/en-us/unreal-engine/hardware-and-software-specifications-for-unreal-engine) are recommended |
 | Agents | Made for them: three tools, games are text, and a play is a test that ends the same everywhere | [Tools for agents](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) in the editor, experimental |
 | Price | Free, MIT or Apache-2.0 | Usually 5% of what a game earns above $1 million, [as GamingOnLinux reports](https://www.gamingonlinux.com/2026/12/epic-games-get-more-generous-with-the-new-unreal-engine-5-9-eula/page=1/). There are exceptions, and only [Epic's license](https://www.unrealengine.com/eula/unrealengine) counts, which was not read for this table |
@@ -171,13 +171,13 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 | Part | What it does |
 |---|---|
 | [mesh.rs](src/mesh.rs) | Shapes from text, such as `capsule .4 1.6` |
-| [audio.rs](src/audio.rs) | Sounds from text, such as `sine 880>1760 .15` |
+| [audio.rs](src/audio.rs) | Sounds from text, such as `sine 880>1760 .15`, where they come from, and loops |
 | [play.rs](src/play.rs) | Input scripts, such as `hold right 0-180; tap jump 45` |
 | [world.rs](src/world.rs) | Reads `game.json`; every mistake says where and what was meant |
 | [rules.rs](src/rules.rs) | Runs `game.rhai`, and reads it first to find mistakes that would rarely run |
 | [sim.rs](src/sim.rs) | The world as a value you can copy, movement, physics and touching |
 | [run.rs](src/run.rs) | `check` and `play`, with a report in words |
-| [land.rs](src/land.rs), [sow.rs](src/sow.rs), [route.rs](src/route.rs) | Hills from one line of text, forests on them, and ways around walls for chasers |
+| [land.rs](src/land.rs), [sow.rs](src/sow.rs), [route.rs](src/route.rs) | Hills from one line of text, roads and rivers and forests on them, and ways around walls for chasers |
 | [find.rs](src/find.rs) | Searches for the keys that make something true |
 | [why.rs](src/why.rs), [vary.rs](src/vary.rs), [feel.rs](src/feel.rs) | Which rule changed a value, which number is best, and what feels late or silent |
 | [aim.rs](src/aim.rs), [saved.rs](src/saved.rs) | Where a player points, and what a game keeps when it is closed |
@@ -196,15 +196,15 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 | [describe.rs](src/describe.rs) | The world in words |
 | [render.rs](src/render.rs), [shader.wgsl](src/shader.wgsl), [text.rs](src/text.rs) | Draws a world: shadows, glow, fog, lights, patterns, text and labels. Every shader is built before the first frame |
 | [film.rs](src/film.rs) | A play as one picture |
-| [live.rs](src/live.rs), [window.rs](src/window.rs), [speaker.rs](src/speaker.rs) | The window, sound on a Mac, and taking over changed files while a game runs |
+| [live.rs](src/live.rs), [window.rs](src/window.rs), [speaker.rs](src/speaker.rs) | The window, the loudspeakers, and taking over changed files while a game runs |
 
 `cargo test` runs the tests. One of them compares how two plays end with recorded numbers, so it fails on any system that ends them differently. [tests/limits.sh](tests/limits.sh) checks the limits on release builds; it needs a Mac, Node and two extra Rust targets.
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 5.97 MB | 6 MB |
-| Linux program, one file | 5.66 MB | 6 MB |
-| Web build, gzipped | 1.65 MB | 2 MB |
+| Mac program, stripped | 5.89 MB | 6 MB |
+| Linux program, one file | 5.49 MB | 6 MB |
+| Web build, gzipped | 1.68 MB | 2 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 0.7 ms | 4 ms |

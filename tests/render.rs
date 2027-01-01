@@ -1,7 +1,7 @@
 //! Checks what is on the screen by the color of single spots. Without a graphics card these tests have nothing to check.
 #![cfg(not(target_env = "musl"))]
 
-use smolengine::film::{Film, film};
+use smolengine::film::{Film, film, movements};
 use smolengine::play::Keys;
 use smolengine::render::{Extra, Renderer};
 use smolengine::run::{Play, play};
@@ -248,7 +248,7 @@ fn filming_changes_nothing() {
         assert_eq!((ticks.len(), ticks[0], ticks[5]), (6, 0, before.ticks));
         assert!(png.starts_with(b"\x89PNG") && png.len() > 10_000);
         // Late and repeated ticks are not an error.
-        let few = film(&game, &one, &before, &Film { at: vec![9999, 10, 10], labels: true }).unwrap();
+        let few = film(&game, &one, &before, &Film { at: vec![9999, 10, 10], labels: true, ..Film::default() }).unwrap();
         assert_eq!(few.1, [10, before.ticks]);
     }
     assert_eq!(play(&game, &one).unwrap().hash, before.hash);
@@ -495,4 +495,37 @@ fn smoke_is_soft_where_it_meets_a_wall() {
     let (Some(toy), Some(real)) = (see(""), see(r#", "style": "real""#)) else { return };
     let red = |p: &Picture| (40..60).map(|x| p.at(x as f32 / 100.0, 0.5)).map(|c| c[0] - c[1]).sum::<i32>() / 20;
     assert!(red(&real) + 5 < red(&toy), "{} {}", red(&toy), red(&real));
+}
+
+/// Every movement has a field with its name, also when the name would end a text in a rule.
+#[test]
+fn a_model_is_shown_with_all_its_movements() {
+    let model = include_bytes!("../games/stroll/assets/figure.glb").to_vec();
+    let (png, said) = match movements(&model) {
+        Err(e) if e[0].contains("graphics") => return eprintln!("skipped: {e:?}"),
+        other => other.unwrap(),
+    };
+    assert!(said.lines().count() == 6 && said.contains("Wave, 1.8 s\n"), "{said}");
+    let read = |png: &[u8]| {
+        let mut r = png::Decoder::new(std::io::Cursor::new(png.to_vec())).read_info().unwrap();
+        let mut out = vec![0; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut out).unwrap();
+        (info.width as usize, info.height as usize, out)
+    };
+    let (wide, high, all) = read(&png);
+    assert_eq!((wide, high), (1440, 540));
+    // The one that lies at the end of "Fall" leaves the place empty where one that stands has its head.
+    let differ = |a: [usize; 2], b: [usize; 2]| {
+        let at = |[column, row]: [usize; 2], x: usize, y: usize| ((row * 270 + y) * wide + column * 480 + x) * 3;
+        (40..200)
+            .flat_map(|y| (330..460).map(move |x| (x, y)))
+            .filter(|(x, y)| all[at(a, *x, *y)].abs_diff(all[at(b, *x, *y)]) > 40)
+            .count()
+    };
+    assert!(differ([0, 0], [2, 1]) > 300 && differ([0, 0], [1, 0]) > 50, "{} {}", differ([0, 0], [2, 1]), differ([0, 0], [1, 0]));
+    let mut odd = model.clone();
+    let name = odd.windows(6).position(|w| w == b"\"Wave\"").unwrap();
+    odd[name + 1..name + 5].copy_from_slice(br#"W\"e"#);
+    assert!(movements(&odd).unwrap().1.contains("We, 1.8 s"));
+    assert!(movements(b"nothing").unwrap_err()[0].contains(".glb"));
 }

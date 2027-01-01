@@ -1,7 +1,7 @@
 //! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
 
 use crate::play::{Keys, TICKS_PER_SECOND};
-use crate::sim::{Event, Fade, Over, SCENE, Shapes, What, World, leap};
+use crate::sim::{Event, Fade, Over, SCENE, Shapes, Shot, What, World, leap};
 use crate::world::{BUILT_IN, Body, Game, Kind, LOOKS, Value, hex, linear, unknown};
 use rhai::{
     AST, ASTNode, CallFnOptions, Dynamic, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Scope, Stmt,
@@ -21,6 +21,8 @@ const LONGEST_ARRAY: usize = 10_000;
 pub const LONGEST_LIST: usize = 200;
 /// What can wait for `after`, and what things can be told in one tick.
 const MOST_LATER: usize = 10_000;
+/// Loops that can be on.
+const MOST_LOOPS: usize = 10_000;
 /// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
 pub const MOST_EVENTS: usize = 50_000;
 pub const EVENTS: [&str; 5] = ["start", "tick", "touch", "break", "hear"];
@@ -32,7 +34,15 @@ pub struct Me(pub usize);
 #[derive(Clone, Copy)]
 struct G;
 
-/// Everything a rule can reach.
+/// What one rule used: how often it ran, and its script steps in all, in the tick where it is now, and in the worst one.
+#[derive(Clone, Copy, Default)]
+pub struct Cost {
+    pub runs: u64,
+    pub steps: u64,
+    now: (u32, u64),
+    pub worst: u64,
+}
+
 /// A value that is looked at after every rule and move.
 #[derive(Default)]
 pub struct Watch {
@@ -42,6 +52,7 @@ pub struct Watch {
     pub log: Vec<(u32, String, String, String)>,
 }
 
+/// Everything a rule can reach.
 pub struct Shared {
     pub game: Rc<Game>,
     pub shapes: Shapes,
@@ -54,6 +65,12 @@ pub struct Shared {
     /// A question is asked, which must not change anything.
     asking: Cell<bool>,
     pub watch: RefCell<Option<Watch>>,
+    /// What each rule used, for somebody who asks.
+    pub costs: RefCell<Option<std::collections::BTreeMap<String, Cost>>>,
+    /// A clock, for a window that shows where the time goes: a browser has none here.
+    pub clock: Cell<Option<fn() -> f64>>,
+    /// Seconds that physics took by that clock.
+    pub physics: Cell<f64>,
 }
 
 impl Shared {
@@ -68,6 +85,9 @@ impl Shared {
             call: 0.into(),
             asking: false.into(),
             watch: None.into(),
+            costs: None.into(),
+            clock: None.into(),
+            physics: 0.0.into(),
         })
     }
 
@@ -613,15 +633,65 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.log(What::Created(into));
         Ok(new.into_iter().map(|i| Dynamic::from(Me(i))).collect())
     });
-    let c = s.clone();
-    e.register_fn("sound", move |name: &str| -> Res<()> {
-        let known = c.game.sounds.iter().map(|s| s.0.as_str());
-        if !known.clone().any(|k| k == name) {
-            return Err(unknown("sound", name, known).into());
+    let named = |c: &Shared, name: &str| -> Res<usize> {
+        let known = c.game.sounds.iter().map(|s| s.name.as_str());
+        known.clone().position(|k| k == name).ok_or_else(|| unknown("sound", name, known).into())
+    };
+    let sound = move |c: &Shared, m: Option<Me>, name: &str, how: [Dynamic; 2]| -> Res<()> {
+        let (which, [high, loud]) = (named(c, name)?, how);
+        // An engine that runs a little too fast is no mistake.
+        let how = [(number(&high)? as f32).clamp(0.1, 8.0), (number(&loud)? as f32).clamp(0.0, 4.0)];
+        let (from, new) = {
+            let w = &mut *c.world.borrow_mut();
+            let t = m.map(|m| &w.things[m.0]);
+            let new = !c.game.sounds[which].loops || w.show.loops.insert((t.map(|t| t.id), which), how).is_none();
+            (t.map(|t| (t.kind, t.at)), new)
+        };
+        if c.world.borrow().show.loops.len() > MOST_LOOPS {
+            return Err(format!("more than {MOST_LOOPS} loops are on: end some with hush(me, \"{name}\")").into());
         }
-        c.log(What::Sound(name.into()));
+        if new {
+            c.log(What::Sound(which, from, how));
+        }
         Ok(())
-    });
+    };
+    // How high and how loud may be left out.
+    let usual = || Dynamic::from(1_i64);
+    let c = s.clone();
+    e.register_fn("sound", move |name: &str| sound(&c, None, name, [usual(), usual()]));
+    let c = s.clone();
+    e.register_fn("sound", move |name: &str, high: Dynamic| sound(&c, None, name, [high, usual()]));
+    let c = s.clone();
+    e.register_fn("sound", move |name: &str, high: Dynamic, loud: Dynamic| sound(&c, None, name, [high, loud]));
+    let c = s.clone();
+    e.register_fn("sound", move |m: Me, name: &str| sound(&c, Some(m), name, [usual(), usual()]));
+    let c = s.clone();
+    e.register_fn("sound", move |m: Me, name: &str, high: Dynamic| sound(&c, Some(m), name, [high, usual()]));
+    let c = s.clone();
+    e.register_fn("sound", move |m: Me, name: &str, high: Dynamic, loud: Dynamic| sound(&c, Some(m), name, [high, loud]));
+    let hush = move |c: &Shared, m: Option<Me>, name: Option<&str>| -> Res<()> {
+        let which = name.map(|name| named(c, name)).transpose()?;
+        if let Some(s) = which.map(|i| &c.game.sounds[i]).filter(|s| !s.loops) {
+            return Err(format!("\"{0}\" ends by itself: only a sound with \"loop\": true needs hush", s.name).into());
+        }
+        let ended: std::collections::BTreeSet<usize> = {
+            let w = &mut *c.world.borrow_mut();
+            let id = m.map(|m| w.things[m.0].id);
+            c.steps.set(c.steps.get() + w.show.loops.len() as u64 / 8);
+            let ends = |of: Option<u32>, s: usize| (id.is_none() || of == id) && which.is_none_or(|w| w == s);
+            let ended = w.show.loops.keys().filter(|k| ends(k.0, k.1)).map(|k| k.1).collect();
+            w.show.loops.retain(|k, _| !ends(k.0, k.1));
+            ended
+        };
+        ended.into_iter().for_each(|s| c.log(What::Hush(s)));
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("hush", move |name: &str| hush(&c, None, Some(name)));
+    let c = s.clone();
+    e.register_fn("hush", move |m: Me| hush(&c, Some(m), None));
+    let c = s.clone();
+    e.register_fn("hush", move |m: Me, name: &str| hush(&c, Some(m), Some(name)));
     let c = s.clone();
     e.register_fn("burst", move |m: Me| {
         c.world.borrow_mut().burst(m.0);
@@ -712,6 +782,53 @@ fn engine(s: &Rc<Shared>) -> Engine {
         }
         c.log(What::Shake);
         Ok(())
+    });
+    let shot = move |c: &Shared, to: Option<[Dynamic; 6]>, seconds: f32, player: usize| -> Res<()> {
+        let at = |v: &[Dynamic]| -> Res<[f32; 3]> { Ok([coordinate(&v[0])?, coordinate(&v[1])?, coordinate(&v[2])?]) };
+        let to = to.map(|v| Ok::<_, Box<EvalAltResult>>([at(&v[..3])?, at(&v[3..])?])).transpose()?;
+        if to.is_some_and(|[a, b]| (0..3).all(|i| (a[i] - b[i]).abs() < 0.1)) {
+            return Err("a shot needs two places: where the camera is, and what it looks at".into());
+        }
+        let mut w = c.world.borrow_mut();
+        let now = w.show.shot(player, w.tick);
+        // It is on its way already, or there: a rule may say so on every tick.
+        if to == now.and_then(|s| s.to) {
+            return Ok(());
+        }
+        let from = match now {
+            None => None,
+            // Of two shots at once, the last one counts, but it can begin where the first one cuts to.
+            Some(s) if s.start == w.tick => {
+                if s.ticks == 0 {
+                    s.to
+                } else {
+                    s.from
+                }
+            }
+            Some(s) if s.part(w.tick) >= 1.0 => s.to,
+            Some(_) => {
+                let (eye, target) = crate::picture::camera(&c.game, &w, player, None);
+                Some([eye.into(), target.into()])
+            }
+        };
+        let ticks = (seconds * TICKS_PER_SECOND as f32).round() as u32;
+        w.show.shot[player] = Some(Shot { from, to, start: w.tick, ticks });
+        drop(w);
+        c.log(What::Shot);
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("shot", move || shot(&c, None, 1.0, 0));
+    let c = s.clone();
+    e.register_fn("shot", move |player: i64| -> Res<()> { shot(&c, None, 1.0, second(player)?) });
+    type D = Dynamic;
+    let c = s.clone();
+    e.register_fn("shot", move |x: D, y: D, z: D, tx: D, ty: D, tz: D, seconds: D| -> Res<()> {
+        shot(&c, Some([x, y, z, tx, ty, tz]), within("shot", &seconds, 0.0, 600.0)?, 0)
+    });
+    let c = s.clone();
+    e.register_fn("shot", move |x: D, y: D, z: D, tx: D, ty: D, tz: D, seconds: D, player: i64| -> Res<()> {
+        shot(&c, Some([x, y, z, tx, ty, tz]), within("shot", &seconds, 0.0, 600.0)?, second(player)?)
     });
     let c = s.clone();
     e.register_fn("glide", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic, seconds: Dynamic| -> Res<bool> {
@@ -982,11 +1099,19 @@ impl Rules {
     fn run(&self, name: &str, me: usize, with: Option<Dynamic>) -> Result<(), String> {
         let options = CallFnOptions::new().eval_ast(false);
         let scope = &mut Scope::new();
+        let before = self.shared.steps.get();
         let result = match with.clone() {
             Some(with) => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me), with)),
             None => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me))),
         };
         self.shared.steps.set(self.shared.steps.get() + self.shared.call.replace(0));
+        if let Some(costs) = &mut *self.shared.costs.borrow_mut() {
+            let (c, tick) = (costs.entry(name.to_string()).or_default(), self.shared.world.borrow().tick);
+            // Looking for things counts too, not only what the script itself does.
+            let steps = self.shared.steps.get() - before;
+            c.now = (tick, steps + if c.now.0 == tick { c.now.1 } else { 0 });
+            (c.runs, c.steps, c.worst) = (c.runs + 1, c.steps + steps, c.worst.max(c.now.1));
+        }
         self.look(|| {
             let w = self.shared.world.borrow();
             let show = |v: &Dynamic| {
@@ -1181,7 +1306,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 51] = [
+const CALLS: [(&str, &str, &[Names]); 53] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1204,7 +1329,8 @@ const CALLS: [(&str, &str, &[Names]); 51] = [
     ("depth", "depth(me)", &[Any]),
     ("blast", "blast(me, 6, 12)", &[Any, Any, Any]),
     ("shatter", "shatter(me, \"chip\")", &[Any, Names::Kind]),
-    ("sound", "sound(\"ping\")", &[Sound]),
+    ("sound", "sound(\"ping\") or sound(me, \"ping\", 1.2, 0.5)", &[Sound, Sound, Any, Any]),
+    ("hush", "hush(me, \"engine\")", &[Sound, Sound]),
     ("burst", "burst(me)", &[Any]),
     ("flash", "flash(me)", &[Any]),
     ("squash", "squash(me, 0.6)", &[Any, Any]),
@@ -1212,6 +1338,7 @@ const CALLS: [(&str, &str, &[Names]); 51] = [
     ("carry", "carry(me, \"sword\", false)", &[Any, Names::Kind, Any]),
     ("gaze", "gaze(me, other)", &[Any, Any]),
     ("shake", "shake(0.3)", &[Any]),
+    ("shot", "shot(x, y, z, tx, ty, tz, 2) or shot()", &[Any; 8]),
     ("glide", "glide(me, x, y, z, 1.5)", &[Any, Any, Any, Any, Any]),
     ("seek", "seek(me, other, 3)", &[Any, Any, Any]),
     ("route", "route(me, other, 3) or route(me, x, y, z, 3)", &[Any, Any, Any, Any, Any]),
@@ -1528,7 +1655,9 @@ impl Reading<'_> {
         let shorter = ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell"]
             .contains(&name)
             && given + 1 == args.len()
-            || ["join", "route"].contains(&name) && given == 3;
+            || ["join", "route"].contains(&name) && given == 3
+            || name == "shot" && [0, 1, 7].contains(&given)
+            || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.
         if args.len() != given && !shorter && !(name == "push" && given == 2) {
             // Lists have their own `remove` and `all`, which take more.
@@ -1550,7 +1679,7 @@ impl Reading<'_> {
         let (what, known): (&str, Vec<&str>) = match names {
             Any => return,
             Control => ("control", g.controls.iter().map(|c| c.0.as_str()).collect()),
-            Sound => ("sound", g.sounds.iter().map(|s| s.0.as_str()).collect()),
+            Sound => ("sound", g.sounds.iter().map(|s| s.name.as_str()).collect()),
             Names::Kind => ("kind", g.kind_names().collect()),
             Names::Move => {
                 let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.name.as_str());

@@ -2,11 +2,10 @@
 //! texts and files go in through `room`, and everything that comes out is an address and a length.
 #![cfg(target_family = "wasm")]
 
-use smolengine::audio::Mixer;
 use smolengine::link::{DELAY, Link, NOW, Wire, version};
 use smolengine::live::Live;
 use smolengine::picture::{Extra, Globals, Picture, Shapes, button_at};
-use smolengine::{pack, sim::What, world::View};
+use smolengine::{audio, pack, world::View};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -21,7 +20,7 @@ struct Player {
     live: Live,
     shapes: Shapes,
     picture: Option<Picture>,
-    mixer: Mixer,
+    sounds: Vec<Vec<f32>>,
     labels: bool,
     touch: bool,
     mail: Rc<RefCell<Mail>>,
@@ -169,14 +168,13 @@ pub extern "C" fn start(seed: u32) -> bool {
             let text = serde_json::json!({ "name": g.name, "controls": g.controls, "buttons": buttons, "together": together,
                 "aims": g.aims, "turns": g.look.view != View::Fixed })
             .to_string();
-            let mut mixer = Mixer::default();
-            mixer.load(g, RATE);
+            let sounds = audio::load(g, RATE);
             let shapes = Shapes::new(g);
             PLAYER.set(Some(Player {
                 live,
                 shapes,
                 picture: None,
-                mixer,
+                sounds,
                 labels: false,
                 touch: false,
                 mail: Rc::default(),
@@ -247,17 +245,22 @@ pub extern "C" fn bounces() -> *const usize {
 /// The samples of a sound.
 #[unsafe(no_mangle)]
 pub extern "C" fn sound(which: usize) -> *const usize {
-    list(with(|p| p.mixer.sounds.get(which).map(|s| at(s).to_vec()).unwrap_or_default()))
+    list(with(|p| p.sounds.get(which).map(|s| at(s).to_vec()).unwrap_or_default()))
 }
 
-/// Lets time pass, and gives the sounds that begin in it.
+/// Lets time pass, and gives the sounds that begin in it: how many, and then those and all loops that are on. Each is five numbers:
+/// which one, the thing that it comes from, and, as fractions, how loud it is on the left and on the right, and how high.
 #[unsafe(no_mangle)]
 pub extern "C" fn advance(seconds: f64) -> *const usize {
     NOW.set(NOW.get() + seconds);
     list(with(|p| {
         let events = p.live.advance(seconds);
-        let named = |n: &str| p.live.game.sounds.iter().position(|s| s.0 == n);
-        events.iter().filter_map(|e| if let What::Sound(n) = &e.what { named(n) } else { None }).collect()
+        let heard = p.live.heard(&events);
+        let numbers = |v: &audio::Voice| {
+            let [left, right, pitch] = [v.sides[0], v.sides[1], v.pitch].map(|n| n.to_bits() as usize);
+            [v.sound, v.of as usize, left, right, pitch]
+        };
+        std::iter::once(heard[0].len()).chain(heard.iter().flatten().flat_map(numbers)).collect()
     }))
 }
 
@@ -374,12 +377,12 @@ pub extern "C" fn moment() -> u32 {
 }
 
 /// 1 when paused, 2 when muted, 4 when the game can start again, 8 with another computer, 16 when the mouse turns the
-/// player: their sum.
+/// player, 32 when nothing should be heard: their sum.
 #[unsafe(no_mangle)]
 pub extern "C" fn state() -> u32 {
     with(|p| {
         let live = &p.live;
-        let all = [live.paused, live.muted, live.can_again(), live.link.is_some(), live.steers()];
+        let all = [live.paused, live.muted, live.can_again(), live.link.is_some(), live.steers(), live.quiet()];
         all.iter().rev().fold(0, |sum, is| sum * 2 + u32::from(*is))
     })
 }

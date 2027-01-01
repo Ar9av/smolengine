@@ -1,9 +1,10 @@
-//! Says which rule changed a value, and when.
+//! Plays again to say which rule changed a value, and when, or what each rule costs.
 
 use crate::play::Inputs;
-use crate::rules::Watch;
+use crate::rules::{Cost, Watch};
 use crate::run::{Play, question};
 use crate::world::Game;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// The most lines for one value.
@@ -71,5 +72,38 @@ pub fn why(game: &Rc<Game>, play: &Play, ticks: u32, text: &str) -> Result<Vec<S
         lines.splice(half..half + hidden, [format!("why {text}: and {hidden} more changes here")]);
     }
     out.extend(lines);
+    Ok(out)
+}
+
+/// Plays again for `ticks` ticks and counts script steps, which are the same on every computer.
+pub fn cost(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec<String>> {
+    let input = Inputs::of(game, &play.input)?;
+    let sim = play.begin(game)?;
+    sim.shared.costs.replace(Some(BTreeMap::new()));
+    let (mut most, mut stopped) = ([0; 3], None);
+    while sim.world().tick < ticks && sim.world().over.is_none() && stopped.is_none() {
+        let keys = input.keys(sim.world().tick);
+        stopped = sim.step(keys).err();
+        let w = sim.world();
+        let now = [w.things.iter().count(), w.physics.0.bodies.len(), w.joints()];
+        most.iter_mut().zip(now).for_each(|(m, n)| *m = n.max(*m));
+    }
+    let limit = game.budget.script;
+    let mut all: Vec<(String, Cost)> = sim.shared.costs.take().unwrap_or_default().into_iter().collect();
+    all.sort_by_key(|(_, c)| std::cmp::Reverse((c.worst, c.steps)));
+    let wide = all.iter().take(MOST_LINES).map(|(name, _)| name.chars().count()).max().unwrap_or(0).max(4);
+    let mut out = vec![format!("cost: {:wide$} {:>8} {:>10} {:>11} {:>7}", "rule", "runs", "steps", "worst tick", "limit")];
+    for (name, c) in all.iter().take(MOST_LINES) {
+        let part = c.worst as f64 * 100.0 / limit as f64;
+        out.push(format!("cost: {name:wide$} {:>8} {:>10} {:>11} {part:>6.1}%", c.runs, c.steps, c.worst));
+    }
+    if all.len() > MOST_LINES {
+        out.push(format!("cost: and {} more rules that use less", all.len() - MOST_LINES));
+    }
+    let [things, bodies, joints] = most;
+    out.push(format!(
+        "cost: at most {things} things, {bodies} bodies and {joints} joints; rules may use {limit} steps in one tick"
+    ));
+    out.extend(stopped.map(|e| format!("cost: stopped by a mistake: {e}")));
     Ok(out)
 }

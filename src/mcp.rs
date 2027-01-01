@@ -51,6 +51,7 @@ fn tools() -> Json {
             "vary": { "type": "object", "additionalProperties": { "type": "array" },
                 "description": "Play with other values and compare, like {\"player.jump\": [1.2, 1.6], \"seed\": [1, 2, 3]}" },
             "feel": yes("Say how late keys are seen, and what happens without sound or effect"),
+            "cost": yes("Say how many script steps each rule takes"),
             "level": text("Start in this level"),
             "seed": whole("For random()"),
             "ticks": whole("The most to run; 60 are a second") } } }
@@ -107,10 +108,10 @@ fn typed(tool: &str, a: &Json) -> Result<Vec<String>, String> {
                 let changes = v.as_object().ok_or("vary must be like {\"player.jump\": [1.2, 1.6]}")?;
                 changes.iter().for_each(|(k, v)| option(format!("{k}={}", if v.is_array() { v.clone() } else { json!([v]) })));
             }
-            "labels" | "feel" | "film" if !v.is_boolean() => return Err(format!("{name} must be true or false")),
+            "labels" | "feel" | "cost" | "film" if !v.is_boolean() => return Err(format!("{name} must be true or false")),
             "film" if v == true => option("film.png".into()),
-            "labels" | "feel" if v == true => out.push(format!("--{name}")),
-            "labels" | "feel" | "film" => {}
+            "labels" | "feel" | "cost" if v == true => out.push(format!("--{name}")),
+            "labels" | "feel" | "cost" | "film" => {}
             _ => option(plain(v)),
         }
     }

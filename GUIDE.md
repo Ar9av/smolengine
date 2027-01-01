@@ -76,7 +76,7 @@ Every thing has: `kind` (its name), `x y z`, `vx vy vz` (speed, units per second
 | `count("bat")`, `all("bat")` | a number, a list: `for b in all("bat") { ... }` |
 | `nearest(me, "bat")` | the closest one, or `()` if there is none |
 | `distance(me, other)` | between their centres |
-| `sound("ping")`, `burst(me)` | a sound, a puff of sparks |
+| `sound(me, "ping")`, `burst(me)` | a sound from there, sparks |
 | `win("why")`, `lose("why")` | the tick finishes, the game stops and shows this |
 | `level("cave")` | goes there after this tick; `g` keeps its values |
 | `tick()`, `random()` | ticks since the start; a number from 0 to 1 |
