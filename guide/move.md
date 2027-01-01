@@ -50,7 +50,7 @@ fn guard_tick(g, me) {
 }
 ```
 
-To ask whether a guard sees the player: `let seen = ray(me, p.x - me.x, p.y - me.y, p.z - me.z); if seen != () && seen.kind == "player" { ... }`.
+`sees(me, p)` is true when nothing solid is between them, `sees(me, p, 90)` only within 90 degrees around where `me` looks.
 
 ## Going somewhere
 
@@ -64,7 +64,31 @@ fn lift_tick(g, me) {
 ```
 
 - `seek(me, other, 3)` walks toward a thing at that speed on every tick, turns to it, and leaves `vy` alone. It does not go around walls.
+- `route(me, other, 3)` does: it finds a way around walls, up ramps and steps, through doors and under bridges, and never walks off a ledge. For a `character` or a `moving` thing, on every tick. `false` means there is no way, and it goes as near as it can.
 - `toward(me.x, 5, 0.1)` gives a number that is 0.1 nearer to 5, and never past it: `g.heat = toward(g.heat, 0, 0.01);`
+
+## Remembering and waiting
+
+A field can also hold `null`, for a thing, or a list: `"fields": { "prey": null, "bag": [] }`. A thing that is removed later becomes `()` by itself. A list holds up to 200 values: `me.bag.push("key")`, `me.bag.contains("key")`, `me.bag.len()`.
+
+- `after(me, 2, "wake")` runs `fn guard_wake(g, me)` once, two seconds later, unless the guard is gone by then.
+- `every(0.5)` is true on one tick each half second, the same for all.
+
+A guard that sees the player, follows through the maze, and gives up three seconds after it lost sight:
+
+```
+fn guard_tick(g, me) {
+  let p = nearest(me, "player");
+  if p == () { return; }
+  if sees(me, p, 120) { me.prey = p; me.lost = 0; }
+  if me.prey == () { return; }
+  route(me, me.prey, 3);
+  if every(1) { me.lost += 1; }
+  if me.lost > 3 { me.prey = (); after(me, 1, "turn"); }
+}
+
+fn guard_turn(g, me) { me.turn += 180; }
+```
 
 ## Lifts
 

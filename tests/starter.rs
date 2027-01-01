@@ -117,7 +117,7 @@ fn the_report_tells_where_the_keys_took_the_player() {
 fn the_rules_in_the_other_guides_are_right() {
     let json = include_str!("../GUIDE.md").split("```json").nth(1).unwrap().split("```").next().unwrap();
     let extra = r#""kinds": { "eye": {}, "spring": { "shape": "box 1 1 1", "body": "trigger" },
-        "guard": { "shape": "box 1 1 1", "body": "moving", "fields": { "speed": 2 } },
+        "guard": { "shape": "box 1 1 1", "body": "moving", "fields": { "speed": 2, "prey": null, "lost": 0 } },
         "lift": { "shape": "box 1 1 1", "body": "moving", "fields": { "up": false } },"#;
     let json =
         json.replacen(r#""kinds": {"#, extra, 1).replacen(r#""speed": 5,"#, r#""speed": 5, "hopping": false, "stood": true,"#, 1);
@@ -129,7 +129,7 @@ fn the_rules_in_the_other_guides_are_right() {
             found += 1;
         }
     }
-    assert_eq!(found, 6);
+    assert_eq!(found, 7);
 }
 
 #[test]

@@ -20,3 +20,18 @@ fn wall_tick(g, me) {
     shatter(me, "brick");
   }
 }
+
+fn hunter_start(g, me) { after(me, 1.5, "wake"); }
+
+fn hunter_wake(g, me) {
+  me.woke += 1;
+  me.prey = nearest(me, "crate");
+  after(me, 4, "wake");
+}
+
+fn hunter_tick(g, me) {
+  if me.prey == () { return; }
+  route(me, me.prey, 5);
+  if distance(me, me.prey) < 1.5 && sees(me, me.prey) { me.met.push(me.prey); me.prey = (); }
+  if every(0.5) && me.met.len() > 1 { me.met.remove(0); }
+}

@@ -16,6 +16,7 @@
     "wall": { "shape": "box 4 3 1", "color": "#aa6644", "body": "fixed" },
     "brick": { "shape": "box 1 .5 1", "color": "#aa6644", "body": "dynamic" },
     "crate": { "shape": "box 1 1 1", "color": "#b08a5a", "body": "dynamic" },
+    "hunter": { "shape": "capsule .4 1.6", "color": "#dd3377", "body": "character", "fields": { "prey": null, "met": [], "woke": 0 } },
     "tree": { "shape": "cylinder .4 6", "color": "#3c6b35", "body": "fixed" }
   },
   "levels": { "one": [
@@ -26,6 +27,7 @@
     { "kind": "lake", "at": [60, -2, 60] },
     { "kind": "crate", "at": [55, 3, 55] }, { "kind": "crate", "at": [58, 4, 60] },
     { "kind": "crate", "at": [3, 14] }, { "kind": "crate", "at": [4, 18] },
+    { "kind": "hunter", "at": [-30, -20] }, { "kind": "hunter", "at": [8, 30] },
     { "kind": "tree", "scatter": 300, "apart": 4 }
   ] }
 }

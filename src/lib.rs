@@ -26,6 +26,7 @@ pub mod play;
 /// The browser has its own few lines for this, in web/player.js.
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod render;
+pub mod route;
 pub mod rules;
 pub mod run;
 pub mod sim;

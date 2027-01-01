@@ -4,7 +4,7 @@ use crate::figure::{self, Bones, Clip, Figure};
 use crate::forces;
 use crate::land::{self, Land};
 use crate::mesh::{self, Mesh};
-use crate::rules::LONGEST_FIELD;
+use crate::rules::{LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{MOST_THINGS, Rng};
 use crate::texture::{self, Texture};
 use crate::{audio, model};
@@ -22,6 +22,9 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Text(String),
+    /// Another thing, by its id.
+    Thing(Option<u32>),
+    List(Vec<Value>),
 }
 
 impl Value {
@@ -30,6 +33,8 @@ impl Value {
             Self::Bool(_) => "true or false",
             Self::Int(_) | Self::Float(_) => "a number",
             Self::Text(_) => "text",
+            Self::Thing(_) => "a thing",
+            Self::List(_) => "a list",
         }
     }
 
@@ -43,8 +48,11 @@ impl Value {
     pub fn accepts(&self, new: &Self) -> Result<(), String> {
         if self.type_name() == new.type_name() {
             Ok(())
+        } else if let Self::Thing(Some(_)) = new {
+            Err(format!("it holds {}, not a thing: declare it as null to keep one", self.type_name()))
         } else {
-            Err(format!("it holds {}, not {}", self.type_name(), new.type_name()))
+            let new = if *new == Self::Thing(None) { "nothing" } else { new.type_name() };
+            Err(format!("it holds {}, not {new}", self.type_name()))
         }
     }
 }
@@ -56,6 +64,9 @@ impl Display for Value {
             Self::Int(v) => write!(f, "{v}"),
             Self::Float(v) => write!(f, "{}", (v * 100.0).round() / 100.0),
             Self::Text(v) => write!(f, "{v}"),
+            // Not which one: its number means nothing to anybody.
+            Self::Thing(v) => write!(f, "{}", if v.is_some() { "a thing" } else { "nothing" }),
+            Self::List(all) => all.iter().enumerate().try_for_each(|(i, v)| write!(f, "{}{v}", if i > 0 { ", " } else { "" })),
         }
     }
 }
@@ -668,8 +679,17 @@ impl Reader {
                 Value::Text(s.clone())
             }
             Json::Number(n) => n.as_i64().map_or_else(|| Value::Float(n.as_f64().unwrap_or(0.0)), Value::Int),
+            Json::Null => Value::Thing(None),
+            Json::Array(all) if all.len() <= LONGEST_LIST && !all.iter().any(|v| v.is_array() || v.is_object()) => {
+                Value::List(all.iter().map(|v| self.value(at, v)).collect())
+            }
             _ => {
-                self.say(at, "a field holds a number, text, or true or false");
+                self.say(
+                    at,
+                    format!(
+                        "a field holds a number, text, true or false, null (for a thing), or a list of up to {LONGEST_LIST} of them"
+                    ),
+                );
                 Value::Int(0)
             }
         }

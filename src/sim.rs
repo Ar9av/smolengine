@@ -6,6 +6,7 @@ use crate::forces::Car;
 use crate::land::{self, Land};
 use crate::mesh;
 use crate::play::Keys;
+use crate::route::Way;
 use crate::rules::{Rules, Shared};
 use crate::world::{Body, Game, Paint, Value, View, linear};
 use rapier3d::parry::query::{
@@ -277,6 +278,8 @@ pub struct Thing {
     pub motion: Motion,
     /// If it looks different from its kind.
     pub paint: Option<Paint>,
+    /// The way it is on, if it goes somewhere with `route`.
+    pub(crate) way: Option<Way>,
     /// The pedals and the steering wheel, for this tick.
     pub(crate) drive: Option<[f32; 2]>,
     pub(crate) body: Option<RigidBodyHandle>,
@@ -345,6 +348,10 @@ pub struct World {
     next_id: u32,
     /// The ids of all hills.
     lands: Vec<u32>,
+    /// What `after` put off: when, for which thing, and the name of the rule.
+    pub(crate) later: Vec<(u32, u32, String)>,
+    /// The tick, and the places looked at in it to find ways.
+    pub(crate) searched: (u32, usize),
     pub(crate) cars: Vec<Car>,
     pub(crate) physics: Physics,
 }
@@ -368,6 +375,8 @@ impl World {
             show: Show::default(),
             next_id: 1,
             lands: Vec::new(),
+            later: Vec::new(),
+            searched: (0, 0),
             cars: Vec::new(),
             physics: Physics(PhysicsWorld::default()),
         };
@@ -379,6 +388,7 @@ impl World {
     fn enter(&mut self, game: &Game, shapes: &Shapes, level: usize) -> Result<(), String> {
         self.things.clear();
         self.lands.clear();
+        self.later.clear();
         self.cars.clear();
         self.show.turn = None;
         self.show.bursts.clear();
@@ -427,6 +437,7 @@ impl World {
             squash: None,
             motion: Motion::new(id, turn, game.kinds[kind].figure.as_ref()),
             paint: None,
+            way: None,
             drive: None,
             body: None,
             told: None,
@@ -863,6 +874,9 @@ impl World {
         if self.joints() > 0 {
             b.extend(format!("{} joints", self.joints()).bytes());
         }
+        if !self.later.is_empty() {
+            b.extend(format!("{:?}", self.later).bytes());
+        }
         let mut h = hash(&b);
         for t in &self.things {
             // One thing at a time, because all their texts together can be large.
@@ -876,6 +890,9 @@ impl World {
             b.extend(format!("{} {} {:?} {jump:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
             if let Some(g) = &t.glide {
                 b.extend(format!("{g:?}").bytes());
+            }
+            if let Some(w) = &t.way {
+                b.extend(format!("{} {:?}", w.made, w.points.first()).bytes());
             }
             // Rules can read it, so it can change what they do.
             if let Some(p) = &t.paint {
@@ -946,6 +963,18 @@ impl Sim {
         *s.keys.borrow_mut() = keys;
         s.steps.set(0);
         let alive = |i: usize| s.world.borrow().things.get(i).is_some_and(|t| t.alive);
+        let due = {
+            let w = &mut *s.world.borrow_mut();
+            let (due, still): (Vec<_>, Vec<_>) = std::mem::take(&mut w.later).into_iter().partition(|l| l.0 <= w.tick);
+            w.later = still;
+            due
+        };
+        for (_, id, name) in due {
+            let i = s.world.borrow().find(id);
+            if let Some(i) = i {
+                self.rules.later(i, &name)?;
+            }
+        }
         let mut i = 0;
         // The list can grow while this runs, so that a thing made now also starts now.
         while i < s.world.borrow().things.len() {

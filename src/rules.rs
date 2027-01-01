@@ -16,7 +16,11 @@ pub const ENDLESS: u64 = 500_000;
 const LONGEST_TEXT: usize = 10_000;
 /// Letters in a field of a thing. There can be thousands of things.
 pub const LONGEST_FIELD: usize = 1_000;
-const LONGEST_LIST: usize = 10_000;
+const LONGEST_ARRAY: usize = 10_000;
+/// What a list in a field holds.
+pub const LONGEST_LIST: usize = 200;
+/// What can wait for `after`.
+const MOST_LATER: usize = 10_000;
 /// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
 pub const MOST_EVENTS: usize = 50_000;
 pub const EVENTS: [&str; 3] = ["start", "tick", "touch"];
@@ -47,6 +51,8 @@ pub struct Shared {
     /// Script steps so far in this tick.
     pub steps: Cell<u64>,
     call: Cell<u64>,
+    /// A question is asked, which must not change anything.
+    asking: Cell<bool>,
     pub watch: RefCell<Option<Watch>>,
 }
 
@@ -60,6 +66,7 @@ impl Shared {
             events: Vec::new().into(),
             steps: 0.into(),
             call: 0.into(),
+            asking: false.into(),
             watch: None.into(),
         })
     }
@@ -94,8 +101,11 @@ impl Shared {
     }
 }
 
-fn to_script(v: &Value) -> Dynamic {
+fn to_script(v: &Value, w: &World) -> Dynamic {
     match v {
+        // Gone is the same as none.
+        Value::Thing(id) => id.and_then(|id| w.find(id)).map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))),
+        Value::List(all) => all.iter().map(|v| to_script(v, w)).collect::<rhai::Array>().into(),
         Value::Bool(v) => (*v).into(),
         Value::Int(v) => (*v).into(),
         Value::Float(v) => (*v).into(),
@@ -103,7 +113,7 @@ fn to_script(v: &Value) -> Dynamic {
     }
 }
 
-fn from_script(v: &Dynamic) -> Result<Value, String> {
+fn from_script(v: &Dynamic, w: &World) -> Result<Value, String> {
     if let Ok(v) = v.as_int() {
         Ok(Value::Int(v))
     } else if v.is_float() {
@@ -112,15 +122,17 @@ fn from_script(v: &Dynamic) -> Result<Value, String> {
         Ok(Value::Bool(v))
     } else if let Ok(v) = v.as_immutable_string_ref() {
         Ok(Value::Text(v.to_string()))
+    } else if let Some(me) = v.clone().try_cast::<Me>() {
+        Ok(Value::Thing(w.things.get(me.0).filter(|t| t.alive).map(|t| t.id)))
+    } else if v.is_unit() {
+        Ok(Value::Thing(None))
+    } else if let Ok(all) = v.as_array_ref() {
+        if all.len() > LONGEST_LIST || all.iter().any(Dynamic::is_array) {
+            return Err(format!("a list in a field holds up to {LONGEST_LIST} values, and no other lists"));
+        }
+        all.iter().map(|v| from_script(v, w)).collect::<Result<_, _>>().map(Value::List)
     } else {
-        let what = if v.is::<Me>() {
-            "a thing (find it again with nearest or all)"
-        } else if v.is_unit() {
-            "nothing"
-        } else {
-            v.type_name()
-        };
-        Err(format!("a field holds a number, text, or true or false, not {what}"))
+        Err(format!("a field holds a number, text, true or false, a thing, or a list, not {}", v.type_name()))
     }
 }
 
@@ -145,11 +157,18 @@ fn within(what: &str, v: &Dynamic, from: f32, to: f32) -> Result<f32, String> {
     if (from..=to).contains(&n) { Ok(n) } else { Err(format!("{what} takes a number from {from} to {to}, not {n}")) }
 }
 
-fn set(slot: &mut Value, name: &str, v: &Dynamic, longest: usize) -> Res<()> {
-    let new = from_script(v).and_then(|new| slot.accepts(&new).map(|()| new)).and_then(|new| match &new {
-        Value::Text(t) if t.chars().count() > longest => {
-            Err(format!("it has {} letters, and a thing's field holds up to {longest}", t.chars().count()))
-        }
+/// How many letters it holds.
+fn letters(v: &Value) -> usize {
+    match v {
+        Value::Text(t) => t.chars().count(),
+        Value::List(all) => all.iter().map(letters).sum(),
+        _ => 0,
+    }
+}
+
+fn set(slot: &mut Value, name: &str, new: Result<Value, String>, longest: usize) -> Res<()> {
+    let new = new.and_then(|new| slot.accepts(&new).map(|()| new)).and_then(|new| match &new {
+        v if letters(v) > longest => Err(format!("it has {} letters, and a thing's field holds up to {longest}", letters(v))),
         _ => Ok(new),
     });
     *slot = new.map_err(|e| format!("cannot set \"{name}\": {e}"))?.like(slot);
@@ -202,7 +221,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.set_strict_variables(true).set_fail_on_invalid_map_property(true).disable_symbol("eval");
     // Small servers have little memory, and the language's own limits differ between test and release builds.
     e.set_max_call_levels(32).set_max_expr_depths(64, 32);
-    e.set_max_string_size(LONGEST_TEXT).set_max_array_size(LONGEST_LIST).set_max_map_size(LONGEST_LIST);
+    e.set_max_string_size(LONGEST_TEXT).set_max_array_size(LONGEST_ARRAY).set_max_map_size(LONGEST_ARRAY);
     // One that holds itself twice, again and again, fills any memory in a few steps.
     e.disable_symbol("curry");
     // Reachable by name as text, past the check of the rules.
@@ -327,10 +346,15 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let t = &c.world.borrow().things[m.0];
         let kind = &c.game.kinds[t.kind];
         let i = kind.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing(kind, &name))?;
-        Ok(to_script(&t.fields[i]))
+        Ok(to_script(&t.fields[i], &c.world.borrow()))
     });
     let c = s.clone();
     e.register_indexer_set(move |m: &mut Me, name: ImmutableString, v: Dynamic| -> Res<()> {
+        // `player.bag.len()` writes the bag back, whether it changed or not.
+        if c.asking.get() {
+            return Ok(());
+        }
+        let new = from_script(&v, &c.world.borrow());
         let t = &mut c.world.borrow_mut().things[m.0];
         let kind = &c.game.kinds[t.kind];
         if BUILT_IN.contains(&name.as_str()) {
@@ -342,17 +366,18 @@ fn engine(s: &Rc<Shared>) -> Engine {
             return Err(format!("\"{name}\" {how}").into());
         }
         let i = kind.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing(kind, &name))?;
-        set(&mut t.fields[i], &name, &v, LONGEST_FIELD)
+        set(&mut t.fields[i], &name, new, LONGEST_FIELD)
     });
     let c = s.clone();
     e.register_indexer_get(move |_: &mut G, name: ImmutableString| -> Res<Dynamic> {
         let i = c.game.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing_game(&c.game, &name))?;
-        Ok(to_script(&c.world.borrow().game[i]))
+        Ok(to_script(&c.world.borrow().game[i], &c.world.borrow()))
     });
     let c = s.clone();
     e.register_indexer_set(move |_: &mut G, name: ImmutableString, v: Dynamic| -> Res<()> {
         let i = c.game.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing_game(&c.game, &name))?;
-        set(&mut c.world.borrow_mut().game[i], &name, &v, LONGEST_TEXT)
+        let new = from_script(&v, &c.world.borrow());
+        set(&mut c.world.borrow_mut().game[i], &name, new, LONGEST_TEXT)
     });
 
     let action = |s: &Shared, name: &str| -> Res<()> {
@@ -557,16 +582,48 @@ fn engine(s: &Rc<Shared>) -> Engine {
         if kind.body == Body::Fixed {
             return Err(format!("{} cannot move: its body is \"fixed\"", kind.name).into());
         }
-        let (a, b) = (w.things[m.0].at, w.things[to.0].at);
-        let (x, z) = (b[0] - a[0], b[2] - a[2]);
-        let far = libm::hypotf(x, z);
-        // Not past it, or it would shake to and fro there.
-        let speed = if far > 0.001 { speed.min(far * TICKS_PER_SECOND as f32) / far } else { 0.0 };
-        let t = &mut w.things[m.0];
-        (t.vel[0], t.vel[2]) = (x * speed, z * speed);
-        if far > 0.001 && kind.body != Body::Dynamic {
-            t.turn = libm::atan2f(x, z).to_degrees();
+        let to = w.things[to.0].at;
+        w.head(&c.game, m.0, to, speed);
+        Ok(())
+    });
+    let c = s.clone();
+    e.register_fn("route", move |m: Me, to: Me, speed: Dynamic| -> Res<bool> {
+        let speed = within("route", &speed, 0.0, 1000.0)?;
+        let mut w = c.world.borrow_mut();
+        let kind = &c.game.kinds[w.things[m.0].kind];
+        if !matches!(kind.body, Body::Character | Body::Moving) {
+            return Err(format!("route needs the body \"character\" or \"moving\", and {} has another", kind.name).into());
         }
+        let (found, looked) = w.route(&c.game, &c.shapes, m.0, to.0, speed);
+        c.steps.set(c.steps.get() + looked as u64 * 5);
+        Ok(found)
+    });
+    let sees = |c: &Shared, m: Me, to: Me, degrees: f32| {
+        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64);
+        c.world.borrow().sees(&c.game, &c.shapes, m.0, to.0, degrees)
+    };
+    let c = s.clone();
+    e.register_fn("sees", move |m: Me, to: Me| sees(&c, m, to, 360.0));
+    let c = s.clone();
+    e.register_fn("sees", move |m: Me, to: Me, degrees: Dynamic| -> Res<bool> {
+        Ok(sees(&c, m, to, within("sees", &degrees, 1.0, 360.0)?))
+    });
+    let ticks = |what: &str, v: &Dynamic| -> Res<u32> {
+        Ok((within(what, v, 0.01, 36000.0)? * TICKS_PER_SECOND as f32).round().max(1.0) as u32)
+    };
+    let c = s.clone();
+    e.register_fn("every", move |seconds: Dynamic| -> Res<bool> {
+        Ok(c.world.borrow().tick.is_multiple_of(ticks("every", &seconds)?))
+    });
+    let c = s.clone();
+    e.register_fn("after", move |m: Me, seconds: Dynamic, rule: &str| -> Res<()> {
+        let ticks = ticks("after", &seconds)?;
+        let mut w = c.world.borrow_mut();
+        if w.later.len() >= MOST_LATER {
+            return Err(format!("{MOST_LATER} rules already wait for their time: call after() once, not on every tick").into());
+        }
+        let new = (w.tick + ticks, w.things[m.0].id, rule.chars().take(100).collect());
+        w.later.push(new);
         Ok(())
     });
     e.register_fn("toward", |from: Dynamic, to: Dynamic, step: Dynamic| -> Res<f64> {
@@ -678,7 +735,19 @@ impl Rules {
     /// Runs one rule, if the thing's kind has it.
     pub fn call(&self, event: usize, me: usize, other: Option<usize>) -> Result<(), String> {
         let kind = self.shared.world.borrow().things[me].kind;
-        let Some(name) = &self.hooks[kind][event] else { return Ok(()) };
+        self.hooks[kind][event].as_ref().map_or(Ok(()), |name| self.run(name, me, other))
+    }
+
+    /// Runs what `after` put off.
+    pub fn later(&self, me: usize, rule: &str) -> Result<(), String> {
+        let name = format!("{}_{rule}", self.shared.game.kinds[self.shared.world.borrow().things[me].kind].name);
+        if !self.ast.iter_fn_def().any(|f| f.name == name.as_str() && f.params.len() == 2) {
+            return Err(format!("game.rhai: after(me, ..., \"{rule}\") needs the rule fn {name}(g, me)"));
+        }
+        self.run(&name, me, None)
+    }
+
+    fn run(&self, name: &str, me: usize, other: Option<usize>) -> Result<(), String> {
         let options = CallFnOptions::new().eval_ast(false);
         let scope = &mut Scope::new();
         let result = match other {
@@ -693,7 +762,7 @@ impl Rules {
                 format!("{} at {}", self.shared.game.kinds[t.kind].name, crate::describe::point(t.at))
             };
             // Not where it is, or one that moves would seem to be another one on each tick.
-            other.map_or_else(|| name.clone(), |o| format!("{name} with {}", show(o)))
+            other.map_or_else(|| name.to_string(), |o| format!("{name} with {}", show(o)))
         });
         result.map(drop).map_err(|e| {
             let (at, text) = explain(*e);
@@ -748,7 +817,8 @@ impl Rules {
             self.shared.game.kind_names().map(|k| (k.to_string(), Role::Kind(self.shared.game.kind(k).unwrap_or(0)))).collect();
         ast.statements().iter().for_each(|s| reading.walk(s, &roles));
         for name in reading.used.iter().filter(|u| {
-            CALLS.iter().any(|c| c.0 == *u) && !["count", "all", "nearest", "distance", "ray", "toward"].contains(&u.as_str())
+            CALLS.iter().any(|c| c.0 == *u)
+                && !["count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees"].contains(&u.as_str())
         }) {
             reading.out.push(format!("{name}() is for rules, a question can only look"));
         }
@@ -764,7 +834,9 @@ impl Rules {
     /// The value of a question now. The error is `GONE` when it asks about a thing that is not there.
     pub fn answer(&self, question: &AST) -> Result<Dynamic, String> {
         self.shared.steps.set(0);
+        self.shared.asking.set(true);
         let answer = self.engine.eval_ast_with_scope::<Dynamic>(&mut self.names(), question);
+        self.shared.asking.set(false);
         self.shared.call.set(0);
         answer
             .map_err(|e| explain(*e).1)
@@ -810,7 +882,7 @@ impl Rules {
             scope.push_dynamic(kind, w.alive(i).next().map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))));
         }
         for ((name, _), v) in game.fields.iter().zip(&w.game) {
-            scope.push_dynamic(name.as_str(), to_script(v));
+            scope.push_dynamic(name.as_str(), to_script(v, &w));
         }
         scope.push("won", w.over == Some(Over::Won));
         scope.push("lost", if let Some(Over::Lost(why)) = &w.over { why.clone() } else { String::new() });
@@ -868,12 +940,14 @@ enum Names {
     Level,
     /// A movement of the thing before it.
     Move,
+    /// What follows the kind in the name of a rule.
+    Rule,
     Any,
 }
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 36] = [
+const CALLS: [(&str, &str, &[Names]); 40] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -897,6 +971,10 @@ const CALLS: [(&str, &str, &[Names]); 36] = [
     ("shake", "shake(0.3)", &[Any]),
     ("glide", "glide(me, x, y, z, 1.5)", &[Any, Any, Any, Any, Any]),
     ("seek", "seek(me, other, 3)", &[Any, Any, Any]),
+    ("route", "route(me, other, 3)", &[Any, Any, Any]),
+    ("sees", "sees(me, other, 90)", &[Any, Any, Any]),
+    ("every", "every(0.5)", &[Any]),
+    ("after", "after(me, 2, \"explode\")", &[Any, Any, Names::Rule]),
     ("toward", "toward(me.x, 5, 0.1)", &[Any, Any, Any]),
     ("remove", "remove(me)", &[Any]),
     ("create", "create(\"bat\", x, y, z)", &[Names::Kind, Any, Any, Any]),
@@ -1163,7 +1241,7 @@ impl Reading<'_> {
             return;
         };
         // These can also be called with one value less, and a joint without a place.
-        let shorter = ["look", "win", "act"].contains(&name) && given + 1 == args.len() || name == "join" && given == 3;
+        let shorter = ["look", "win", "act", "sees"].contains(&name) && given + 1 == args.len() || name == "join" && given == 3;
         if args.len() != given && !shorter {
             // Lists have their own `remove` and `all`, which take more.
             if !in_language(name) || given < args.len() {
@@ -1189,6 +1267,16 @@ impl Reading<'_> {
             Names::Move => {
                 let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.0.as_str());
                 ("movement", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())
+            }
+            Names::Rule => {
+                let all: Vec<String> =
+                    g.kind_names().map(|k| format!("{k}_{text}")).filter(|n| self.functions.contains_key(n)).collect();
+                if all.is_empty() {
+                    let kind = g.kind_names().next().unwrap_or("bomb");
+                    self.out.push(line(at, format!("no rule has this name: write one like fn {kind}_{text}(g, me)")));
+                }
+                self.used.extend(all);
+                return;
             }
             Level => ("level", g.levels.iter().map(|l| l.0.as_str()).collect()),
         };
