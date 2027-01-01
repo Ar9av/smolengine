@@ -847,10 +847,9 @@ fn spot(pixel: vec2i) -> vec3f {
   return p.xyz / p.w;
 }
 
-// At the edge of the picture one of them has no length, and says nothing.
-fn shorter(a: vec3f, b: vec3f) -> vec3f {
-  let long = vec2f(dot(a, a), dot(b, b));
-  return select(b, a, long.y == 0.0 || (long.x > 0.0 && long.x < long.y));
+// At the edge of the picture there is only one of them.
+fn shorter(a: vec3f, b: vec3f, no_a: bool, no_b: bool) -> vec3f {
+  return select(b, a, no_b || (!no_a && dot(a, a) < dot(b, b)));
 }
 
 // How much sunlit air is between the eye and a place, where there is fog: trees and walls leave dark stripes in it.
@@ -882,8 +881,9 @@ fn shafts(to: vec3f, pixel: vec2f) -> f32 {
   let air = shafts(-to_eye, in.at.xy);
   if (textureLoad(deep, at, 0).x >= 1.0) { return vec4f(1.0, far, air, 1.0); }
   // The nearer neighbor lies on the same surface.
-  let dx = shorter(here - spot(at - vec2i(1, 0)), spot(at + vec2i(1, 0)) - here);
-  let dy = shorter(here - spot(at - vec2i(0, 1)), spot(at + vec2i(0, 1)) - here);
+  let last = vec2i(textureDimensions(deep)) - 1;
+  let dx = shorter(here - spot(at - vec2i(1, 0)), spot(at + vec2i(1, 0)) - here, at.x == 0, at.x == last.x);
+  let dy = shorter(here - spot(at - vec2i(0, 1)), spot(at + vec2i(0, 1)) - here, at.y == 0, at.y == last.y);
   let flat = cross(dx, dy);
   let across = select(flat, to_eye, dot(flat, flat) == 0.0);
   let n = normalize(across) * sign(dot(across, to_eye));

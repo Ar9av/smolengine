@@ -102,7 +102,7 @@ pub fn patch() -> Mesh {
 }
 
 /// From 0 to 1, for a corner of the grid.
-fn chance(seed: u32, x: i32, z: i32) -> f32 {
+pub(crate) fn chance(seed: u32, x: i32, z: i32) -> f32 {
     let mut h = seed.wrapping_mul(0x9e37_79b1) ^ (x as u32).wrapping_mul(0x27d4_eb2d) ^ (z as u32).wrapping_mul(0x1656_67b1);
     h = (h ^ h >> 15).wrapping_mul(0x85eb_ca6b);
     h = (h ^ h >> 13).wrapping_mul(0xc2b2_ae35);

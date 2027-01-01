@@ -8,6 +8,7 @@ use crate::land::Maps;
 use crate::mesh;
 use crate::puffs;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
+use crate::sow::SHRINKS;
 use crate::text::{Flat, HIGH, wrap};
 use crate::texture::{Layers, MOST};
 use crate::things::Square;
@@ -409,6 +410,13 @@ impl Picture {
         // Where each thing is in `things`, for the shadows of lamps.
         let placed = RefCell::new(BTreeMap::new());
         let shady = globals.lights.iter().any(|l| l[7] > 0.0);
+        // What grows on wide hills is only there around the players.
+        let sown: Vec<usize> = game.sown.get(w.level).into_iter().flatten().map(|s| s.like.kind).collect();
+        let grown = |t: &Thing| {
+            let far = || (Vec3::from(t.at) - eye).length();
+            let [from, to] = SHRINKS;
+            if sown.contains(&t.kind) { ((to - far()) / (to - from)).clamp(0.0, 1.0) } else { 1.0 }
+        };
         // Things of one kind mostly have the same color.
         let mut known = (0, linear(0));
         let mut add = |things: &mut Vec<f32>, t: &Thing| {
@@ -417,6 +425,7 @@ impl Picture {
             }
             let p = paint(game, t);
             let [glow, _, _, size, opacity, arc] = p.looks;
+            let size = size * grown(t);
             let [wide, high] = squashed(t, now);
             let flash = t.flash.filter(|f| now < f + FLASH).map_or(0.0, |f| 1.0 - (now - f) as f32 / FLASH as f32);
             if known.0 != p.color {
@@ -488,6 +497,7 @@ impl Picture {
                 .filter(|t| t.alive && !(game.look.view == View::Eyes && me.is_some_and(|me| me.id == t.id)))
             {
                 let [.., size, opacity, _] = paint(game, t).looks;
+                let size = size * grown(t);
                 let large = seen.as_ref().map_or(Some((1.0, IN_ALL)), |s| s.size(t.at.into(), radius * size));
                 if opacity < 1.0 || covers(t) {
                     seen_through.extend(large.map(|_| t));

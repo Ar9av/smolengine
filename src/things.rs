@@ -68,6 +68,15 @@ fn square(t: &Thing) -> (u32, i32, i32) {
     (t.kind as u32, (t.at[0] / SQUARE).floor() as i32, (t.at[2] / SQUARE).floor() as i32)
 }
 
+/// Puts one into its square.
+fn lay(squares: &mut Squares, t: &Thing, i: u32) {
+    let (high, size) = (t.at[1], t.paint.map_or(0.0, |p| p.looks[3]));
+    let s = squares.entry(square(t)).or_insert_with(|| Square { all: Vec::new(), low: high, high, size });
+    (s.low, s.high, s.size) = (s.low.min(high), s.high.max(high), s.size.max(size));
+    let n = s.all.partition_point(|n| *n < i);
+    s.all.insert(n, i);
+}
+
 impl Things {
     pub fn push(&mut self, t: Thing) {
         let (i, kinds) = (self.all.len() as u32, Arc::make_mut(&mut self.kinds));
@@ -162,6 +171,13 @@ impl Things {
         self.all[i].calm >= ASLEEP
     }
 
+    /// Lets the newest one sleep from the start.
+    pub fn lay_down(&mut self, i: usize) {
+        self.awake.pop();
+        self.all[i].calm = ASLEEP;
+        lay(Arc::make_mut(&mut self.squares), &self.all[i], i as u32);
+    }
+
     /// At the end of a tick: nothing will happen to those that are `idle` until somebody writes to them.
     pub fn rest(&mut self, idle: impl Fn(&Thing) -> bool) {
         let all = &mut self.all;
@@ -172,12 +188,7 @@ impl Things {
             if t.calm < ASLEEP {
                 return true;
             }
-            let (high, size) = (t.at[1], t.paint.map_or(0.0, |p| p.looks[3]));
-            let new = || Square { all: Vec::new(), low: high, high, size };
-            let s = Arc::make_mut(squares).entry(square(t)).or_insert_with(new);
-            (s.low, s.high, s.size) = (s.low.min(high), s.high.max(high), s.size.max(size));
-            let n = s.all.partition_point(|n| n < i);
-            s.all.insert(n, *i);
+            lay(Arc::make_mut(squares), t, *i);
             false
         });
     }

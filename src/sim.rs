@@ -9,8 +9,9 @@ use crate::mesh;
 use crate::play::Keys;
 use crate::route::Way;
 use crate::rules::{Rules, Shared};
+use crate::sow::Grown;
 use crate::things::Things;
-use crate::world::{Body, Game, Kind, Paint, Value, linear};
+use crate::world::{Body, Game, Kind, Paint, Place, Value, linear};
 use rapier3d::parry::query::{
     ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, contact, distance,
 };
@@ -311,6 +312,12 @@ impl Thing {
         Pose::from_parts(self.at.into(), rotation)
     }
 
+    /// Whether it is as it was put there.
+    pub(crate) fn is_still(&self, p: &Place) -> bool {
+        let still = self.vel == [0.0; 3] && self.rot.is_none() && self.glide.is_none();
+        still && (self.at, self.turn, self.paint) == (p.at, p.turn, p.paint) && self.fields == p.fields
+    }
+
     /// Whether nothing happens to it unless somebody writes to it. Its tick rule is another question.
     fn idle(&self, k: &Kind) -> bool {
         let still = match k.body {
@@ -386,6 +393,8 @@ pub struct World {
     pub(crate) looked: Cell<u64>,
     /// The squares of wide hills that the physics engine knows.
     tiles: BTreeMap<[usize; 2], ColliderHandle>,
+    /// What grows on them around the players.
+    pub(crate) grown: Grown,
     /// What `after` put off: when, for which thing, and the name of the rule.
     pub(crate) later: Vec<(u32, u32, String)>,
     /// The tick, and the places looked at in it to find ways.
@@ -417,6 +426,7 @@ impl World {
             lands: Vec::new(),
             looked: Cell::new(0),
             tiles: BTreeMap::new(),
+            grown: Grown::default(),
             later: Vec::new(),
             searched: (0, 0),
             cars: Vec::new(),
@@ -431,6 +441,7 @@ impl World {
         self.things.clear();
         self.lands.clear();
         self.tiles.clear();
+        self.grown = Grown::default();
         self.later.clear();
         self.cars.clear();
         (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
@@ -446,12 +457,12 @@ impl World {
             let i = self.add(game, shapes, p.kind, p.at, p.turn, p.fields.clone())?;
             self.things[i].paint = p.paint;
         }
-        Ok(())
+        self.grow(game, shapes)
     }
 
     /// How many things there can be: those of the level, and as many again as rules may make.
     pub(crate) fn most(&self, game: &Game) -> usize {
-        game.levels[self.level].1.len() + MOST_THINGS
+        game.levels[self.level].1.len() + self.grown.many + MOST_THINGS
     }
 
     pub fn add(
@@ -525,6 +536,13 @@ impl World {
             self.add_wheels(game, shapes, i)?;
         }
         Ok(i)
+    }
+
+    /// Lets a new thing sleep at once. Nothing may happen to its kind without a reason.
+    pub(crate) fn lay_down(&mut self, i: usize, fixed: bool) {
+        let t = &mut self.things[i];
+        (t.started, t.told) = (true, fixed.then_some((t.at, t.turn)));
+        self.things.lay_down(i);
     }
 
     /// Returns the kind, or nothing if the thing was already removed.
@@ -1036,6 +1054,9 @@ impl World {
         if !self.later.is_empty() {
             b.extend(format!("{:?}", self.later).bytes());
         }
+        if !self.grown.taken.is_empty() {
+            b.extend(format!("{:?}", self.grown.taken).bytes());
+        }
         let mut h = hash(&b);
         for t in self.things.iter() {
             // One thing at a time, because all their texts together can be large.
@@ -1110,7 +1131,15 @@ impl Sim {
         let shapes = shapes(game);
         let world = World::new(game, &shapes, seed, level).map_err(|e| vec![e])?;
         let shared = Shared::new(game.clone(), shapes, world);
-        Ok(Self { rules: Rules::load(&shared)?, shared })
+        let rules = Rules::load(&shared)?;
+        let busy = |kind: &usize| rules.has(*kind, 0) || rules.has(*kind, 1);
+        if let Some(kind) = game.sown.iter().flatten().map(|s| s.like.kind).find(busy) {
+            let (name, wide) = (&game.kinds[kind].name, land::STORED);
+            return Err(vec![format!(
+                "{name}: what is scattered on hills wider than {wide} comes and goes, so it cannot have a start or tick rule"
+            )]);
+        }
+        Ok(Self { rules, shared })
     }
 
     pub fn world(&self) -> Ref<'_, World> {
@@ -1181,6 +1210,7 @@ impl Sim {
         }
         let mut w = s.world.borrow_mut();
         w.tick += 1;
+        w.grow(&s.game, &s.shapes)?;
         w.things.sweep();
         w.things.rest(|t| t.idle(&s.game.kinds[t.kind]) && !self.rules.has(t.kind, 1));
         let now = w.tick;

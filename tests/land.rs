@@ -221,3 +221,77 @@ fn mistakes_with_wide_hills_are_reported() {
     wrong("hills 50000 100 50000 1", r#"{ "kind": "land", "at": [0, 0, 0] }"#, "40960");
     wrong("hills 5000 100 5000 1", r#"{ "kind": "land", "at": [0, 0, 0] }"#, "the only kind of hills");
 }
+
+#[test]
+fn mistakes_with_wide_forests_are_reported() {
+    let said = |body: &str, scatter: &str, rules: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "wide", "kinds": {{ "land": {{ "shape": "hills 40960 100 40960 1", "body": "fixed" }},
+              "tree": {{ "shape": "box 1 4 1", "body": "{body}" }} }},
+            "levels": {{ "one": [ {{ "kind": "land", "at": [0, 0, 0] }}, {{ "kind": "tree", "scatter": {scatter} }} ] }} }}"#
+        );
+        Game::parse(&json, rules).and_then(|g| Sim::new(&Rc::new(g), 1, 0)).err().unwrap_or_default().join("\n")
+    };
+    for (body, scatter, rules, says) in [
+        ("fixed", "1000000", "", ""),
+        ("fixed", "1000000", "fn tree_touch(g, me, other) { }", ""),
+        ("dynamic", "1000000", "", "only what has the body"),
+        ("fixed", "1000000", "fn tree_tick(g, me) { }", "cannot have a start or tick rule"),
+        ("fixed", "1000000", "fn tree_start(g, me) { }", "cannot have a start or tick rule"),
+        ("fixed", "20000000, \"apart\": 9", "", "so many never find a place"),
+        ("fixed", "20000000, \"in\": [0, 0, 9000, 9000], \"apart\": 1", "", "within 1100 units"),
+        ("fixed", "30000000", "", "scatter"),
+        ("fixed", "1000, \"in\": [22000, 0, 24000, 9]", "", "so many never find a place"),
+    ] {
+        let said = said(body, scatter, rules);
+        assert!(if says.is_empty() { said.is_empty() } else { said.contains(says) }, "{body} {scatter} {rules}: {said}");
+    }
+}
+
+/// On wide hills only what grows near a player is there. Who comes back finds all as it was left.
+#[test]
+fn a_wide_forest_comes_back_as_it_was_left() {
+    let json = r##"{ "smolengine": 1, "name": "wide", "look": { "follow": "bird" }, "game": { "left": 0 },
+        "kinds": { "land": { "shape": "hills 40960 300 40960 5", "body": "fixed" }, "bird": { "shape": "box 1 1 1", "body": "moving" },
+          "tree": { "shape": "cylinder .4 6", "body": "fixed", "fields": { "hurt": 0 } }, "bush": { "shape": "sphere 1", "body": "none" } },
+        "levels": { "one": [ { "kind": "land", "at": [0, 0, 0] }, { "kind": "bird", "at": [-9000, 200, 7000] },
+          { "kind": "tree", "scatter": 2000000, "apart": 8, "size": [0.8, 1.5] }, { "kind": "bush", "scatter": 1000000, "high": [-60, 20] } ] } }"##;
+    let rules = r##"
+        fn bird_tick(g, me) {
+          if tick() == 5 { remove(nearest(me, "tree")); }
+          if tick() == 6 { let t = nearest(me, "tree"); t.hurt = 3; }
+          if tick() == 7 { let b = nearest(me, "bush"); b.color = "#ff0000"; }
+          me.vx = if tick() < 10 || tick() >= 1210 { 0 } else if tick() < 610 { 400 } else { -400 };
+        }"##;
+    let s = Sim::new(&Rc::new(Game::parse(json, rules).unwrap_or_else(|e| panic!("{e:#?}"))), 1, 0).unwrap();
+    // What is near the place where the bird began, and the trees and bushes in all.
+    let near = || {
+        let w = s.world();
+        let here = w.things.iter().filter(|t| t.kind != 0 && (t.at[0] + 9000.0).hypot(t.at[2] - 7000.0) < 900.0);
+        let mut all: Vec<String> =
+            here.map(|t| format!("{} {:?} {} {:?} {:?}", t.kind, t.at, t.turn, t.fields, t.paint)).collect();
+        all.sort();
+        (all, w.things.len())
+    };
+    let first = near();
+    run(&s, "", 10);
+    let left = near();
+    assert!(first.0.len() > 3000 && left.0.len() == first.0.len() - 1, "{} {}", first.0.len(), left.0.len());
+    run(&s, "", 400);
+    let then = s.snapshot();
+    let mut most = 0;
+    for _ in 0..200 {
+        run(&s, "", 1);
+        most = most.max(s.world().things.len());
+    }
+    assert!(near().0.len() <= 2, "what was changed stays, the rest is gone: {:?}", near().0);
+    assert!(most < first.1 * 5 / 4, "{most} and {} at first", first.1);
+    run(&s, "", 800);
+    let back = near().0;
+    assert_eq!(back.len(), left.0.len());
+    assert!(back == left.0, "{:?}", back.iter().zip(&left.0).find(|(a, b)| a != b));
+    let hash = s.world().hash();
+    s.restore(&then);
+    run(&s, "", 1000);
+    assert_eq!(s.world().hash(), hash);
+}

@@ -8,6 +8,7 @@ use crate::puffs::{self, Emits, Weather};
 use crate::rules::{LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, Rng};
 use crate::soft::{self, Soft};
+use crate::sow::{self, Sown};
 use crate::texture::{self, Texture};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
@@ -164,7 +165,7 @@ impl Kind {
 }
 
 /// How a thing looks. Colors are the number in `#rrggbb`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Paint {
     pub color: u32,
     /// Those of `LOOKS`: glow, how far its light reaches (0 is no light), how bright that is, how large it is drawn,
@@ -298,6 +299,8 @@ pub struct Game {
     pub kinds: Vec<Kind>,
     pub textures: Vec<Texture>,
     pub levels: Vec<(String, Vec<Place>)>,
+    /// For each level what grows on hills that are too wide to hold all of it.
+    pub sown: Vec<Vec<Sown>>,
     pub first: usize,
     pub hud: Vec<Hud>,
     /// The words when the game is won, and when it is lost.
@@ -359,6 +362,18 @@ const MOST_CORNERS: usize = 1_000_000;
 /// Kinds of hills in a game, and things in all levels together.
 const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
+/// The same for what grows on wide hills: how many things of a kind there are for each unit of area.
+fn crowded(kinds: &[Kind], dense: &[(f32, usize)]) -> bool {
+    let wide = |k: usize| {
+        let k = &kinds[k];
+        let around = sim::shape(k.shape.as_ref().filter(|_| k.body == Body::Fixed)?)?.compute_local_bounding_sphere();
+        Some(around.radius * 2.0)
+    };
+    let all: Vec<(f32, f32)> = dense.iter().filter_map(|d| Some((d.0, wide(d.1)?))).collect();
+    let pairs = all.iter().flat_map(|a| all.iter().map(move |b| sow::nearby(a.0) * b.0 * (a.1 + b.1).powi(2)));
+    pairs.sum::<f32>() / 2.0 > 1e7
+}
+
 /// How far from the middle of a level something can begin.
 const FAR: f32 = 25000.0;
 /// Whether so many solid things overlap that the physics engine would fill the memory with pairs of them.
@@ -400,6 +415,7 @@ pub(crate) struct Reader {
     lands: usize,
     /// Whether some are too wide to be stored.
     wide: bool,
+    sown: Vec<Vec<Sown>>,
     looking: usize,
     /// What `check` says about the levels.
     notes: Vec<String>,
@@ -423,6 +439,7 @@ impl Reader {
             room: figure::ROOM,
             lands: 0,
             wide: false,
+            sown: Vec::new(),
             looking: 0,
             notes: Vec::new(),
         };
@@ -886,6 +903,7 @@ impl Reader {
         let feet: Vec<[f32; 3]> = kinds.iter().filter(|_| hills).map(feet).collect();
         let mut levels = Vec::new();
         for (name, v) in self.object("levels", get("levels"), &[]) {
+            self.sown.push(Vec::new());
             let places = self.level(&format!("levels.{name}"), v, &kinds, &feet);
             levels.push((name.to_string(), places));
             if levels.iter().map(|l| l.1.len()).sum::<usize>() > MOST_PLACES {
@@ -963,6 +981,7 @@ impl Reader {
             kinds,
             textures: std::mem::take(&mut self.textures).into_iter().map(|t| t.1).collect(),
             levels,
+            sown: std::mem::take(&mut self.sown),
             first,
             hud,
             end,
@@ -1289,13 +1308,9 @@ impl Reader {
             .collect();
         let stand = |kind: usize, x: f32, z: f32, size: f32| {
             // Nothing is known about feet in a game without hills.
-            let [low, wide, deep] = *feet.get(kind)?;
-            let sides = [(0.0, 0.0), (wide, deep), (-wide, deep), (wide, -deep), (-wide, -deep)];
-            let under = sides.iter().filter_map(|s| land::height(lands.iter().copied(), x + s.0 * 0.7, z + s.1 * 0.7));
-            // What stays there reaches into the ground all around. What moves must not begin inside of it.
+            let feet = *feet.get(kind)?;
             let stays = matches!(kinds[kind].body, Body::Fixed | Body::None);
-            let ground = under.reduce(if stays { f32::min } else { f32::max })?;
-            Some(ground + low * if stays { size } else { 1.0 } + if stays { 0.0 } else { 0.02 })
+            sow::stand(feet, stays, size, x, z, |x, z| land::height(lands.iter().copied(), x, z))
         };
         if lands.len() > MOST_LANDS {
             self.say(at, format!("holds {} hills, and the limit is {MOST_LANDS}", lands.len()));
@@ -1324,6 +1339,8 @@ impl Reader {
         // Where something was placed by hand nothing grows, apart from what lies under everything.
         let wide = |k: usize| feet.get(k).map_or(0.0, |f| f[1].max(f[2]));
         let taken: Vec<[f32; 3]> = places.iter().map(|p| [p.at[0], p.at[2], wide(p.kind)]).filter(|t| t[2] < 20.0).collect();
+        let taken = Arc::new(taken);
+        let mut dense: Vec<(f32, usize)> = Vec::new();
         for (i, v) in list.iter().enumerate().filter(|(_, v)| v.get("scatter").is_some()) {
             let at = name(i);
             let mut one = v.clone();
@@ -1338,7 +1355,8 @@ impl Reader {
             let half = (land.size()[0] / 2.0, land.size()[2] / 2.0);
             let middle = pose.translation;
             let whole = [middle.x - half.0, middle.z - half.1, middle.x + half.0, middle.z + half.1];
-            let many = self.number(&format!("{at}.scatter"), v.get("scatter"), 1.0, 1.0, MOST_PLACES as f32) as usize;
+            let most = if land.wide() { 2e7 } else { MOST_PLACES as f32 };
+            let many = self.number(&format!("{at}.scatter"), v.get("scatter"), 1.0, 1.0, most) as usize;
             let area = self.numbers(&format!("{at}.in"), v.get("in"), whole, "[x, z, x, z], from one corner to the other");
             let high =
                 self.numbers(&format!("{at}.high"), v.get("high"), [-1e4, 1e4], "[from, to], the height of the ground there");
@@ -1348,6 +1366,25 @@ impl Reader {
             };
             let apart = self.number(&format!("{at}.apart"), v.get("apart"), 2.0, 0.1, 1000.0);
             let seed = self.number(&format!("{at}.seed"), v.get("seed"), i as f32, 0.0, 1e6);
+            if land.wide() {
+                let mut area = area;
+                (0..4).for_each(|n| area[n] = area[n].clamp(whole[n % 2], whole[n % 2 + 2]));
+                let area = [area[0].min(area[2]), area[1].min(area[3]), area[0].max(area[2]), area[1].max(area[3])];
+                let many = many as f32 / ((area[2] - area[0]) * (area[3] - area[1])).max(1.0);
+                let Some(cell) = sow::cell(many, apart) else {
+                    self.say(&at, "so many never find a place: less \"apart\" or a larger \"in\" makes room");
+                    continue;
+                };
+                if !matches!(kinds[like.kind].body, Body::Fixed | Body::None) {
+                    self.say(&at, "on hills this wide, only what has the body \"fixed\" or \"none\" can be scattered");
+                }
+                let (paint, feet) = (kinds[like.kind].paint, feet.get(like.kind).copied().unwrap_or_default());
+                let (seed, taken) = (seed as u32, taken.clone());
+                dense.push((many, like.kind));
+                let sown = Sown { like, paint, seed, area, apart, cell, high, sizes, feet, taken };
+                self.sown.last_mut().expect("each level has one").push(sown);
+                continue;
+            }
             let mut rng = Rng(seed as u64);
             let mut near: BTreeMap<(i32, i32), Vec<[f32; 2]>> = BTreeMap::new();
             let (before, side) = (places.len(), |n: f32| (n / apart).floor() as i32);
@@ -1390,7 +1427,9 @@ impl Reader {
         }
         if places.len() > MOST_PLACES {
             self.say(at, format!("holds {} things, and the limit is {MOST_PLACES}", places.len()));
-        } else if piled(kinds, &places) {
+        } else if dense.iter().map(|d| sow::nearby(d.0)).sum::<f32>() > MOST_PLACES as f32 {
+            self.say(at, format!("has more than {MOST_PLACES} things within 1100 units of a player: \"scatter\" fewer"));
+        } else if piled(kinds, &places) || crowded(kinds, &dense) {
             self.say(at, "has too many solid things inside of each other: give them more room, or use the body \"none\"");
         }
         places
