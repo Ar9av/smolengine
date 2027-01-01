@@ -35,9 +35,10 @@ strip = true
 [profile.release.package.rhai]
 opt-level = "s"
 
-# Cloth and jelly move three times as fast with this as with "z", for 0.4 MB.
+# Cloth and jelly are much slower with "z". Level 3 makes them a quarter faster again, for 0.2 MB: web/build.sh takes that, as the
+# browser is the slowest place and has room.
 [profile.release.package.rapier3d]
-opt-level = 3
+opt-level = "s"
 
 # Physics is too slow to test without optimising it.
 [profile.dev.package."*"]

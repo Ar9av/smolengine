@@ -190,3 +190,106 @@ fn a_crowd_of_figures_does_not_stop_time() {
     (0..60).for_each(|_| sim.step(Keys::default()).unwrap());
     assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
 }
+
+/// A few small files that name each other again and again stand for more things than there are atoms.
+#[test]
+fn small_files_cannot_fill_a_level() {
+    let json =
+        r#"{ "smolengine": 1, "name": "T", "kinds": { "a": { "body": "none" } }, "levels": { "l": [{ "file": "0.json" }] } }"#;
+    let many = |one: &str| format!("[{}]", vec![one; 1000].join(","));
+    let start = std::time::Instant::now();
+    for (last, says) in [
+        ("[]".to_string(), "up to 100000 things"),
+        (many(r#"{ "kind": "a", "at": [0, 0, 0] }"#), "up to 100000 things"),
+        (many(r#"{ "file": "./0.json" }"#), "holds itself"),
+    ] {
+        let load = |f: &str| match f.trim_start_matches("./") {
+            "0.json" => Ok(many(r#"{ "file": "1.json" }"#).into_bytes()),
+            "1.json" => Ok(many(r#"{ "file": "2.json" }"#).into_bytes()),
+            _ => Ok(last.clone().into_bytes()),
+        };
+        let said = Game::open(json, "", &load).unwrap_err().join("\n");
+        assert!(said.contains(says) && said.lines().count() <= 100, "{said}");
+    }
+    // Each names the next one.
+    let load = |f: &str| {
+        let n: usize = f.trim_end_matches(".json").parse().unwrap();
+        Ok(if n < 50_000 { format!(r#"[{{ "file": "{}.json" }}]"#, n + 1) } else { "[]".into() }.into_bytes())
+    };
+    assert!(Game::open(json, "", &load).unwrap_err().join("\n").contains("up to 4 deep"));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+/// Roads can cross themselves again and again, be as long as the largest hills, or have no length at all.
+#[test]
+fn the_worst_roads_are_refused_or_cost_little() {
+    let open = |hills: &str, lines: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "land": {{ "shape": "hills {hills}", "body": "fixed", {lines} }}, "me": {{ "shape": "sphere 1", "body": "dynamic" }},
+            "water": {{ "shape": "river", "body": "trigger", "liquid": 1 }} }},
+            "levels": {{ "l": [{{ "kind": "land", "at": [0, 0, 0] }}, {{ "kind": "water", "at": [0, 0, 0] }}, {{ "kind": "me", "at": [0, 0] }}] }} }}"#
+        );
+        Game::parse(&json, "fn water_touch(g, me, other) {}").map(Rc::new).map_err(|e| e.join("\n"))
+    };
+    let line = |places: &dyn Fn(usize) -> [f32; 2], more: &str| {
+        let all: Vec<String> = (0..50).map(|i| format!("{:?}", places(i))).collect();
+        format!(r#"{{ "through": [{}]{more} }}"#, all.join(","))
+    };
+    let many = |name: &str, n: usize, one: &str| format!(r#""{name}": [{}]"#, vec![one; n].join(","));
+    let (spot, across) =
+        (|i: usize| [(i % 2) as f32 * 120.0, i as f32], |i: usize| [(i % 2) as f32 * 9000.0, i as f32 * 400.0 - 9000.0]);
+    let side_by_side: Vec<String> =
+        (0..30).map(|i| format!(r#"{{ "through": [[-2400, {0}], [2400, {0}]], "wide": 1 }}"#, i * 200 - 3000)).collect();
+    let start = std::time::Instant::now();
+    for hills in ["2000 50 2000 3", "40960 50 40960 3"] {
+        for (lines, says) in [
+            (many("roads", 29, &line(&spot, r#", "wide": 500"#)), "close together"),
+            (many("rivers", 1, &line(&across, r#", "wide": 90, "deep": 50"#)), ""),
+            (many("ridges", 2, &line(&across, r#", "wide": 90, "high": -500"#)), ""),
+            // As much water as there can be.
+            (format!(r#""rivers": [{}]"#, side_by_side.join(",")), ""),
+            (many("rivers", 31, r#"{ "through": [[0, 0], [9, 9]] }"#), "the limit is 30"),
+            (many("roads", 1, r#"{ "through": [[0, 0]] }"#), "roads[0].through: needs 2 to 50 places"),
+            (many("roads", 1, r#"{ "through": [[5, 5], [5, 5], [9, 9]] }"#), "at least 1 from the one before"),
+            (many("roads", 1, r#"{ "through": [[0, 0], [1e30, 5]] }"#), "through[1]: must be [x, z]"),
+            (
+                many("roads", 1, r#"{ "through": [[0, 0], [5, 5]], "wide": 1e30 }"#),
+                "roads[0].wide: must be a number from 1 to 500",
+            ),
+            (many("rivers", 1, r#"{ "through": [[0, 0], [5, 5]], "deep": -1 }"#), "rivers[0].deep"),
+            (many("roads", 1, r#"{ "through": [[0, 0], [5, 5]], "deep": 1 }"#), "unknown setting \"deep\""),
+            (r#""roads": 5"#.into(), "must be [ ... ]"),
+            // There and back again, far outside of the hills.
+            (many("rivers", 1, r#"{ "through": [[0, 0], [9, 9], [0, 0], [24000, 0]] }"#), ""),
+        ] {
+            let lines =
+                if lines.contains("rivers") { lines } else { lines + r#", "rivers": [{ "through": [[0, 0], [50, 9]] }]"# };
+            let said = open(hills, &lines).and_then(|game| {
+                let sim = Sim::new(&game, 1, 0).map_err(|e| e.join("\n"))?;
+                Picture::new(&game, &mut Shapes::new(&game), &sim.world(), (100, 100), &Extra::default());
+                (0..20).try_for_each(|_| sim.step(Keys::default()))?;
+                assert!(sim.world().things.iter().all(|t| t.at.iter().all(|n| n.is_finite())));
+                Ok(())
+            });
+            let said = said.err().unwrap_or_default();
+            assert!(if says.is_empty() { said.is_empty() } else { said.contains(says) }, "{hills}: {says}: {said}");
+            println!("{hills} {says} {:?}", start.elapsed());
+        }
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    let wrong = |kinds: &str| {
+        Game::parse(&format!(r#"{{ "smolengine": 1, "name": "T", "kinds": {{ {kinds} }}, "levels": {{ "l": [] }} }}"#), "")
+            .unwrap_err()
+            .join("\n")
+    };
+    assert!(wrong(r#""a": { "shape": "river", "body": "trigger" }"#).contains("no hills have \"rivers\""));
+    assert!(
+        wrong(r#""a": { "shape": "box 1 1 1", "body": "fixed", "roads": [] }"#).contains("a.roads: needs a shape with hills")
+    );
+    let apart = open("600 40 600 7", r#""rivers": [{ "through": [[0, 0], [50, 9]] }]"#).map(|_| ());
+    assert_eq!(apart, Ok(()));
+    let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "land": { "shape": "hills 600 40 600 7", "body": "fixed", "rivers": [{ "through": [[0, 0], [50, 9]] }] },
+        "brook": { "shape": "river", "body": "trigger" } }, "levels": { "l": [{ "kind": "land", "at": [0, 4, 0] }, { "kind": "brook", "at": [0, 0] }] } }"#;
+    let said = Game::parse(json, "").unwrap_err().join("\n");
+    assert!(said.contains(r#"brook must stand where its hills are: "at": [0, 4, 0]"#), "{said}");
+}

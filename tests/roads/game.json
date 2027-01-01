@@ -1,0 +1,29 @@
+{
+  "smolengine": 1, "name": "Roads",
+  "controls": { "up": "W" },
+  "look": { "view": "behind", "camera": [0, 4, 11], "follow": "car", "sky": "#8fc0e8", "fog": 400, "sun": [-2, 1.6, 1], "style": "real" },
+  "budget": { "draws": 400, "triangles": 3000000 },
+  "game": { "next": 0, "highest": 0.0, "wet": 0.0, "afloat": 0.0 },
+  "kinds": {
+    "land": { "shape": "hills 600 50 600 7", "color": "#5d8a3a", "body": "fixed", "grass": 0.5,
+      "roads": [{ "through": [[-170, 30], [-90, 10], [0, 0], [90, 25], [170, 10]], "wide": 7 }],
+      "rivers": [{ "through": [[30, -200], [0, 0], [-30, 200]], "wide": 12, "deep": 3 }],
+      "ridges": [
+        { "through": [[-200, -70], [-60, -60]], "high": 35, "wide": 100 }, { "through": [[-200, 110], [-60, 90]], "high": 30, "wide": 100 },
+        { "through": [[60, -60], [200, -70]], "high": 35, "wide": 100 }] },
+    "brook": { "shape": "river", "color": "#2f6f8f", "pattern": "water", "rough": 0.1, "body": "trigger", "liquid": 2 },
+    "car": { "shape": "box 1.8 .6 4", "color": "#d8402a", "body": "dynamic", "wheels": { "kind": "tire", "at": [0.9, -0.3, 1.3] } },
+    "tire": { "shape": "cylinder .4 .3", "color": "#222222", "body": "none" },
+    "house": { "shape": "box 7 4 6", "color": "#d9cbb0", "body": "fixed", "parts": [{ "shape": "roof 8 3 7", "at": [0, 3.5, 0], "color": "#9a4a34" }] },
+    "pine": { "shape": "cylinder .35 7", "color": "#6a4a30", "body": "fixed",
+      "parts": [{ "shape": "cone 2.2 6", "pattern": "leaves", "color": "#3c6b35", "at": [0, 1.5, 0] }] },
+    "log": { "shape": "box 1 .5 3", "color": "#8a6a44", "body": "dynamic" }
+  },
+  "levels": { "one": [
+    { "kind": "land", "at": [0, 0, 0] }, { "kind": "brook", "at": [0, 0, 0] },
+    { "kind": "car", "at": [-160, -21.5, 27.5], "turn": 104 },
+    { "kind": "log", "at": [12, -80] },
+    { "file": "levels/village.json", "at": [-90, 10], "turn": 10 }, { "file": "levels/village.json", "at": [90, 25], "turn": 10 },
+    { "kind": "pine", "scatter": 700, "apart": 5, "size": [0.7, 1.3] }
+  ] }
+}

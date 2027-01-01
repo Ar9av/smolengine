@@ -73,9 +73,11 @@ fn recorded_plays_end_in_the_same_worlds_everywhere() {
         ("tests/forest", "all", "322634444730cc40"),
         ("tests/wide", "corner", "e24cd17df1b2cee6"),
         ("tests/powers", "all", "f24441ed35e8bccd"),
+        ("tests/roads", "all", "a4e447e27c6343f8"),
     ] {
         let read = |file: &str| fs::read_to_string(format!("{}/{game}/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let world = Rc::new(Game::parse(&read("game.json"), &read("game.rhai")).unwrap());
+        let load = |file: &str| Ok(read(file).into_bytes());
+        let world = Rc::new(Game::open(&read("game.json"), &read("game.rhai"), &load).unwrap());
         let script = Play::parse(name, &read(&format!("plays/{name}.json"))).unwrap();
         assert_eq!(format!("{:016x}", play(&world, &script).unwrap().hash), hash, "{game} {name}");
     }

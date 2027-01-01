@@ -1,0 +1,4 @@
+[
+  { "kind": "house", "at": [-12, -14], "turn": 10 }, { "kind": "house", "at": [2, -15], "turn": -5 }, { "kind": "house", "at": [8, 15], "turn": 180 },
+  { "kind": "pine", "scatter": 12, "in": [-20, -24, 20, -19], "apart": 3 }
+]

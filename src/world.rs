@@ -2,7 +2,7 @@
 
 use crate::figure::{self, Bones, Clip, Figure, Move};
 use crate::forces;
-use crate::land::{self, Land};
+use crate::land::{self, Land, Line, Way};
 use crate::mesh::{self, Mesh};
 use crate::play::TICKS_PER_SECOND;
 use crate::puffs::{self, Emits, Weather};
@@ -115,6 +115,8 @@ pub struct Kind {
     pub far: Option<Mesh>,
     /// What lies under everything, if its shape is hills.
     pub land: Option<Arc<Land>>,
+    /// The hills whose rivers have this water.
+    pub river: Option<Arc<Land>>,
     /// How heavy it is, if that is not its size: a cube of 1 unit has 1.
     pub mass: Option<f32>,
     /// How heavy this water is. What is lighter for its size swims. 0: no water.
@@ -312,6 +314,8 @@ pub struct Game {
     pub end: [String; 2],
     /// What `check` says about the levels.
     pub notes: Vec<String>,
+    /// Another number when one of the files with things for levels changes.
+    pub pages: u64,
     /// The text of `game.rhai`.
     pub rules: String,
     /// Whether the rules ask where a player points.
@@ -374,6 +378,12 @@ const MOST_CORNERS: usize = 1_000_000;
 /// Kinds of hills in a game, and things in all levels together.
 const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
+/// How deep files with things for a level can lie in each other.
+const DEEPEST: usize = 4;
+/// The shape of a kind that is the water of all rivers.
+const RIVER: &str = "river";
+/// Earth that feet and wheels keep bare.
+const WORN: u32 = 0x8a7350;
 /// How many kinds of plants can grow on wide hills.
 const MOST_SOWN: usize = 100;
 /// The same for what grows on wide hills: how many things there are at once, and for each unit of area, of which kind.
@@ -434,6 +444,38 @@ pub(crate) struct Reader {
     looking: usize,
     /// What `check` says about the levels.
     notes: Vec<String>,
+    /// What is in the files that levels name, how many entries came from there, and a number that follows from all their bytes.
+    files: BTreeMap<String, Vec<Json>>,
+    brought: usize,
+    pages: u64,
+}
+
+/// How the things of a file were moved: where its middle is, and how it is turned.
+#[derive(Clone, Copy, Default)]
+struct Group {
+    at: [f32; 3],
+    turn: f32,
+    /// Its height counts from the ground of the hills here.
+    on: Option<[f32; 2]>,
+}
+
+impl Group {
+    fn put(&self, p: [f32; 3]) -> [f32; 3] {
+        let turn = Rotation::from_rotation_y(self.turn.to_radians());
+        (Pose::from_parts(self.at.into(), turn) * Vector::from(p)).into()
+    }
+}
+
+/// Something in the list of a level: what messages call it, itself, and for that of another file how it was moved.
+struct Entry<'a> {
+    name: String,
+    json: &'a Json,
+    group: Option<Group>,
+}
+
+/// Whether an entry of a level stands for all that is in a file. A kind can have a field with this name too.
+fn names_file(v: &Json) -> bool {
+    v.get("file").is_some() && v.get("kind").is_none()
 }
 
 impl Reader {
@@ -457,6 +499,9 @@ impl Reader {
             sown: Vec::new(),
             looking: 0,
             notes: Vec::new(),
+            files: BTreeMap::new(),
+            brought: 0,
+            pages: 0,
         };
         Ok((new, root))
     }
@@ -467,8 +512,11 @@ impl Reader {
     }
 
     pub fn say(&mut self, at: &str, what: impl Display) {
-        if self.said.len() < MOST_MISTAKES {
-            self.said.push(format!("{}: {at}: {what}", self.file));
+        // What a level brings from another file begins with the name of that.
+        let here = if at.contains(".json: ") { String::new() } else { format!("{}: ", self.file) };
+        let said = format!("{here}{}: {what}", at.trim_end_matches(": "));
+        if self.said.len() < MOST_MISTAKES && !self.said.contains(&said) {
+            self.said.push(said);
         }
     }
 
@@ -976,6 +1024,25 @@ impl Reader {
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("wheels").is_some()) {
             kinds[i].wheels = self.wheels(&format!("kinds.{name}.wheels"), &v["wheels"], &kinds);
         }
+        for i in 0..kinds.len() {
+            if kinds[i].shape.as_ref().is_none_or(|s| s != RIVER) {
+                continue;
+            }
+            let Some(land) = kinds.iter().filter_map(|k| k.land.as_ref()).find(|l| l.lines()[1]).cloned() else {
+                self.say(&format!("kinds.{}.shape", members[i].0), "is the water of rivers, and no hills have \"rivers\"");
+                continue;
+            };
+            let mut mesh = Mesh::default();
+            for (top, _) in land.rivers() {
+                let first = mesh.vertices.len() as u32;
+                mesh.vertices.extend(top.map(|p| mesh::Vertex::new(p, [0.0, 1.0, 0.0], [1.0; 3])));
+                mesh.indices.extend([0, 1, 2, 2, 1, 3].map(|n| first + n));
+            }
+            (kinds[i].model, kinds[i].river) = (Some(mesh.skin(kinds[i].skin)), Some(land));
+            // Its hills show water where they are too far away for the bed.
+            let hills = kinds.iter_mut().filter(|k| k.land.as_ref().is_some_and(|l| l.lines()[1]));
+            hills.filter_map(|k| k.model.as_mut()).flat_map(|m| &mut m.vertices).for_each(|v| v.uv[0] = 1.0);
+        }
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("carries").is_some()) {
             self.carries(&format!("kinds.{name}.carries"), &v["carries"], i, &mut kinds);
         }
@@ -994,7 +1061,18 @@ impl Reader {
         let mut levels = Vec::new();
         for (name, v) in self.object("levels", get("levels"), &[]) {
             self.sown.push(Vec::new());
-            let places = self.level(&format!("levels.{name}"), v, &kinds, &feet);
+            let places = self.level(&format!("levels.{name}"), v, &kinds, &feet, load);
+            // Water counts from the same middle as its hills, so anywhere else it is beside its beds.
+            let river = kinds.iter().find_map(|k| k.river.as_ref());
+            let hills = |p: &&Place| kinds[p.kind].land.as_ref().zip(river).is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+            if let Some(hills) = places.iter().find(hills) {
+                let beside = |p: &&Place| kinds[p.kind].river.is_some() && (p.at, p.turn) != (hills.at, hills.turn);
+                if let Some(water) = places.iter().find(beside) {
+                    let ([x, y, z], name_of) = (hills.at, &kinds[water.kind].name);
+                    let says = format!("{name_of} must stand where its hills are: \"at\": [{x}, {y}, {z}]");
+                    self.say(&format!("levels.{name}"), says);
+                }
+            }
             levels.push((name.to_string(), places));
             if levels.iter().map(|l| l.1.len()).sum::<usize>() > MOST_PLACES {
                 self.say("levels", format!("all levels together can hold up to {MOST_PLACES} things"));
@@ -1076,6 +1154,7 @@ impl Reader {
             hud,
             end,
             notes: std::mem::take(&mut self.notes),
+            pages: self.pages,
             rules: String::new(),
             aims: false,
         }
@@ -1162,10 +1241,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 30] = [
+        const KNOWN: [&str; 34] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow",
+            "shadows", "pins", "stiff", "gravity", "flow", "roads", "rivers", "ridges", "worn",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1177,7 +1256,7 @@ impl Reader {
             self.say(&format!("{at}.shape"), "must be text, like \"box 1 1 1\"");
         }
         let shape = v.get("shape").filter(|s| s.is_string()).map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
-        if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty()).map(|s| mesh::parse(s)) {
+        if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty() && *s != RIVER).map(|s| mesh::parse(s)) {
             self.say(&format!("{at}.shape"), e);
         }
         let hills = shape.as_ref().filter(|s| s.starts_with("hills")).and_then(|s| land::parse(s).ok());
@@ -1185,7 +1264,15 @@ impl Reader {
         let skin = self.skin(&at, v, [-1.0, usual, 0.7, 0.0], load);
         let (mut model, mut far, mut figure, mut note, mut lamp) = (None, None, None, None, [0.0; 3]);
         self.lands += usize::from(hills.is_some());
-        let land = hills.filter(|_| self.lands <= MOST_LANDS).map(|n| Arc::new(Land::new(&n)));
+        let lines = self.lines(&at, v, hills.is_some());
+        let worn = self.color(&format!("{at}.worn"), v.get("worn")).unwrap_or(WORN);
+        let land = hills.filter(|_| self.lands <= MOST_LANDS).map(|n| {
+            let mut land = Land::new(&n);
+            if !lines.is_empty() {
+                land.lay(lines).unwrap_or_else(|e| self.say(&at, e));
+            }
+            Arc::new(land)
+        });
         if self.lands > MOST_LANDS {
             self.say(&at, format!("only {MOST_LANDS} kinds can be hills"));
         }
@@ -1202,6 +1289,13 @@ impl Reader {
                 if v.get(name).and_then(Json::as_f64).is_some_and(|n| n != 0.0 && n != 1.0) {
                     self.say(&format!("{at}.{name}"), "must be 0 or 1 for hills: they are there or not");
                 }
+            }
+            if land.lines()[0] {
+                // The shader takes the color of roads from the corners.
+                let mut mesh = land::patch().skin(skin);
+                let [r, g, b] = linear(worn);
+                mesh.vertices.iter_mut().for_each(|v| v.color = [r, g, b, 0.0]);
+                model = Some(mesh);
             }
             if v.get("pattern").is_some_and(|p| p == "leaves") {
                 self.say(&format!("{at}.pattern"), "cannot be \"leaves\" for hills: these have holes");
@@ -1275,6 +1369,9 @@ impl Reader {
         let body = v.get("body").and_then(|b| BODIES.iter().find(|known| b == known.0)).map(|b| b.1);
         match (&shape, v.get("body")) {
             (Some(_), None) => self.say(&at, format!("a shape needs a \"body\": {}", names.join(", "))),
+            (Some(s), Some(b)) if s == RIVER && b != "none" && b != "trigger" => {
+                self.say(&at, "the water of rivers cannot be solid: its body must be \"none\" or \"trigger\"");
+            }
             (Some(s), Some(b)) if s.starts_with("ring") && b != "none" && b != "trigger" => {
                 self.say(&at, "a ring cannot be solid: its body must be \"none\" or \"trigger\"");
             }
@@ -1355,6 +1452,7 @@ impl Reader {
             model,
             far,
             land,
+            river: None,
             figure,
             note,
             lamp,
@@ -1365,6 +1463,46 @@ impl Reader {
             paint,
             fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
         }
+    }
+
+    /// The roads, rivers and ridges of hills.
+    fn lines(&mut self, at: &str, v: &Json, hills: bool) -> Vec<Line> {
+        let mut out = Vec::new();
+        for (name, way, wide, high) in
+            [("roads", Way::Road, 6.0, ""), ("rivers", Way::River, 8.0, "deep"), ("ridges", Way::Ridge, 60.0, "high")]
+        {
+            let at = format!("{at}.{name}");
+            if v.get(name).is_some() && !hills {
+                self.say(&at, "needs a shape with hills, like \"hills 400 30 400 7\"");
+            }
+            for (i, v) in self.list(&at, v.get(name)).iter().enumerate() {
+                let at = format!("{at}[{i}]");
+                self.object(&at, Some(v), &["through", "wide", high][..if high.is_empty() { 2 } else { 3 }]);
+                let places = self.list(&format!("{at}.through"), v.get("through"));
+                let mut through = Vec::new();
+                for (n, p) in places.iter().enumerate() {
+                    through.push(self.numbers(&format!("{at}.through[{n}]"), Some(p), [n as f32; 2], "[x, z]"));
+                }
+                let close = |p: &[[f32; 2]]| (p[0][0] - p[1][0]).abs().max((p[0][1] - p[1][1]).abs()) < 1.0;
+                if !(2..=land::MOST_POINTS).contains(&through.len()) || through.windows(2).any(close) {
+                    let most = land::MOST_POINTS;
+                    self.say(&format!("{at}.through"), format!("needs 2 to {most} places, each at least 1 from the one before"));
+                    continue;
+                }
+                let wide = self.number(&format!("{at}.wide"), v.get("wide"), wide, 1.0, 500.0);
+                let high = match way {
+                    Way::Road => 0.0,
+                    Way::River => self.number(&format!("{at}.deep"), v.get("deep"), 2.0, 0.1, 50.0),
+                    Way::Ridge => self.number(&format!("{at}.high"), v.get("high"), 20.0, -500.0, 500.0),
+                };
+                out.push(Line { way, through, wide, high });
+            }
+        }
+        if out.len() > land::MOST_LINES {
+            self.say(at, format!("has {} roads, rivers and ridges, and the limit is {}", out.len(), land::MOST_LINES));
+            out.clear();
+        }
+        out
     }
 
     /// One text, or a list of them.
@@ -1398,13 +1536,116 @@ impl Reader {
         })
     }
 
-    /// Everything in a level. What has only `[x, z]` stands on the hills there, and `scatter` puts many things on them.
-    fn level(&mut self, at: &str, v: &Json, kinds: &[Kind], feet: &[[f32; 3]]) -> Vec<Place> {
+    /// Everything in a level, with what is in the files that it names.
+    fn level(&mut self, at: &str, v: &Json, kinds: &[Kind], feet: &[[f32; 3]], load: Load) -> Vec<Place> {
         let list = self.list(at, Some(v));
-        let name = |i: usize| format!("{at}[{i}]");
-        let all = list.iter().enumerate().filter(|(_, v)| v.get("scatter").is_none());
-        let (written, mut places): (Vec<usize>, Vec<Place>) =
-            all.filter_map(|(i, v)| Some((i, self.place(&name(i), v, kinds)?))).unzip();
+        let named = |at: &str, list: &[Json]| -> Vec<(String, String)> {
+            let all = list.iter().enumerate().filter(|(_, v)| names_file(v));
+            all.filter_map(|(i, v)| Some((format!("{at}[{i}].file"), v["file"].as_str()?.to_string()))).collect()
+        };
+        let mut wanted = named(at, list);
+        while let Some((at, path)) = wanted.pop() {
+            // Each is read only once, however often it is named.
+            if self.files.contains_key(&path) {
+                continue;
+            }
+            self.files.insert(path.clone(), Vec::new());
+            if !path.ends_with(".json") {
+                self.say(&at, "must be a .json file in the game's folder, like \"levels/village.json\"");
+                continue;
+            }
+            let Some(bytes) = self.file(&at, &path, load) else { continue };
+            self.pages = self.pages.rotate_left(1) ^ sim::hash(&bytes);
+            let text = String::from_utf8_lossy(&bytes);
+            match serde_json::from_str(&text) {
+                Err(e) => self.say(&format!("{path}: "), format!("not valid JSON: {e}")),
+                Ok(_) if repeated(&text).is_some() => self.say(&format!("{path}: "), repeated(&text).unwrap_or_default()),
+                Ok(Json::Array(all)) => {
+                    wanted.extend(named(&format!("{path}: "), &all));
+                    self.files.insert(path, all);
+                }
+                Ok(_) => self.say(&format!("{path}: "), "must be a list [ ... ] of things, as in a level"),
+            }
+        }
+        let (files, mut all) = (std::mem::take(&mut self.files), Vec::new());
+        self.entries(at, list, &files, None, &mut Vec::new(), &mut all);
+        let places = self.filled(at, &all, kinds, feet);
+        self.files = files;
+        places
+    }
+
+    /// The entries of a list, and of the files in it. `inside`: the files in which this list is.
+    fn entries<'a>(
+        &mut self,
+        at: &str,
+        list: &'a [Json],
+        files: &'a BTreeMap<String, Vec<Json>>,
+        group: Option<Group>,
+        inside: &mut Vec<&'a str>,
+        out: &mut Vec<Entry<'a>>,
+    ) {
+        for (i, json) in list.iter().enumerate() {
+            let name = format!("{at}[{i}]");
+            self.brought += usize::from(group.is_some() || names_file(json));
+            // A small file can be named very often, and hold others.
+            if self.brought > MOST_PLACES {
+                return self.say("levels", format!("all levels together can hold up to {MOST_PLACES} things"));
+            }
+            if !names_file(json) {
+                out.push(Entry { name, json, group });
+                continue;
+            }
+            self.object(&name, Some(json), &["file", "at", "turn"]);
+            let path = self.text(&format!("{name}.file"), json.get("file"));
+            let turn = self.number(&format!("{name}.turn"), json.get("turn"), 0.0, -360.0, 360.0);
+            let on = json.get("at").and_then(Json::as_array).is_some_and(|a| a.len() == 2);
+            let to = match json.get("at") {
+                None => [0.0; 3],
+                v if on => {
+                    let [x, z] = self.numbers(&format!("{name}.at"), v, [0.0; 2], "[x, z] on hills, or [x, y, z]");
+                    [x, 0.0, z]
+                }
+                v => self.position(&format!("{name}.at"), v),
+            };
+            let old = group.unwrap_or_default();
+            let mut new = Group { at: old.put(to), turn: (old.turn + turn) % 360.0, on: old.on };
+            if on {
+                (new.at[1], new.on) = (0.0, Some([new.at[0], new.at[2]]));
+            }
+            if inside.contains(&path) {
+                self.say(&name, format!("{path} holds itself: {} > {path}", inside.join(" > ")));
+            } else if inside.len() == DEEPEST {
+                self.say(&name, format!("files can lie in each other up to {DEEPEST} deep: {} > {path}", inside.join(" > ")));
+            } else if let Some(all) = files.get(path) {
+                inside.push(path);
+                self.entries(&format!("{path}: "), all, files, Some(new), inside, out);
+                inside.pop();
+            }
+        }
+    }
+
+    /// The things of a level. What has only `[x, z]` stands on the hills there, and `scatter` puts many things on them.
+    fn filled(&mut self, at: &str, list: &[Entry], kinds: &[Kind], feet: &[[f32; 3]]) -> Vec<Place> {
+        let (mut written, mut places) = (Vec::new(), Vec::new());
+        // Those of game.json first: the editor counts them.
+        let single = || list.iter().filter(|e| e.json.get("scatter").is_none());
+        for e in single().filter(|e| e.group.is_none()).chain(single().filter(|e| e.group.is_some())) {
+            let Some(mut p) = self.place(&e.name, e.json, kinds) else { continue };
+            let mut above = None;
+            if let Some(g) = e.group {
+                let [x, y, z] = p.at;
+                (p.at, p.turn) = (g.put([x, if y.is_nan() { 0.0 } else { y }, z]), (p.turn + g.turn) % 360.0);
+                above = g.on.filter(|_| !y.is_nan()).map(|on| (on, p.at[1]));
+                if p.at.iter().any(|n| n.abs() > FAR) {
+                    self.say(&format!("{}.at", e.name), format!("is more than {FAR} from the middle where its file was put"));
+                }
+                if y.is_nan() || above.is_some() {
+                    p.at[1] = f32::NAN;
+                }
+            }
+            written.push((&e.name, above));
+            places.push(p);
+        }
         let lands: Vec<(Pose, &Land)> = (places.iter().filter(|p| !p.at[1].is_nan()))
             .filter_map(|p| Some((p.pose(), &**kinds[p.kind].land.as_ref()?)))
             .collect();
@@ -1426,15 +1667,19 @@ impl Reader {
             );
             return places;
         }
-        for (i, p) in written.into_iter().zip(&mut places).filter(|(_, p)| p.at[1].is_nan()) {
-            match stand(p.kind, p.at[0], p.at[2], p.paint.unwrap_or(kinds[p.kind].paint).looks[3]) {
+        for ((name, above), p) in written.into_iter().zip(&mut places).filter(|(_, p)| p.at[1].is_nan()) {
+            let found = match above {
+                // Hills cannot stand on hills.
+                Some(([x, z], up)) if kinds[p.kind].land.is_none() => {
+                    land::height(lands.iter().copied(), x, z).map(|high| high + up)
+                }
+                _ => stand(p.kind, p.at[0], p.at[2], p.paint.unwrap_or(kinds[p.kind].paint).looks[3]),
+            };
+            match found {
                 Some(y) => p.at[1] = y,
                 None => {
                     p.at[1] = 0.0;
-                    self.say(
-                        &format!("{}.at", name(i)),
-                        "must be [x, y, z], or [x, z] where the level has hills: here it has none",
-                    );
+                    self.say(&format!("{name}.at"), "must be [x, y, z], or [x, z] where the level has hills: here it has none");
                 }
             }
         }
@@ -1443,15 +1688,15 @@ impl Reader {
         let taken: Vec<[f32; 3]> = places.iter().map(|p| [p.at[0], p.at[2], wide(p.kind)]).filter(|t| t[2] < 20.0).collect();
         let taken = Arc::new(taken);
         let mut dense: Vec<(f32, f32, usize)> = Vec::new();
-        for (i, v) in list.iter().enumerate().filter(|(_, v)| v.get("scatter").is_some()) {
-            let at = name(i);
+        for (i, e) in list.iter().enumerate().filter(|(_, e)| e.json.get("scatter").is_some()) {
+            let (at, v) = (e.name.as_str(), e.json);
             let mut one = v.clone();
             let members = one.as_object_mut().into_iter();
             members.for_each(|o| ["scatter", "in", "apart", "high", "seed", "size"].iter().for_each(|k| drop(o.remove(*k))));
             one["at"] = serde_json::json!([0, 0, 0]);
-            let Some(like) = self.place(&at, &one, kinds) else { continue };
+            let Some(like) = self.place(at, &one, kinds) else { continue };
             let Some((pose, land)) = lands.first() else {
-                self.say(&at, "\"scatter\" puts things on hills, and this level has none");
+                self.say(at, "\"scatter\" puts things on hills, and this level has none");
                 continue;
             };
             let half = (land.size()[0] / 2.0, land.size()[2] / 2.0);
@@ -1460,6 +1705,16 @@ impl Reader {
             let most = if land.wide() { 2e7 } else { MOST_PLACES as f32 };
             let many = self.number(&format!("{at}.scatter"), v.get("scatter"), 1.0, 1.0, most) as usize;
             let area = self.numbers(&format!("{at}.in"), v.get("in"), whole, "[x, z, x, z], from one corner to the other");
+            let area = match e.group {
+                Some(g) if v.get("in").is_some() => {
+                    // It goes along with its file, and its sides stay along x and z.
+                    let [x, _, z] = g.put([(area[0] + area[2]) / 2.0, 0.0, (area[1] + area[3]) / 2.0]);
+                    let (a, b) = ((area[2] - area[0]).abs() / 2.0, (area[3] - area[1]).abs() / 2.0);
+                    let (a, b) = if (g.turn / 90.0).round() % 2.0 == 0.0 { (a, b) } else { (b, a) };
+                    [x - a, z - b, x + a, z + b]
+                }
+                _ => area,
+            };
             let high =
                 self.numbers(&format!("{at}.high"), v.get("high"), [-1e4, 1e4], "[from, to], the height of the ground there");
             let sizes = match v.get("size") {
@@ -1474,17 +1729,17 @@ impl Reader {
                 let area = [area[0].min(area[2]), area[1].min(area[3]), area[0].max(area[2]), area[1].max(area[3])];
                 let (many, size) = (many as f32, ((area[2] - area[0]) * (area[3] - area[1])).max(1.0));
                 let Some(cell) = sow::cell(many / size, apart) else {
-                    self.say(&at, "so many never find a place: less \"apart\" or a larger \"in\" makes room");
+                    self.say(at, "so many never find a place: less \"apart\" or a larger \"in\" makes room");
                     continue;
                 };
                 if !matches!(kinds[like.kind].body, Body::Fixed | Body::None) {
-                    self.say(&at, "on hills this wide, only what has the body \"fixed\" or \"none\" can be scattered");
+                    self.say(at, "on hills this wide, only what has the body \"fixed\" or \"none\" can be scattered");
                 }
                 if kinds[like.kind].land.is_some() {
-                    self.say(&at, "hills cannot be scattered");
+                    self.say(at, "hills cannot be scattered");
                 }
                 if dense.len() == MOST_SOWN {
-                    self.say(&at, format!("on hills this wide, the limit is {MOST_SOWN} times \"scatter\""));
+                    self.say(at, format!("on hills this wide, the limit is {MOST_SOWN} times \"scatter\""));
                     return places;
                 }
                 let (paint, feet) = (kinds[like.kind].paint, feet.get(like.kind).copied().unwrap_or_default());
@@ -1527,7 +1782,7 @@ impl Reader {
                 places.push(new);
             }
             let placed = places.len() - before;
-            if placed < many {
+            if placed < many && self.notes.len() < MOST_MISTAKES {
                 let what = &kinds[like.kind].name;
                 self.notes.push(format!(
                     "note: {at}: only {placed} of {many} {what} found a place: less \"apart\" or a larger \"in\" makes room"

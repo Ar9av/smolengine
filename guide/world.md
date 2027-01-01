@@ -40,6 +40,39 @@ fn ranger_tick(g, me) {
 - Hills wider than 4096 are worked out only where somebody is. They must be `fixed`, at `[0, height, 0]`, not turned, and the only hills of the game. There each `scatter` can be up to 20,000,000, for the bodies `fixed` and `none`, without start and tick rules (touch rules work). Those within about 1,000 units of a player are there, 100,000 at most for each, and they are drawn up to about 900 units away; `count` and `nearest` see only them. What a rule removed or changed stays so, also when the player comes back. Numbers are about right, not exact. Put `fog` at 900 or less. In the style `real` the ground further away takes the color of what was scattered there, so a forest shows no edge.
 - `"view": "behind"` turns the camera with the player; `camera` is then how far to the side, up and behind. `"eyes"` sees what the player sees. Without `view` it always looks from the same side.
 - `ahead(me, 8)` walks where `turn` points. `height(x, z)` is how high the ground is there, or `()` beside it.
-- Water is a wide `plane` with the pattern `water` and the body `trigger`, at the height you want.
+- A lake is a wide `plane` with the pattern `water` and the body `trigger`, at the height you want.
 - In the style `real`, `fog` is thicker in valleys, so hills stand out of it, and shadows of clouds move slowly over the land. Nothing needs to be set for it.
 - Only what is in view is drawn, far things with fewer corners. So a large world costs no more than what you see of it.
+
+## Roads, rivers and ridges
+
+```json
+"land": { "shape": "hills 1200 60 1200 7", "color": "#5d8a3a", "body": "fixed", "grass": 0.5,
+  "roads": [{ "through": [[-500, 60], [-60, 40], [200, 60], [420, -40]], "wide": 6 }],
+  "rivers": [{ "through": [[-300, -300], [0, 0], [120, 420]], "wide": 10, "deep": 2.5 }],
+  "ridges": [{ "through": [[150, -250], [460, -260]], "high": 45, "wide": 160 }] },
+"brook": { "shape": "river", "color": "#2f6f8f", "pattern": "water", "rough": 0.1, "body": "trigger", "liquid": 2 }
+```
+
+- `through`: 2 to 50 places, each x and z seen from the middle of the hills. The line goes smoothly through all of them. A kind of hills can have 30 lines, on hills of every size.
+- A road is level from side to side, goes evenly up and down, and cuts into the hills or lies on a dam. `"worn": "#8a7350"` on the hills is the color of their roads. Cars and `height` need nothing more. Nothing is scattered on roads and in rivers, and no grass grows there.
+- A river runs down from its higher end, in a bed of its own that never rises. Draw it along a valley: where the land goes up again, it cuts a gorge. The shape `river` is the water of all rivers: put that kind once where the hills are, `{ "kind": "brook", "at": [0, 0, 0] }`. `depth(me)` and things that swim know it. A river without it is dry. Only one kind of hills in a game can have water in its rivers.
+- `route` takes the shortest way, not the road, and wades through a river. Who must stay dry goes to the crossing first: `route(me, 0, height(0, 0), 0, 3)`.
+- A road crosses a river on a dam. For a bridge, end one road at the bank, begin another on the other side, and lay a box between them.
+- A ridge is so much higher than the land was, and ends softly. Below 0, `high` makes a valley. Steeper than `high` a third of `wide`, nobody can walk up.
+- Rivers start from the land with its ridges, and roads from both. A road that begins on another one joins it evenly.
+
+## Levels in several files
+
+```json
+"wild": [
+  { "kind": "land", "at": [0, 0, 0] },
+  { "file": "levels/village.json", "at": [120, -40] },
+  { "file": "levels/village.json", "at": [-300, 80], "turn": 90 }
+]
+```
+
+- `levels/village.json` holds a list as in a level, `[{ "kind": "house", "at": [0, 1.5, 0] }, ...]`, seen from the middle of the village. All of it stands where `at` says, `turn` degrees around up. So one village can stand in many places, and several agents can each write their own file.
+- With `"at": [x, z]` heights in the file count from the ground there, so put a level place of the hills there. Without `at` nothing moves. What has only `[x, z]` in the file stands on the hills.
+- `scatter` works in a file too. Its `in` goes along, and its sides stay along x and z.
+- A file can name others, up to 4 deep. `check` says the file and the place in it. The editor (F2) shows these things, but changes only those of game.json.

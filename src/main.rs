@@ -338,10 +338,8 @@ fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
         )]);
     }
     let (_, mut files) = finished(folder, out)?;
-    for (name, json) in [("game.json", true), ("game.rhai", false)] {
-        if let Some(file) = files.get_mut(name) {
-            *file = pack::shorter(&String::from_utf8_lossy(file), json).into_bytes();
-        }
+    for (name, file) in files.iter_mut().filter(|f| f.0.ends_with(".json") || f.0 == "game.rhai") {
+        *file = pack::shorter(&String::from_utf8_lossy(file), name != "game.rhai").into_bytes();
     }
     // What the player gets is played here once more, exactly as it travels.
     let text = |name: &str| String::from_utf8_lossy(&files[name]).into_owned();

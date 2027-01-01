@@ -366,7 +366,8 @@ impl Field<'_> {
     /// Whether it grows there: not where it is steep, and not under one of the boxes.
     fn free<'b>(&self, at: Vec3, u: f32, mut boxes: impl Iterator<Item = &'b (&'b Thing, Vec<f32>)>) -> bool {
         let p = self.pose.inverse_transform_point(Vec3::new(at.x, self.at.at[1], at.z));
-        let steep = self.kind.land.as_ref().is_some_and(|land| land.flat(p.x, p.z) < 0.78 + 0.1 * u);
+        let steep =
+            self.kind.land.as_ref().is_some_and(|land| land.flat(p.x, p.z) < 0.78 + 0.1 * u || !land.free(p.x, p.z, 0.3 * u));
         !steep
             && !boxes.any(|(t, n)| {
                 let p = t.pose().inverse_transform_point(at);
@@ -547,6 +548,10 @@ impl Field<'_> {
 pub fn under(game: &Game, w: &World, eye: Vec3, half: &[Vec3]) -> Option<[f32; 3]> {
     w.of(game, |k| k.liquid > 0.0).into_iter().find_map(|t| {
         let (p, half) = (t.pose().inverse_transform_point(eye), half[t.kind]);
+        if let Some(land) = &game.kinds[t.kind].river {
+            let wet = land.water(p.x, p.z).is_some_and(|top| p.y < top) && land.at(p.x, p.z).is_some_and(|low| p.y > low);
+            return wet.then(|| linear(t.paint.unwrap_or(game.kinds[t.kind].paint).color));
+        }
         let flat = game.kinds[t.kind].shape.as_ref().is_some_and(|s| s.starts_with("plane"));
         let inside = p.x.abs() < half.x && p.z.abs() < half.z && if flat { p.y < 0.0 } else { p.y.abs() < half.y };
         inside.then(|| linear(t.paint.unwrap_or(game.kinds[t.kind].paint).color))
