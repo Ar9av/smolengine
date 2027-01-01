@@ -662,7 +662,10 @@ fn leaf(in: Lit) -> vec2f {
   let around = (atan2(p.y, p.x) + own * 17.0) * select(2.5, 8.5, needles);
   let long = abs(cos(around));
   let short = abs(cos(around + 1.3)) * 0.72;
-  let edge = select(0.12 + 0.88 * max(long, short), 0.2 + 0.8 * max(long * long, short * short), needles);
+  // Needles that are thinner than a pixel would flicker: far away they are wider and fewer.
+  let wide = max(abs(cos(around * 0.6)), abs(cos(around * 0.6 + 1.3)) * 0.85);
+  let thin = 1.0 - smoothstep(10.0, 35.0, length(in.world - g.eye.xyz));
+  let edge = select(0.12 + 0.88 * max(long, short), mix(0.35 + 0.65 * wide * wide, 0.2 + 0.8 * max(long * long, short * short), thin), needles);
   if (far > edge) { return vec2f(-1.0); }
   // Each leaf is brighter along its middle, and darker where it begins.
   return vec2f(far, (0.55 + 0.55 * far) * (0.86 + 0.24 * select(long, short / 0.72, short > long)) * (0.62 + 0.28 * own));
