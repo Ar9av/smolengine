@@ -303,3 +303,28 @@ fn mistakes_say_what_to_write() {
     wrong(r#""x": { "shape": "box 1 1 1", "body": "trigger", "flow": [99, 0, 0] }"#, PAIR, "", "each from -30 to 30");
     wrong(r#""x": { "shape": "box 1 1 1", "body": "fixed", "mass": 3 }"#, PAIR, "", "needs the body \"dynamic\"");
 }
+
+/// The physics engine lets what lies still sleep. Another thing does the pushing here.
+#[test]
+fn pushes_and_flows_wake_what_sleeps() {
+    let kinds = r#""wind": { "shape": "box 4 4 4", "body": "trigger", "flow": [0, 0, 3] }, "leaf": { "shape": "sheet 1 1", "body": "soft" },
+        "fan": { "shape": "box 4 4 4", "body": "trigger", "flow": [0, 0, 3] }"#;
+    let things = r#"{ "kind": "crate", "at": [0, 0.5, 0] }, { "kind": "crate", "at": [20, 0.5, 0] }, { "kind": "leaf", "at": [20, 0.1, 1] },
+        { "kind": "fan", "at": [40, 2, 0] }"#;
+    let rules = r#"fn floor_tick(g, me) {
+            if tick() == 200 { push(nearest(me, "crate"), 0, 0, 600); create("wind", 20, 2, 0); }
+            if tick() == 300 { create("crate", 40, 0.5, 0); }
+        }"#;
+    let s = sim(kinds, things, rules);
+    run(&s, "", 200);
+    let before = at(&s, 3);
+    run(&s, "", 1);
+    let speed = s.world().things[1].vel[2];
+    assert!((8.0..10.1).contains(&speed), "pushed once: {speed}");
+    run(&s, "", 1);
+    assert!(s.world().things[1].vel[2] < speed, "and no more after that");
+    run(&s, "", 198);
+    let [pushed, blown, leaf, fanned] = [at(&s, 1)[2], at(&s, 2)[2], at(&s, 3)[2] - before[2], at(&s, 6)[2]];
+    assert!(pushed < 20.0 && s.world().things[1].vel[2].abs() < 0.01, "it lies still again, at {pushed}");
+    assert!(blown > 1.5 && leaf > 0.5 && fanned > 1.5, "{blown} {leaf} {fanned}");
+}
