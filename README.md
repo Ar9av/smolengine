@@ -106,7 +106,7 @@ Unreal was not installed or run for this table: its numbers come from the linked
 | Looks | One sun with shadows, a few lamps, patterns and PNG pictures, smoke, fire, rain, snow and grass. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
 | What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act. Hills with thousands of trees, cars, joints with motors, water to swim in, walls that break, and chasers that find a way around walls. No cloth, no soft bodies, no aiming with the mouse, no saved progress | **Far more**: a full editor, characters whose feet find the ground and whose faces move, far larger worlds, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
-| Download before you play | **1.1 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
+| Download before you play | **1.2 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
 | Making the web page | 34 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
 | Where the page can live | Any web host, and a small game fits into the link | A host with HTTPS that sends [three special headers](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) |
 | Program without a browser | **5 MB** | For an empty project, reports go from [under 80 MB to over 321 MB](https://www.strayspark.studio/blog/ue5-packaging-shipping-build-size-optimization), by version and settings; [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for one user of 5.6 |
@@ -123,7 +123,7 @@ On an Apple M4 Pro with 24 GB, on 2026-12-31, with [tests/bench.mjs](tests/bench
 | Without pictures | |
 |---|---|
 | `check` of a game | 6 to 11 ms |
-| Playing a game through | 170 to 500 times as fast as a person: the 21 s of last-light take 46 ms |
+| Playing a game through | 170 to 500 times as fast as a person: the 21 s of last-light take 46 ms. The large world of valley-run is 55 times as fast |
 | Compiling the engine from source, with its packages already downloaded | 58 s |
 
 | Things that all think, move and bump | One tick on the Mac | One tick as WebAssembly |
@@ -135,12 +135,14 @@ On an Apple M4 Pro with 24 GB, on 2026-12-31, with [tests/bench.mjs](tests/bench
 
 A game has 16.7 ms for each tick and its picture.
 
-| In a browser (Chromium without a window) | last-light | [pier](games/pier), style close to real | pier with photographed wood and stone |
-|---|---|---|---|
-| Travels over the network | 1.1 MB | 1.1 MB | 3.2 MB |
-| First picture at 10 Mbit/s | 1.2 s | 1.3 s | 3.2 s |
-| A tick and its picture at 1920 x 1080 | 2.9 ms | 9.0 ms | 8.4 ms |
-| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 42 MB |
+| In a browser (Chromium without a window) | last-light | [pier](games/pier), style close to real | [valley-run](games/valley-run), a large world in the same style | pier with photographed wood and stone |
+|---|---|---|---|---|
+| Travels over the network | 1.2 MB | 1.2 MB | 1.2 MB | 3.2 MB |
+| First picture at 10 Mbit/s | 1.3 s | 1.4 s | 1.6 s | 3.2 s |
+| A tick and its picture at 1920 x 1080 | 3.0 ms | 9.0 ms | 8.2 ms | 8.4 ms |
+| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 65 MB | 42 MB |
+
+The first three columns are from 2027-01-01, the last one from the day before. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass.
 
 A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 70 KB.
 

@@ -67,12 +67,10 @@ impl Inputs {
     }
 
     pub fn keys(&self, tick: u32) -> Keys {
-        let pick = |test: &dyn Fn(&str) -> bool| {
-            let mut names: Vec<String> = self.spans.iter().filter(|s| test(&s.action)).map(|s| s.action.clone()).collect();
-            names.dedup();
-            names
-        };
-        Keys { held: pick(&|a| self.held(a, tick)), pressed: pick(&|a| self.pressed(a, tick)) }
+        let mut held: Vec<String> =
+            self.spans.iter().filter(|s| (s.from..s.to).contains(&tick)).map(|s| s.action.clone()).collect();
+        held.dedup();
+        Keys { pressed: held.iter().filter(|a| self.pressed(a, tick)).cloned().collect(), held }
     }
 
     pub fn end(&self) -> u32 {
