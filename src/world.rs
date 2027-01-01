@@ -862,7 +862,7 @@ impl Reader {
                     let shines = lamps.is_empty() && (glow > 0.0 || (glow < 0.0 && dark));
                     for n in 0..copies {
                         let place = [0, 1, 2].map(|a| place[a] + step[a] * n as f32);
-                        lamps.extend(Some([place, (turn * Vector::Z).into()]).filter(|_| shines && n < MOST_LAMPS));
+                        lamps.extend((shines && n < MOST_LAMPS).then_some([place, (turn * Vector::Z).into()]));
                         let pose = Pose::from_parts(place.into(), turn);
                         all.add(&mesh, &pose, color);
                         far.add(&rough, &pose, color);
