@@ -2,7 +2,7 @@
   "smolengine": 1, "name": "Forest",
   "controls": { "gas": "W", "back": "S", "left": "A", "right": "D", "fire": "Space" },
   "game": { "felled": 0, "near": 0 },
-  "look": { "view": "behind", "camera": [0, 5, 13], "follow": "car", "style": "real", "fog": 900 },
+  "look": { "view": "behind", "camera": [0, 5, 13], "follow": "car", "style": "real", "fog": 900, "sun": [-3, 1.7, 1], "sunlight": "#ffdcb0", "sky": "#6fa3d8" },
   "budget": { "draws": 400, "triangles": 3000000 },
   "kinds": {
     "land": { "shape": "hills 3000 160 3000 5 0 0 30", "color": "#5d8a3a", "body": "fixed" },
@@ -13,9 +13,9 @@
     "log": { "shape": "cylinder .3 5", "color": "#6a4a30", "body": "dynamic" },
     "pine": { "shape": "cylinder .35 7", "body": "fixed", "parts": [
       { "shape": "cylinder .3 3", "at": [0, -2, 0], "color": "#6a4a30" },
-      { "shape": "cone 2.1 4", "at": [0, 1, 0], "color": "#3f6f3a" }, { "shape": "cone 1.5 3.4", "at": [0, 3, 0], "color": "#4a7d42" }] },
+      { "shape": "cone 2.1 4", "at": [0, 1, 0], "color": "#3f6f3a", "pattern": "leaves" }, { "shape": "cone 1.5 3.4", "at": [0, 3, 0], "color": "#4a7d42", "pattern": "leaves" }] },
     "stone": { "shape": "rock 2 1.4 1.8", "color": "#8a867e", "body": "fixed" },
-    "bush": { "shape": "rock 1.4 1 1.3", "color": "#4f7a35", "body": "none" }
+    "bush": { "shape": "rock 1.4 1 1.3", "color": "#4f7a35", "pattern": "leaves", "body": "none" }
   },
   "levels": { "one": [
     { "kind": "land", "at": [0, 0, 0] },

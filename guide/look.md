@@ -55,6 +55,7 @@ For a scene that looks close to real, `"style": "real"` in `look` gives a sky wi
 - Sunlight comes back from everything that never moves (`fixed`, `none`, and wide triggers such as water) in its color: a red wall makes its shadow side and the floor beside it red. So paint walls and floors in the colors that the room should have.
 - A closed room is dark, as it should be: give it a lamp (`light`), or leave a side open. Walls thinner than 0.5 can let a little light through.
 - `rough` below 0.3 mirrors what is on the screen: water, tiles, metal. What is outside of the picture is mirrored only as a soft color.
+- With `fog` and a low sun, light falls in stripes between trees and walls, best seen toward the sun.
 - Textures (below) on what is close to the camera. They do more than anything else.
 
 What makes the difference:
@@ -101,7 +102,7 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 | `size` | 0 to 100, default 1 | drawn that much larger; what others touch stays |
 | `opacity` | 0 to 1, default 1 | 0.5 is like colored glass, 0 cannot be seen |
 | `arc` | 0 to 1, default 1 | how far its rings go around: 0.25 is a quarter |
-| `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `shingles`, `grass`, `water`, `grain`, `cracks`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves. `tiles` lie on floors, `shingles` on roofs. `grain` is for snow, ice, sand and stone; `cracks` for what is about to break |
+| `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `shingles`, `grass`, `water`, `grain`, `cracks`, `leaves`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves. `tiles` lie on floors, `shingles` on roofs. `grain` is for snow, ice, sand and stone; `cracks` for what is about to break. `leaves` make cones, rocks and spheres into trees and bushes: ragged, and moved by the wind |
 | `texture` | `"assets/wood.png"` | a picture instead of a pattern, see below |
 | `rough` | 0 to 1, default 0.7 | 0.1 is polished, 1 is chalk |
 | `metal` | 0 to 1, default 0 | mirrors the sky in its own color |

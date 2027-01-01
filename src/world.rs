@@ -312,8 +312,12 @@ pub struct Game {
 pub const BUILT_IN: [&str; 16] =
     ["x", "y", "z", "vx", "vy", "vz", "turn", "kind", "grounded", "color", "glow", "light", "bright", "size", "opacity", "arc"];
 const ANCHORS: [&str; 9] = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"];
-const PATTERNS: [&str; 12] =
-    ["bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water", "grain", "cracks", "shingles", "land"];
+const PATTERNS: [&str; 13] = [
+    "bricks", "checks", "stripes", "cobbles", "planks", "tiles", "grass", "water", "grain", "cracks", "shingles", "land",
+    "leaves",
+];
+/// The number of the pattern "land".
+const LAND: f32 = 12.0;
 /// The pattern of the first texture, as in shader.wgsl.
 pub(crate) const TEXTURES: f32 = 100.0;
 const NAMED_KEYS: [&str; 13] =
@@ -1043,7 +1047,7 @@ impl Reader {
             self.say(&format!("{at}.shape"), e);
         }
         let hills = shape.as_ref().filter(|s| s.starts_with("hills")).and_then(|s| land::parse(s).ok());
-        let usual = if hills.is_some() { PATTERNS.len() as f32 } else { 0.0 };
+        let usual = if hills.is_some() { LAND } else { 0.0 };
         let skin = self.skin(&at, v, [-1.0, usual, 0.7, 0.0], load);
         let (mut model, mut far, mut figure, mut note, mut lamp) = (None, None, None, None, [0.0; 3]);
         self.lands += usize::from(hills.is_some());

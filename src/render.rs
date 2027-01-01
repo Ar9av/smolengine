@@ -31,6 +31,7 @@ struct Canvas {
     noisy: TextureView,
     corners: TextureView,
     to_noisy: BindGroup,
+    to_sky: BindGroup,
     to_corners: BindGroup,
     thing_groups: [BindGroup; 3],
     to_seen: BindGroup,
@@ -76,7 +77,6 @@ pub struct Renderer {
     rect_pipe: RenderPipeline,
     copy_pipe: RenderPipeline,
     shadow_groups: [BindGroup; 3],
-    sky_group: BindGroup,
     shapes: Shapes,
     corners: Buffer,
     holds: Buffer,
@@ -386,7 +386,6 @@ impl Renderer {
         let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe];
         let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &ground[0]);
         let puff_group = group(&device, &puff_pipe, &[(0, globals.as_entire_binding())]);
-        let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
         let no_bounces = bounces(&device, &queue, None);
@@ -429,7 +428,6 @@ impl Renderer {
             rect_pipe,
             copy_pipe,
             shadow_groups,
-            sky_group,
         };
         r.load(game);
         r
@@ -512,7 +510,17 @@ impl Renderer {
             to_noisy: group(
                 d,
                 &self.corner_pipe,
-                &[(0, self.globals.as_entire_binding()), (4, BindingResource::TextureView(&deep))],
+                &[
+                    (0, self.globals.as_entire_binding()),
+                    (1, BindingResource::TextureView(&self.shadow)),
+                    (2, BindingResource::Sampler(&self.compare)),
+                    (4, BindingResource::TextureView(&deep)),
+                ],
+            ),
+            to_sky: group(
+                d,
+                &self.sky_pipe,
+                &[(0, self.globals.as_entire_binding()), (3, BindingResource::TextureView(&corners))],
             ),
             to_corners: group(d, &self.smooth_pipe, &[(3, BindingResource::TextureView(&noisy))]),
             thing_groups: [&self.thing_pipe, &self.hide_pipe, &self.clear_pipe].map(|pipe| {
@@ -631,7 +639,7 @@ impl Renderer {
             pass.set_bind_group(0, &c.thing_groups[0], &[]);
             some(&mut pass, p.draws.len(), 2);
             pass.set_pipeline(&self.sky_pipe);
-            pass.set_bind_group(0, &self.sky_group, &[]);
+            pass.set_bind_group(0, &c.to_sky, &[]);
             pass.draw(0..3, 0..1);
             for (kind, which, glow) in &p.clear {
                 pass.set_blend_constant(Color { a: f64::from(*glow), ..Color::TRANSPARENT });

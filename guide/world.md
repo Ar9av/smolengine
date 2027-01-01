@@ -10,8 +10,8 @@
     "land": { "shape": "hills 900 60 900 7 0 0 18", "color": "#5d8a3a", "body": "fixed" },
     "ranger": { "shape": "capsule .4 1.7", "color": "#d8553a", "body": "character" },
     "pine": { "shape": "cylinder .35 9", "color": "#3c6b35", "body": "fixed",
-      "parts": [{ "shape": "cylinder .3 3", "at": [0, -3, 0], "color": "#6a4a30" }, { "shape": "cone 2.4 4", "at": [0, -0.5, 0] },
-        { "shape": "cone 1.9 3.4", "at": [0, 1.4, 0] }, { "shape": "cone 1.3 2.8", "at": [0, 3.1, 0] }] },
+      "parts": [{ "shape": "cylinder .3 3", "at": [0, -3, 0], "color": "#6a4a30" }, { "shape": "cone 2.4 4", "pattern": "leaves", "at": [0, -0.5, 0] },
+        { "shape": "cone 1.9 3.4", "pattern": "leaves", "at": [0, 1.4, 0] }, { "shape": "cone 1.3 2.8", "pattern": "leaves", "at": [0, 3.1, 0] }] },
     "stone": { "shape": "rock 2.4 1.6 2", "color": "#8a8580", "body": "fixed" }
   },
   "levels": {
@@ -34,7 +34,7 @@ fn ranger_tick(g, me) {
 }
 ```
 
-- `hills <width> <height> <depth> <seed>` is ground. Another seed gives other hills. Level places for houses can follow, each as x, z and radius: `0 0 18`. It reaches half its height up and down from its `at`. Grass and rock come by themselves.
+- `hills <width> <height> <depth> <seed>` is ground. Another seed gives other hills. Level places for houses can follow, each as x, z and radius: `0 0 18`. It reaches half its height up and down from its `at`. Grass, bare earth and rock come by themselves.
 - `"at": [x, z]` with two numbers stands on the hills. What is `fixed` reaches a little into the ground.
 - `scatter` puts many things on the hills, turned at random: never closer than `apart`, never where it is too steep to walk, and never on level places. Optional: `in` `[x, z, x, z]` from corner to corner, `size` (a number, or from and to), `high` (from and to: the height of the ground, for trees only in valleys), `seed`. All levels together hold 100,000 things; those that stand still cost no time.
 - `"view": "behind"` turns the camera with the player; `camera` is then how far to the side, up and behind. `"eyes"` sees what the player sees. Without `view` it always looks from the same side.
