@@ -77,6 +77,15 @@ fn still(game: &Game, shapes: &Shapes, level: usize) -> Vec<Triangle> {
             continue;
         }
         let (own, turn) = (Vec3::from(linear(paint.color)), Rotation::from_rotation_y(p.turn.to_radians()));
+        if let Some(land) = &kind.land {
+            let near = turn.inverse() * (first(game, level) - Vec3::from(p.at));
+            all.extend(land.triangles(near.x, near.z, AROUND * 1.5).into_iter().map(|three| {
+                let [a, b, c] = three.map(|c| turn * Vec3::from(c) + Vec3::from(p.at));
+                let (sides, color) = ([b - a, c - a], own.min(Vec3::splat(0.95)));
+                Triangle { corner: a, sides, normal: sides[0].cross(sides[1]).normalize_or_zero(), color }
+            }));
+            continue;
+        }
         all.extend(indices.as_chunks::<3>().0.iter().map(|three| {
             // As in `Shapes::corners`.
             let corners = [0, 1, 2].map(|i| &shapes.corners[three[i] as usize * 16..][..16]);
@@ -92,13 +101,24 @@ fn still(game: &Game, shapes: &Shapes, level: usize) -> Vec<Triangle> {
     all
 }
 
+/// What matters for playing.
+fn counts(game: &Game, p: &Place) -> bool {
+    game.kinds[p.kind].body != Body::None && game.kinds[p.kind].land.is_none() && !p.scattered
+}
+
+/// Where the player starts.
+fn first(game: &Game, level: usize) -> Vec3 {
+    let mut all = game.levels[level].1.iter().filter(|p| counts(game, p));
+    let character = all.clone().find(|p| game.kinds[p.kind].body == Body::Character);
+    character.or(all.next()).map_or(Vec3::ZERO, |p| p.at.into())
+}
+
 /// Where the points are: around everything that matters for playing, and not around what is only to be seen far away.
 fn places(game: &Game, shapes: &Shapes, level: usize) -> (Vec3, f32, [usize; 3]) {
     let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-    let counts = |p: &&Place| game.kinds[p.kind].body != Body::None && game.kinds[p.kind].land.is_none() && !p.scattered;
     // In a wide world only what is around the start: the rest is open ground.
-    let all = || game.levels[level].1.iter().filter(counts);
-    let first = all().find(|p| game.kinds[p.kind].body == Body::Character).or(all().next()).map_or(Vec3::ZERO, |p| p.at.into());
+    let all = || game.levels[level].1.iter().filter(|p| counts(game, p));
+    let first = first(game, level);
     let hills = game.levels[level].1.iter().any(|p| game.kinds[p.kind].land.is_some());
     for p in all().filter(|p| !hills || (Vec3::from(p.at) - first).length() < AROUND) {
         let (at, half) = (Vec3::from(p.at), shapes.half[p.kind]);

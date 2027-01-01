@@ -4,7 +4,7 @@
 use crate::aim::{self, Aim};
 use crate::bounce::Bounce;
 use crate::figure::MOST_KINDS;
-use crate::land::SQUARE;
+use crate::land::Maps;
 use crate::mesh;
 use crate::puffs;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
@@ -166,9 +166,11 @@ pub fn camera(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> 
 /// Half the width, height and depth of each kind. Things without a look get a small box.
 pub(crate) fn sizes(game: &Game) -> Vec<Vec3> {
     let size = |m: &mesh::Mesh| m.vertices.iter().fold(Vec3::ZERO, |s, v| s.max(Vec3::from(v.at).abs()));
+    let land = |k: &Kind| k.land.as_ref().map(|l| Vec3::from(l.size()) / 2.0);
     // The corners of a figure are only in their place once its bones hold them.
     let shape = |k: &Kind| k.shape.as_ref().filter(|_| k.figure.is_some()).and_then(|s| mesh::shape(s).ok());
-    game.kinds.iter().map(|k| shape(k).map_or_else(|| size(&k.mesh()), |s| size(&s)).max(Vec3::splat(0.1))).collect()
+    let solid = |k: &Kind| shape(k).map_or_else(|| size(&k.mesh()), |s| size(&s));
+    game.kinds.iter().map(|k| land(k).unwrap_or_else(|| solid(k)).max(Vec3::splat(0.1))).collect()
 }
 
 /// A direction that is safely "up" for something that looks along `way`.
@@ -203,8 +205,8 @@ pub struct Shapes {
     pub half: Vec<Vec3>,
     /// The mesh of each kind for things that are far away. The same number when there is none.
     rough: Vec<usize>,
-    /// The squares of each kind of hills: their mesh, their middle, and how far that is from their corners.
-    squares: Vec<Vec<(usize, Vec3, f32)>>,
+    /// The heights and slopes of all hills.
+    pub ground: Maps,
     /// Which kind each mesh belongs to.
     pub kinds: Vec<usize>,
     pub layers: Layers,
@@ -239,28 +241,18 @@ impl Shapes {
         }
         s.kinds = (0..s.meshes.len()).collect();
         s.rough = s.kinds.clone();
-        s.squares = vec![Vec::new(); game.kinds.len()];
+        s.ground = Maps::new(game.kinds.iter().filter_map(|k| k.land.as_deref()));
         if many(game) {
-            for (i, k) in game.kinds.iter().enumerate() {
-                s.split(i, k);
+            for (i, k) in game.kinds.iter().enumerate().filter(|(_, k)| k.land.is_none()) {
+                s.simpler(i, k);
             }
         }
         s
     }
 
-    /// Adds the squares of hills, and the simpler look of everything else.
-    fn split(&mut self, i: usize, k: &Kind) {
-        if k.land.is_some() {
-            let part = (SQUARE * SQUARE * 6) as u32;
-            for from in self.meshes[i].clone().step_by(part as usize) {
-                let at = |i: &u32| Vec3::from_slice(&self.corners[*i as usize * 16..][..3]);
-                let all = || self.indices[from as usize..(from + part) as usize].iter().map(at);
-                let (low, high) = (all().fold(Vec3::MAX, Vec3::min), all().fold(Vec3::MIN, Vec3::max));
-                self.squares[i].push((self.meshes.len(), (low + high) / 2.0, (high - low).length() / 2.0));
-                self.meshes.push(from..from + part);
-                self.kinds.push(i);
-            }
-        } else if let Some(m) = k.rough().filter(|m| m.indices.len() < self.meshes[i].len()) {
+    /// Adds how something looks that is far away.
+    fn simpler(&mut self, i: usize, k: &Kind) {
+        if let Some(m) = k.rough().filter(|m| m.indices.len() < self.meshes[i].len()) {
             let (from, base) = (self.indices.len() as u32, self.corners.len() as u32 / 16);
             self.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
             self.holds.resize(self.corners.len() / 16, [0; 8]);
@@ -408,6 +400,22 @@ impl Picture {
         };
         for i in (0..game.kinds.len()).filter(|i| !shapes.meshes[*i].is_empty()) {
             let from = things.len() as u32 / 16;
+            if let (Some(land), Some(seen)) = (&game.kinds[i].land, &seen) {
+                let layer = game.kinds[..i].iter().filter(|k| k.land.is_some()).count();
+                for t in w.alive(i).map(|n| &w.things[n]) {
+                    let (pose, p) = (t.pose(), paint(game, t));
+                    let eye = pose.inverse_transform_point(eye);
+                    let [r, g, b] = linear(p.color);
+                    for patch in land.patches([eye.x, eye.z], &|at, radius| seen.size(pose * at, radius).is_some()) {
+                        things.extend([t.at[0], t.at[1], t.at[2], -((1 + layer + patch.twice * 8) as f32)]);
+                        things.extend(pose.rotation.to_array());
+                        things.extend([r, g, b, p.looks[0]]);
+                        things.extend(land.numbers(patch));
+                    }
+                }
+                draws.push((i, from..things.len() as u32 / 16));
+                continue;
+            }
             let mut small: Vec<&Thing> = Vec::new();
             let radius = shapes.half[i].length() * 1.3;
             for t in w
@@ -416,8 +424,7 @@ impl Picture {
                 .filter(|t| t.alive && t.kind == i && !(game.look.view == View::Eyes && me.is_some_and(|me| me.id == t.id)))
             {
                 let [.., size, opacity, _] = paint(game, t).looks;
-                let large = seen.as_ref().filter(|_| shapes.squares[i].is_empty());
-                let large = large.map_or(Some(1.0), |s| s.size(t.at.into(), radius * size));
+                let large = seen.as_ref().map_or(Some(1.0), |s| s.size(t.at.into(), radius * size));
                 if opacity < 1.0 || covers(t) {
                     seen_through.extend(large.map(|_| t));
                 } else if size > 0.0 {
@@ -429,17 +436,8 @@ impl Picture {
                 }
             }
             let to = things.len() as u32 / 16;
-            if shapes.squares[i].is_empty() {
-                if to > from {
-                    draws.push((i, from..to));
-                }
-            } else if let Some(seen) = &seen {
-                let lands = w.things.iter().filter(|t| t.alive && t.kind == i);
-                for (n, t) in (from..to).zip(lands) {
-                    let place = |middle: Vec3| t.pose().rotation * middle + Vec3::from(t.at);
-                    let squares = shapes.squares[i].iter().filter(|s| seen.size(place(s.1), s.2).is_some());
-                    draws.extend(squares.map(|s| (s.0, n..n + 1)));
-                }
+            if to > from {
+                draws.push((i, from..to));
             }
             small.into_iter().for_each(|t| add(&mut things, t));
             if things.len() as u32 / 16 > to {

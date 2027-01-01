@@ -28,6 +28,8 @@ struct Globals {
 @group(0) @binding(7) var tile_sampler: sampler;
 @group(0) @binding(8) var bounces: texture_3d<f32>; // from src/bounce.rs
 @group(0) @binding(9) var seen: texture_2d<f32>;    // what mirrors show, as large as `deep`
+@group(0) @binding(11) var heights: texture_2d_array<f32>; // from src/land.rs: one layer for each kind of hills
+@group(0) @binding(12) var slopes: texture_2d_array<f32>;  // which way a cell faces, how open to the sky it is, hollow or ridge
 @group(0) @binding(10) var bones: texture_2d<f32>;  // from src/figure.rs: three rows of numbers for each bone, one line for each figure
 
 const PI = 3.14159265;
@@ -37,7 +39,7 @@ const PI = 3.14159265;
 struct Thing {
   @location(0) at: vec3f,
   @location(1) normal: vec3f,
-  @location(2) place: vec4f,   // w: how far around its rings go, or for a figure the line of its bones, from 2
+  @location(2) place: vec4f,   // w: how far around its rings go, or for a figure the line of its bones, from 2, or see `ground`
   @location(3) turn: vec4f,
   @location(4) color: vec4f,   // w: glow
   @location(5) surface: vec4f, // opacity, flash, size across, size upward
@@ -57,6 +59,7 @@ struct Lit {
   @location(4) color: vec4f,
   @location(5) @interpolate(flat) surface: vec4f,
   @location(6) uv: vec2f,
+  @location(7) @interpolate(flat) ground: vec3f, // for hills: 1 more than their layer, and how they are turned
 }
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
@@ -85,7 +88,49 @@ fn held(t: Thing) -> mat3x4f {
   return m;
 }
 
+// A corner of a square of hills. `place.w` is below 0 and holds the layer and how often the cells are twice as wide, `surface`
+// where the square begins, how many cells there are, and the size of one. Further away every other corner moves to the one before
+// it, so that at the end of its range a square looks like one with cells twice as wide. As in `drawn` in src/land.rs.
+fn ground(t: Thing) -> vec3f {
+  let kind = i32(-t.place.w) - 1;
+  let many = vec2i(i32(t.surface.y) & 255, i32(t.surface.y) >> 8u) * 32;
+  let start = vec2i(i32(t.surface.x) & 255, i32(t.surface.x) >> 8u) * 16;
+  let twice = u32(kind >> 3u);
+  let corner = vec2i(t.at.xz);
+  let a = min(start + vec2i(corner.x << twice, corner.y << twice), many);
+  let b = min(start + vec2i((corner.x & ~1) << twice, (corner.y & ~1) << twice), many);
+  let here = (vec2f(a) - vec2f(many) * 0.5) * t.surface.zw;
+  let there = (vec2f(b) - vec2f(many) * 0.5) * t.surface.zw;
+  let eye = rotate(vec4f(-t.turn.xyz, t.turn.w), g.eye.xyz - t.place.xyz);
+  let range = 4.4 * f32(16 << twice) * max(t.surface.z, t.surface.w);
+  let part = clamp((length(here - eye.xz) / range - 0.84) / 0.15, 0.0, 1.0);
+  return mix(vec3f(here.x, textureLoad(heights, a, kind & 7, 0).x, here.y), vec3f(there.x, textureLoad(heights, b, kind & 7, 0).x, there.y), part);
+}
+
+// Where a corner is in the world.
+fn stands(t: Thing) -> vec3f {
+  if (t.place.w < -0.5) { return rotate(t.turn, ground(t)) + t.place.xyz; }
+  return rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz;
+}
+
+// What the map of slopes says about a place on hills: the way it faces, in the world, and how open to the sky it is.
+fn faces(in: Lit) -> vec4f {
+  let s = textureSample(slopes, tile_sampler, in.uv, i32(max(in.ground.x - 1.0, 0.0)));
+  let side = s.xy * 2.0 - 1.0;
+  let n = vec3f(side.x, sqrt(max(1.0 - dot(side, side), 0.01)), side.y);
+  return vec4f(rotate(vec4f(0.0, in.ground.y, 0.0, in.ground.z), n), s.z);
+}
+
 @vertex fn thing_vs(t: Thing) -> Lit {
+  if (t.place.w < -0.5) {
+    let at = ground(t);
+    let world = rotate(t.turn, at) + t.place.xyz;
+    let many = vec2f(vec2i(i32(t.surface.y) & 255, i32(t.surface.y) >> 8u) * 32);
+    let map = (at.xz / t.surface.zw + many * 0.5) / (vec2f(textureDimensions(heights)) - 1.0);
+    let glow = select(t.skin.x, t.color.w, t.skin.x < 0.0);
+    return Lit(g.view * vec4f(world, 1.0), world, vec3f(0.0, 1.0, 0.0), at, vec3f(0.0, 1.0, 0.0), vec4f(t.color.rgb, glow),
+      vec4f(t.skin.w, t.skin.z, t.skin.y, 1.0), map, vec3f(f32((i32(-t.place.w) - 1) & 7) + 1.0, t.turn.yw));
+  }
   let at = placed(t);
   let bones = held(t);
   let world = rotate(t.turn, (vec4f(at, 1.0) * bones) * t.surface.zwz) + t.place.xyz;
@@ -94,15 +139,15 @@ fn held(t: Thing) -> mat3x4f {
   let glow = select(t.skin.x, t.color.w, t.skin.x < 0.0);
   return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, normalize((vec4f(t.normal, 0.0) * bones) / t.surface.zwz)), at, t.normal,
     vec4f(mix(color, vec3f(1.0), t.surface.y), glow + t.surface.y),
-    vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x), t.uv);
+    vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x), t.uv, vec3f(0.0));
 }
 
 @vertex fn shadow_vs(t: Thing) -> @builtin(position) vec4f {
-  return g.sun_view * vec4f(rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz, 1.0);
+  return g.sun_view * vec4f(stands(t), 1.0);
 }
 
 @vertex fn shadow_far_vs(t: Thing) -> @builtin(position) vec4f {
-  return g.sun_far * vec4f(rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz, 1.0);
+  return g.sun_far * vec4f(stands(t), 1.0);
 }
 
 // Which of its six sides a lamp sees something through: +x, -x, +y, -y, +z or -z.
@@ -442,7 +487,8 @@ fn foggy(far: f32) -> f32 {
 
 // The picture that mirrors show: simpler, and half as large.
 @fragment fn seen_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  let n = normalize(in.normal) * select(-1.0, 1.0, front);
+  let land = faces(in);
+  let n = select(normalize(in.normal) * select(-1.0, 1.0, front), land.xyz, in.ground.x > 0.5);
   let across = abs(in.local_normal);
   let uv = select(select(in.local.xy, in.local.zy, across.x > across.z), in.local.xz, across.y > max(across.x, across.z));
   let bare = in.surface.z > 99.0;
@@ -519,6 +565,8 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
 }
 
 @fragment fn thing_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let land = faces(in);
+  let is_land = in.ground.x > 0.5;
   let across = abs(in.local_normal);
   var uv = in.local.xy;
   if (across.y > across.x && across.y > across.z) { uv = in.local.xz; } else if (across.x > across.z) { uv = in.local.zy; }
@@ -526,12 +574,12 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   // Hills: grass where one can walk, and rock where it is steep.
   let blades = in.surface.z > 15.0 && !bare;
   let hills = in.surface.z > 11.5 && !bare && !blades;
-  let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - in.normal.y + 0.14 * (cloud(in.world.xz * 0.4) - 0.5)), hills);
+  let plain = select(normalize(in.normal) * select(-1.0, 1.0, front || blades), land.xyz, is_land);
+  let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - plain.y + 0.14 * (cloud(in.world.xz * 0.4) - 0.5)), hills);
   let blur = max(fwidth(uv), vec2f(0.0001));
   var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare || blades), uv, blur);
   if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
   // The slope of the surface, from how its height changes from one pixel to the next.
-  let plain = normalize(in.normal) * select(-1.0, 1.0, front || blades);
   let dx = dpdx(in.world);
   let dy = dpdy(in.world);
   let rx = cross(dy, plain);
@@ -598,8 +646,8 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   let base = mix(vec3f(0.04), color, metal);
   let mirror = base + (max(vec3f(1.0 - rough), base) - base) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
   // Only the real style has the picture of the corners, and what one can see through is not in it.
-  var free = 1.0;
-  if (g.look.x > 0.5 && in.surface.w >= 1.0) { free = open(in.screen.xy, length(to_eye)); }
+  var free = select(1.0, land.w, is_land);
+  if (g.look.x > 0.5 && in.surface.w >= 1.0) { free *= open(in.screen.xy, length(to_eye)); }
   var back = reflect(-v, n);
   var mirrored = sky(back) + 0.1 * day;
   if (g.low.w > 0.0) {

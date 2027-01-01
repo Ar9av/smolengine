@@ -122,6 +122,20 @@ function prepare() {
   [9, 10].forEach((place) => gl.enableVertexAttribArray(place));
   gl.vertexAttribIPointer(9, 4, gl.UNSIGNED_BYTE, 8, 0);
   gl.vertexAttribPointer(10, 4, gl.UNSIGNED_BYTE, true, 8, 4);
+  // Where there are no hills, both pictures have one point.
+  const [wide, deep, hills, levels, heights, slopes] = room.slice(2).map((n, i) => i < 4 ? Math.max(1, n) : n);
+  ground = [gl.R32F, gl.RGBA8].map((format, i) => {
+    const t = gl.createTexture(), w = wide + 1 - i, h = deep + 1 - i;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, i ? levels : 1, format, w, h, hills);
+    for (const [k, v] of [['MIN', i ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST], ['MAG', i ? gl.LINEAR : gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl[`TEXTURE_${k}_FILTER`], v);
+    if (!room[4]) return t;
+    if (!i) gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, w, h, hills, gl.RED, gl.FLOAT, f32(heights, w * h * hills));
+    else for (let level = 0, at = slopes, x = w, y = h; level < levels; level++, at += x * y * hills * 4, x >>= 1, y >>= 1) {
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, 0, x, y, hills, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, at, x * y * hills * 4));
+    }
+    return t;
+  });
   bones = { texture: texture(gl.RGBA32F, 3 * Math.max(1, room[0]), Math.max(1, room[1]), gl.NEAREST), wide: 3 * room[0] };
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.indices);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, u32(indices, indexCount), gl.STATIC_DRAW);
@@ -145,7 +159,7 @@ function shade(maps, lamps) {
   shadows = [maps, lamps];
 }
 
-let layers, bones, bounces, bounced, many, light, bright, bloom, picture, deep, noisy, corners;
+let layers, ground, bones, bounces, bounced, many, light, bright, bloom, picture, deep, noisy, corners;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
@@ -212,6 +226,8 @@ function draw() {
   fill(gl.ARRAY_BUFFER, 'things', things, thingCount);
   put(10, bones.texture);
   if (poseCount) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, bones.wide, poseCount / 4 / bones.wide, gl.RGBA, gl.FLOAT, f32(pose, poseCount));
+
+  ground.forEach((t, i) => { gl.activeTexture(gl.TEXTURE11 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); });
 
   // The last draws can be seen through, and each has its glow after all of them.
   const count = (rest.length - clear) / 4, solid = count - clear;

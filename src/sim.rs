@@ -4,7 +4,7 @@
 use crate::aim::Aim;
 use crate::figure::Motion;
 use crate::forces::Car;
-use crate::land::{self, Land};
+use crate::land;
 use crate::mesh;
 use crate::play::Keys;
 use crate::route::Way;
@@ -167,7 +167,8 @@ impl Space<'_> {
 pub type Shapes = Vec<Option<SharedShape>>;
 
 pub fn shapes(game: &Game) -> Shapes {
-    game.kinds.iter().map(|k| k.shape.as_ref().and_then(|text| shape(text))).collect()
+    let one = |k: &Kind| k.land.as_ref().map(|l| l.shape()).or_else(|| shape(k.shape.as_ref()?));
+    game.kinds.iter().map(one).collect()
 }
 
 fn shape(text: &str) -> Option<SharedShape> {
@@ -187,7 +188,6 @@ fn shape(text: &str) -> Option<SharedShape> {
         "cloth" => Some(SharedShape::cuboid(n[0] / 2.0, n[1] / 2.0, 0.02)),
         "sheet" => Some(SharedShape::cuboid(n[0] / 2.0, 0.02, n[1] / 2.0)),
         "ring" => Some(SharedShape::cylinder(0.1, n[0] + n[1] / 2.0)),
-        "hills" => Some(Land::new(&n).shape()),
         _ => points(&mesh::shape(text).ok()?.vertices.iter().map(|v| v.at).collect::<Vec<_>>()),
     }
 }

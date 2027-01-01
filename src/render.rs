@@ -2,6 +2,7 @@
 //! Everything is drawn into a picture first, and the window shows that same picture: an agent sees what a player sees.
 
 use crate::bounce::Bounce;
+use crate::land::Maps;
 pub use crate::picture::{Extra, button_at, camera};
 use crate::picture::{Globals, LAMP_SIZE, Picture, SHADOW_SIZE, Shapes};
 use crate::sim::World;
@@ -81,6 +82,8 @@ pub struct Renderer {
     holds: Buffer,
     /// How the bones of all figures stand in this picture.
     bones: Texture,
+    /// The heights and the slopes of all hills.
+    ground: [TextureView; 2],
     indices: Buffer,
     things: Buffer,
     rects: Buffer,
@@ -170,6 +173,47 @@ fn bounces(d: &Device, queue: &Queue, all: Option<&Bounce>) -> TextureView {
     t.create_view(&Default::default())
 }
 
+/// Puts the heights and slopes of all hills on the graphics card.
+fn ground(d: &Device, queue: &Queue, all: &Maps) -> [TextureView; 2] {
+    let [wide, deep, count] = all.size.map(|n| n.max(1) as u32);
+    let make = |width: u32, height: u32, format, levels| {
+        d.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d { width, height, depth_or_array_layers: count },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    };
+    let maps = [
+        make(wide + 1, deep + 1, TextureFormat::R32Float, 1),
+        make(wide, deep, TextureFormat::Rgba8Unorm, all.levels.max(1) as u32),
+    ];
+    let mut slopes = &all.slopes[..];
+    let heights = bytemuck::cast_slice(&all.heights);
+    for (t, level) in std::iter::once((&maps[0], 0)).chain((0..all.levels as u32).map(|l| (&maps[1], l))) {
+        let size = Extent3d { width: t.width() >> level, height: t.height() >> level, depth_or_array_layers: count };
+        let now = if t.format() == TextureFormat::R32Float {
+            heights
+        } else {
+            let (now, rest) = slopes.split_at((size.width * size.height * count * 4) as usize);
+            slopes = rest;
+            now
+        };
+        if !now.is_empty() {
+            let layout =
+                TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.width * 4), rows_per_image: Some(size.height) };
+            queue.write_texture(TexelCopyTextureInfo { mip_level: level, ..t.as_image_copy() }, now, layout, size);
+        }
+    }
+    let wide = TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() };
+    maps.map(|t| t.create_view(&wide))
+}
+
 /// Room for how the bones stand.
 fn bones(d: &Device, [wide, high]: [usize; 2]) -> Texture {
     let size = (wide.max(1) as u32 * 3, high.max(1) as u32);
@@ -187,9 +231,21 @@ fn bones(d: &Device, [wide, high]: [usize; 2]) -> Texture {
     })
 }
 
-fn shadow_group(d: &Device, pipe: &RenderPipeline, globals: &Buffer, bones: &Texture) -> BindGroup {
+fn shadow_groups(
+    d: &Device,
+    pipes: [&RenderPipeline; 3],
+    globals: &Buffer,
+    bones: &Texture,
+    heights: &TextureView,
+) -> [BindGroup; 3] {
     let bones = bones.create_view(&Default::default());
-    group(d, pipe, &[(0, globals.as_entire_binding()), (10, BindingResource::TextureView(&bones))])
+    let all = [
+        (0, globals.as_entire_binding()),
+        (10, BindingResource::TextureView(&bones)),
+        (11, BindingResource::TextureView(heights)),
+    ];
+    // No lamp asks for the shadow of hills.
+    [0, 1, 2].map(|i| group(d, pipes[i], &all[..if i == 2 { 2 } else { 3 }]))
 }
 
 /// Hills have a second shadow map beside the first, for what is further away. Then come those of the lamps.
@@ -326,8 +382,9 @@ impl Renderer {
             ..linear
         });
         let bones = bones(&device, [0; 2]);
-        let shadow_groups =
-            [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe].map(|pipe| shadow_group(&device, pipe, &globals, &bones));
+        let ground = ground(&device, &queue, &Maps::default());
+        let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe];
+        let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &ground[0]);
         let puff_group = group(&device, &puff_pipe, &[(0, globals.as_entire_binding())]);
         let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
@@ -337,6 +394,7 @@ impl Renderer {
             corners: empty(BufferUsages::VERTEX),
             holds: empty(BufferUsages::VERTEX),
             bones,
+            ground,
             indices: empty(BufferUsages::INDEX),
             things: empty(BufferUsages::VERTEX),
             rects: empty(BufferUsages::VERTEX),
@@ -402,8 +460,10 @@ impl Renderer {
         self.holds = buffer(&self.device, self.shapes.holds.len() * 8, BufferUsages::VERTEX);
         self.queue.write_buffer(&self.holds, 0, self.shapes.holds.as_flattened());
         self.bones = bones(&self.device, self.shapes.bones);
-        self.shadow_groups = [&self.shadow_pipe, &self.shadow_far_pipe, &self.shadow_lamp_pipe]
-            .map(|pipe| shadow_group(&self.device, pipe, &self.globals, &self.bones));
+        // They are only needed there too.
+        self.ground = ground(&self.device, &self.queue, &std::mem::take(&mut self.shapes.ground));
+        let pipes = [&self.shadow_pipe, &self.shadow_far_pipe, &self.shadow_lamp_pipe];
+        self.shadow_groups = shadow_groups(&self.device, pipes, &self.globals, &self.bones, &self.ground[0]);
         self.indices = buffer(&self.device, indices.len() * 4, BufferUsages::INDEX);
         self.queue.write_buffer(&self.corners, 0, bytemuck::cast_slice(corners));
         self.queue.write_buffer(&self.indices, 0, bytemuck::cast_slice(indices));
@@ -431,7 +491,10 @@ impl Renderer {
         // What all surfaces need for their light.
         let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
         let bones = self.bones.create_view(&Default::default());
+        let [heights, slopes] = self.ground.each_ref().map(BindingResource::TextureView);
         let lit = [
+            (11, heights),
+            (12, slopes),
             (0, self.globals.as_entire_binding()),
             (10, BindingResource::TextureView(&bones)),
             (1, BindingResource::TextureView(&self.shadow)),
@@ -441,7 +504,7 @@ impl Renderer {
             (8, BindingResource::TextureView(&self.bounces.1)),
             (6, relief),
         ];
-        let lit_simply = lit[..7].to_vec();
+        let lit_simply = lit[..9].to_vec();
         self.canvas = Some(Canvas {
             size,
             light_many: make(size, LIGHT, SAMPLES, TextureUsages::empty()),

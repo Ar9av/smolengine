@@ -210,14 +210,17 @@ pub extern "C" fn text() -> *const usize {
 }
 
 /// The corners and triangles of all shapes, then the textures: how wide, how many, and where their colors and reliefs are.
-/// Then what holds each corner of a figure, and how large the picture of all bones is.
+/// Then what holds each corner of a figure, and how large the picture of all bones is. Then how large the pictures of hills are,
+/// how many hills there are, how many pictures of their slopes, and where both are.
 #[unsafe(no_mangle)]
 pub extern "C" fn shapes() -> *const usize {
     list(with(|p| {
         let l = &p.shapes.layers;
         let pictures = [l.side, l.count, at(&l.color)[0], at(&l.relief)[0]];
         let bones = [at(&p.shapes.holds)[0], p.shapes.bones[0], p.shapes.bones[1]];
-        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures, &bones].concat()
+        let (g, [wide, deep, count]) = (&p.shapes.ground, p.shapes.ground.size);
+        let ground = [wide, deep, count, g.levels, at(&g.heights)[0], at(&g.slopes)[0]];
+        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures, &bones, &ground].concat()
     }))
 }
 

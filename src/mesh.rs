@@ -1,7 +1,7 @@
 //! Shapes written as text: `box 1 2 1`, `sphere .5`, `capsule .4 1.8`.
 //! Y is up, shapes are centred on the origin, and triangles face outward.
 
-use crate::land::{self, Land};
+use crate::land;
 use crate::world::unknown;
 use rapier3d::math::{Pose, Vector};
 use std::f32::consts::{PI, TAU};
@@ -166,7 +166,7 @@ fn round(text: &str, sides: usize) -> Result<Mesh, String> {
         }
         "ring" => ring(n[0], n[1], sides),
         "rock" => rock([n[0], n[1], n[2]]),
-        "hills" => Land::new(&n).mesh(),
+        "hills" => land::patch(),
         "prism" => prism(n[0] as usize, n[1], n[2]),
         "sphere" => lathe(sides, &arc(sides, n[0], 0.0, 0.0, PI)),
         "cylinder" => {

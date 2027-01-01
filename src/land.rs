@@ -6,11 +6,17 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::SharedShape;
 
-/// The ground is drawn in squares of this many cells on each side, and only those in view.
-pub const SQUARE: usize = 32;
-/// Cells on one side. ponytail: one grid for all of it, so very wide hills are coarse: 4 units for a width of 1,000.
-const MOST: f32 = 256.0;
-pub const WIDEST: f32 = 2000.0;
+/// There are so many cells on each side, or a multiple of it.
+const SQUARE: usize = 32;
+/// Cells on one side: 2 units each, up to a width of 2048.
+const MOST: f32 = 1024.0;
+pub const WIDEST: f32 = 4096.0;
+/// The ground is drawn in squares of this many cells on each side. Further away the cells of a square are 2, 4, 8 … times as
+/// wide.
+pub const PATCH: usize = 16;
+/// How far away, in its own widths, a square begins to be too far for its cells. The same number is in shader.wgsl. Less than
+/// 4.2 would leave cracks between squares, see `no_cracks_between_near_and_far`.
+const RANGE: f32 = 4.4;
 /// How far up the ground must face to be walked on, or to grow something: 45 degrees.
 const WALKABLE: f32 = 0.7;
 
@@ -24,6 +30,40 @@ pub struct Land {
     heights: Vec<f32>,
     /// Level places: x, z and radius.
     level: Vec<[f32; 3]>,
+    /// The lowest and highest place of each square: first the small ones, then those twice as wide, up to one for all.
+    bounds: Vec<(usize, Vec<[f32; 2]>)>,
+}
+
+/// A square that is drawn: its first cell, and how many times it is twice as wide as the smallest ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Patch {
+    pub from: [usize; 2],
+    pub twice: usize,
+}
+
+/// The heights and slopes of all hills as pictures for the graphics card.
+#[derive(Default)]
+pub struct Maps {
+    /// How many cells the widest and the deepest hills have, and how many hills there are.
+    pub size: [usize; 3],
+    /// For each corner of a cell.
+    pub heights: Vec<f32>,
+    /// Four numbers for each cell: which way it faces to the side and to the front, how open to the sky it is, and whether it is
+    /// a hollow or a ridge. Then the same again, each time half as wide, as often as `levels` says.
+    pub slopes: Vec<u8>,
+    pub levels: usize,
+}
+
+/// The square that is drawn for hills: shader.wgsl puts its corners where the heights are.
+pub fn patch() -> Mesh {
+    let (mut m, row) = (Mesh::default(), PATCH as u32 + 1);
+    for i in 0..row * row {
+        m.vertices.push(Vertex::new([(i % row) as f32, 0.0, (i / row) as f32], [0.0, 1.0, 0.0], [1.0; 3]));
+    }
+    for a in (0..row * (row - 1)).filter(|i| i % row < row - 1) {
+        m.indices.extend([a, a + row, a + 1, a + 1, a + row, a + row + 1]);
+    }
+    m
 }
 
 /// From 0 to 1, for a corner of the grid.
@@ -92,7 +132,7 @@ impl Land {
             // Wide valleys and narrow tops.
             *h = (t * (0.35 + 0.65 * t) - 0.5) * size[1];
         }
-        let mut land = Self { size, cells, heights, level: Vec::new() };
+        let mut land = Self { size, cells, heights, level: Vec::new(), bounds: Vec::new() };
         for flat in n[4..].as_chunks::<3>().0 {
             let [x, z, radius] = *flat;
             let Some(to) = land.at(x, z) else { continue };
@@ -108,7 +148,94 @@ impl Land {
             }
             land.level.push(*flat);
         }
+        land.bounds = land.bounds();
         land
+    }
+
+    fn bounds(&self) -> Vec<(usize, Vec<[f32; 2]>)> {
+        let [mut wide, mut deep] = self.cells.map(|n| n / PATCH);
+        let both = |a: [f32; 2], b: [f32; 2]| [a[0].min(b[0]), a[1].max(b[1])];
+        let nothing = [f32::MAX, f32::MIN];
+        let small = (0..wide * deep).map(|i| {
+            let (c, r) = (i % wide * PATCH, i / wide * PATCH);
+            let all = (r..=r + PATCH).flat_map(|r| &self.heights[r * (self.cells[0] + 1) + c..][..=PATCH]);
+            all.fold(nothing, |b, h| both(b, [*h; 2]))
+        });
+        let mut all = vec![(wide, small.collect::<Vec<_>>())];
+        while wide.max(deep) > 1 {
+            let (was, from) = (wide, &all[all.len() - 1].1);
+            let old = deep;
+            (wide, deep) = (wide.div_ceil(2), deep.div_ceil(2));
+            let four = |i: usize| {
+                let (x, z) = (i % wide * 2, i / wide * 2);
+                let parts = (z..(z + 2).min(old)).flat_map(|z| (x..(x + 2).min(was)).map(move |x| z * was + x));
+                parts.fold(nothing, |b, i| both(b, from[i]))
+            };
+            let next = (0..wide * deep).map(four).collect();
+            all.push((wide, next));
+        }
+        all
+    }
+
+    /// The squares to draw for an eye over this place: small ones near it. Asks what can be `seen` of a ball.
+    pub fn patches(&self, eye: [f32; 2], seen: &impl Fn(Vector, f32) -> bool) -> Vec<Patch> {
+        let mut out = Vec::new();
+        self.split(self.bounds.len() - 1, [0, 0], eye, seen, &mut out);
+        out
+    }
+
+    fn split(&self, twice: usize, at: [usize; 2], eye: [f32; 2], seen: &impl Fn(Vector, f32) -> bool, out: &mut Vec<Patch>) {
+        let (wide, all) = &self.bounds[twice];
+        let Some([low, high]) = all.get(at[1] * wide + at[0]).copied().filter(|_| at[0] < *wide) else { return };
+        let side = PATCH << twice;
+        let place = |cell: usize, a: usize| (cell.min(self.cells[a]) as f32 / self.cells[a] as f32 - 0.5) * self.size[a * 2];
+        let [x, z] = [0, 1].map(|a| [place(at[a] * side, a), place((at[a] + 1) * side, a)]);
+        let (low, high) = (Vector::new(x[0], low, z[0]), Vector::new(x[1], high, z[1]));
+        if !seen((low + high) / 2.0, (high - low).length() / 2.0) {
+            return;
+        }
+        let apart = |[from, to]: [f32; 2], eye: f32| (from - eye).max(eye - to).max(0.0);
+        let far = libm::hypotf(apart(x, eye[0]), apart(z, eye[1]));
+        let cell = self.cell();
+        if twice > 0 && far <= RANGE * (side / 2) as f32 * cell[0].max(cell[1]) {
+            for i in 0..4 {
+                self.split(twice - 1, [at[0] * 2 + i % 2, at[1] * 2 + i / 2], eye, seen, out);
+            }
+        } else {
+            out.push(Patch { from: at.map(|n| n * side), twice });
+        }
+    }
+
+    /// The width and the depth of one cell.
+    fn cell(&self) -> [f32; 2] {
+        [0, 1].map(|a| self.size[a * 2] / self.cells[a] as f32)
+    }
+
+    /// What shader.wgsl needs to know to draw a square: where it begins and how many cells there are, and how large these are.
+    pub fn numbers(&self, p: Patch) -> [f32; 4] {
+        let two = |[a, b]: [usize; 2], by: usize| (a / by + b / by * 256) as f32;
+        let [x, z] = self.cell();
+        [two(p.from, PATCH), two(self.cells, SQUARE), x, z]
+    }
+
+    /// From 0 to 1 how open to the sky it is at every eighth corner, as the hills around hide it. Row by row.
+    fn open(&self) -> Vec<f32> {
+        let (cell, [wide, deep]) = (self.cell(), self.cells.map(|n| n as i32));
+        let high = |c: i32, r: i32| self.heights[(r * (wide + 1) + c) as usize];
+        let one = |i: i32| {
+            let (c, r) = (i % (wide / 8 + 1) * 8, i / (wide / 8 + 1) * 8);
+            let ways = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+            let hidden = ways.map(|(x, z)| {
+                let steps = (1..7).map(|n| (c + (x << n), r + (z << n), (1 << n) as f32));
+                let inside = steps.filter(|s| (0..=wide).contains(&s.0) && (0..=deep).contains(&s.1));
+                let up = inside
+                    .map(|(a, b, n)| (high(a, b) - high(c, r)) / (n * libm::hypotf(x as f32 * cell[0], z as f32 * cell[1])));
+                let up = up.fold(0.0, f32::max);
+                up * up / (1.0 + up * up)
+            });
+            1.0 - hidden.iter().sum::<f32>() / 8.0
+        };
+        (0..(wide / 8 + 1) * (deep / 8 + 1)).map(one).collect()
     }
 
     fn corner(&self, c: usize, r: usize) -> [f32; 3] {
@@ -151,8 +278,14 @@ impl Land {
 
     /// How much of the ground can be walked on, from 0 to 1.
     pub fn walkable(&self) -> f32 {
-        let mesh = self.mesh();
-        mesh.vertices.iter().filter(|v| v.normal[1] > WALKABLE).count() as f32 / mesh.vertices.len() as f32
+        let all = (0..=self.cells[1]).flat_map(|r| (0..=self.cells[0]).map(move |c| (r, c)));
+        let flat = all.filter(|(r, c)| {
+            let [a, b] = [self.corner(c.saturating_sub(1), *r), self.corner((c + 1).min(self.cells[0]), *r)];
+            let [d, e] = [self.corner(*c, r.saturating_sub(1)), self.corner(*c, (r + 1).min(self.cells[1]))];
+            let (dx, dz) = ((b[1] - a[1]) / (b[0] - a[0]), (e[1] - d[1]) / (e[2] - d[2]));
+            1.0 / (1.0 + dx * dx + dz * dz).sqrt() > WALKABLE
+        });
+        flat.count() as f32 / self.heights.len() as f32
     }
 
     pub fn size(&self) -> [f32; 3] {
@@ -165,25 +298,73 @@ impl Land {
         SharedShape::heightfield(Array2::new(deep, wide, all), Vector::new(self.size[0], 1.0, self.size[2]))
     }
 
-    /// Its triangles come square after square, each with the same number of them.
-    pub fn mesh(&self) -> Mesh {
-        let mut m = Mesh::default();
-        let [wide, deep] = self.cells;
-        for r in 0..=deep {
-            for c in 0..=wide {
-                let [x, a] = [self.corner(c.saturating_sub(1), r), self.corner((c + 1).min(wide), r)];
-                let [z, b] = [self.corner(c, r.saturating_sub(1)), self.corner(c, (r + 1).min(deep))];
-                let (dx, dz) = ((a[1] - x[1]) / (a[0] - x[0]), (b[1] - z[1]) / (b[2] - z[2]));
-                let long = (1.0 + dx * dx + dz * dz).sqrt();
-                m.vertices.push(Vertex::new(self.corner(c, r), [-dx / long, 1.0 / long, -dz / long], [1.0; 3]));
+    /// Its triangles. Only those around a place are as small as its cells, the others much larger.
+    pub fn triangles(&self, x: f32, z: f32, around: f32) -> Vec<[[f32; 3]; 3]> {
+        let mut out = Vec::new();
+        let step = self.cells.map(|n| n.div_ceil(256));
+        let mut two = |c: usize, r: usize, [w, d]: [usize; 2]| {
+            let p = [(0, 0), (0, d), (w, 0), (w, d)]
+                .map(|(a, b)| self.corner((c + a).min(self.cells[0]), (r + b).min(self.cells[1])));
+            out.extend([[p[0], p[1], p[2]], [p[2], p[1], p[3]]]);
+        };
+        for (r, c) in (0..self.cells[1]).step_by(step[1]).flat_map(|r| (0..self.cells[0]).step_by(step[0]).map(move |c| (r, c))) {
+            let p = self.corner(c, r);
+            if step == [1, 1] || libm::hypotf(p[0] - x, p[2] - z) > around {
+                two(c, r, step);
+            } else {
+                (0..step[0] * step[1]).for_each(|i| two(c + i % step[0], r + i / step[0], [1, 1]));
             }
         }
-        let row = wide as u32 + 1;
-        for (square_z, square_x) in (0..deep / SQUARE).flat_map(|z| (0..wide / SQUARE).map(move |x| (z, x))) {
-            for (r, c) in (0..SQUARE).flat_map(|r| (0..SQUARE).map(move |c| (square_z * SQUARE + r, square_x * SQUARE + c))) {
-                let a = r as u32 * row + c as u32;
-                m.indices.extend([a, a + row, a + 1, a + 1, a + row, a + row + 1]);
+        out
+    }
+}
+
+impl Maps {
+    /// The pictures of all these hills, which lie in layers.
+    pub fn new<'a>(all: impl Iterator<Item = &'a Land> + Clone) -> Self {
+        let most = |a: usize| all.clone().map(|l| l.cells[a]).max().unwrap_or(0);
+        let size = [most(0), most(1), all.clone().count()];
+        let [wide, deep, count] = size;
+        // No hills have less than two squares on a side.
+        let levels = if count > 0 { 6 } else { 0 };
+        let mut m = Self { size, heights: vec![0.0; (wide + 1) * (deep + 1) * count], slopes: Vec::new(), levels };
+        let mut slopes = vec![0; wide * deep * count * 4];
+        for (i, l) in all.enumerate() {
+            let (across, cell, open) = (l.cells[0] + 1, l.cell(), l.open());
+            for (r, row) in l.heights.chunks(across).enumerate() {
+                let at = i * (wide + 1) * (deep + 1) + r * (wide + 1);
+                m.heights[at..at + across].copy_from_slice(row);
             }
+            let high = |c: usize, r: usize| l.heights[r * across + c];
+            for (r, c) in (0..l.cells[1]).flat_map(|r| (0..l.cells[0]).map(move |c| (r, c))) {
+                let [a, b, x, y] = [high(c, r), high(c + 1, r), high(c, r + 1), high(c + 1, r + 1)];
+                let (dx, dz) = ((b - a + y - x) / (2.0 * cell[0]), (x - a + y - b) / (2.0 * cell[1]));
+                let long = (1.0 + dx * dx + dz * dz).sqrt();
+                let (near, next) =
+                    (|n: usize, a: usize| n.saturating_sub(4).min(l.cells[a]), |n: usize, a: usize| (n + 5).min(l.cells[a]));
+                let around = high(near(c, 0), r) + high(next(c, 0), r) + high(c, near(r, 1)) + high(c, next(r, 1));
+                let ridge = ((a + b + x + y) - around) / (16.0 * cell[0].max(cell[1]));
+                // Between the four places around it where that is known.
+                let (u, v) = ((c as f32 + 0.5) / 8.0, (r as f32 + 0.5) / 8.0);
+                let (k, n) = (v as usize * (l.cells[0] / 8 + 1) + u as usize, l.cells[0] / 8 + 1);
+                let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+                let sky = mix(mix(open[k], open[k + 1], u.fract()), mix(open[k + n], open[k + n + 1], u.fract()), v.fract());
+                let four = [0.5 - dx / long * 0.5, 0.5 - dz / long * 0.5, sky, 0.5 + ridge];
+                let at = ((i * deep + r) * wide + c) * 4;
+                slopes[at..at + 4].copy_from_slice(&four.map(|n| (n * 255.0).round() as u8));
+            }
+        }
+        let (mut wide, mut deep) = (wide, deep);
+        for _ in 0..levels {
+            m.slopes.extend(&slopes);
+            let (half, less) = (wide / 2, deep / 2);
+            let four = |i: usize| {
+                let (layer, r, c, n) = (i / 4 / (half * less), i / 4 / half % less * 2, i / 4 % half * 2, i % 4);
+                let at = |r: usize, c: usize| u32::from(slopes[((layer * deep + r) * wide + c) * 4 + n]);
+                ((at(r, c) + at(r, c + 1) + at(r + 1, c) + at(r + 1, c + 1) + 2) / 4) as u8
+            };
+            slopes = (0..half * less * count * 4).map(four).collect();
+            (wide, deep) = (half, less);
         }
         m
     }
@@ -212,7 +393,7 @@ mod tests {
     fn the_height_the_shape_and_the_mesh_agree() {
         for text in ["hills 300 30 200 7", "hills 64 12 64 3 5 -4 10", "hills 1000 80 1000 1"] {
             let l = land(text);
-            let (shape, mesh) = (l.shape(), l.mesh());
+            let shape = l.shape();
             for i in 0..500 {
                 let p = [chance(1, i, 0) - 0.5, chance(1, i, 1) - 0.5];
                 let (x, z) = (p[0] * l.size[0], p[1] * l.size[2]);
@@ -220,14 +401,53 @@ mod tests {
                 let (high, seen) = (l.at(x, z).unwrap(), 1000.0 - hit.unwrap());
                 assert!((high - seen).abs() < 0.01, "{text} at {x} {z}: {high} and {seen}");
             }
-            for v in &mesh.vertices {
-                assert!((v.at[1] - l.at(v.at[0], v.at[2]).unwrap()).abs() < 1e-2);
+            for p in l.triangles(0.0, 0.0, 1e9).into_iter().flatten() {
+                assert!((p[1] - l.at(p[0], p[2]).unwrap()).abs() < 1e-2);
             }
-            let high = mesh.vertices.iter().map(|v| v.at[1]).fold(f32::MIN, f32::max);
+            let high = l.heights.iter().copied().fold(f32::MIN, f32::max);
             assert!(high <= l.size[1] / 2.0 + 1e-3 && l.walkable() > 0.8, "{text}: {high}, {}", l.walkable());
-            assert_eq!(mesh.indices.len() % (SQUARE * SQUARE * 6), 0);
         }
         assert!(land("hills 64 12 64 3").at(33.0, 0.0).is_none());
+    }
+
+    /// The same as `ground` in shader.wgsl.
+    fn drawn(l: &Land, p: Patch, corner: [usize; 2], eye: [f32; 2]) -> [f32; 3] {
+        let spot = |corner: [usize; 2]| {
+            let [c, r] = [0, 1].map(|a| (p.from[a] + (corner[a] << p.twice)).min(l.cells[a]));
+            l.corner(c, r)
+        };
+        let (a, b) = (spot(corner), spot(corner.map(|n| n & !1)));
+        let range = RANGE * (PATCH << p.twice) as f32 * l.cell()[0].max(l.cell()[1]);
+        let t = ((libm::hypotf(a[0] - eye[0], a[2] - eye[1]) / range - 0.84) / 0.15).clamp(0.0, 1.0);
+        [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+    }
+
+    /// Every edge of a triangle is that of another one, turned around, or lies at the end of the hills. So nobody sees through.
+    #[test]
+    fn no_cracks_between_near_and_far() {
+        for text in ["hills 1000 60 1000 4", "hills 400 30 900 2", "hills 4000 300 700 9"] {
+            let (l, mesh) = (land(text), patch());
+            for i in 0..12 {
+                let eye = [0, 2].map(|a| (chance(5, i, a) - 0.5) * 1.3 * l.size[a as usize]);
+                let mut edges = std::collections::HashMap::<_, i32>::new();
+                let all = l.patches(eye, &|_, _| true);
+                for p in &all {
+                    let at = mesh.vertices.iter().map(|v| drawn(&l, *p, [v.at[0] as usize, v.at[2] as usize], eye));
+                    let at: Vec<_> = at.map(|p| p.map(|n| (n * 100.0).round() as i32)).collect();
+                    for t in mesh.indices.chunks(3) {
+                        for (a, b) in [(0, 1), (1, 2), (2, 0)].map(|(a, b)| (at[t[a] as usize], at[t[b] as usize])) {
+                            *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
+                        }
+                    }
+                }
+                let end = |p: [i32; 3]| [0, 2].map(|a| (p[a].abs() as f32 / 50.0 - l.size[a]).abs() < 0.1);
+                let open =
+                    edges.iter().filter(|(e, n)| **n != 0 && e.0 != e.1 && end(e.0).iter().zip(end(e.1)).all(|(a, b)| !(a & b)));
+                assert_eq!(open.count(), 0, "{text} from {eye:?}");
+                assert!(all.len() < 900, "{text}: {} squares", all.len());
+            }
+            assert!(l.patches([0.0, 0.0], &|_, _| false).is_empty());
+        }
     }
 
     #[test]
