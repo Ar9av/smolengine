@@ -158,7 +158,7 @@ function shade(maps, lamps) {
   shadows = [maps, lamps];
 }
 
-let layers, ground, bones, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners;
+let layers, ground, bones, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
@@ -312,7 +312,14 @@ function draw() {
   gl.depthFunc(gl.LEQUAL);
   gl.useProgram(pipes.sky);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  if (clear) {
+  const last = Array.from({ length: clear }, (_, i) => [through.slice(i * 4, i * 4 + 4), through[clear * 4 + i]]);
+  // Browsers finish a shader when it is first used in a new way, which takes up to a third of a second. So that no game stops for
+  // it, the first picture has one corner of each kind of these, in a single pixel.
+  const first = !warm && solid > 0;
+  if (first) last.push(...[0, 256].map((glow) => [[rest[0], rest[0] + 3, 0, 1], glow]));
+  if (last.length) {
+    warm ||= first;
+    gl.scissor(0, 0, 1, 1);
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.CONSTANT_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.enable(gl.CULL_FACE);
@@ -320,8 +327,8 @@ function draw() {
     gl.bindVertexArray(buffers.solid);
     gl.useProgram(pipes.thing);
     // Only the front of a thing is seen through, not its other parts inside it, so the front is found first.
-    for (let i = 0; i < clear; i++) {
-      const what = through.slice(i * 4, i * 4 + 4), glow = through[clear * 4 + i];
+    for (const [i, [what, glow]] of last.entries()) {
+      if (i === clear) gl.enable(gl.SCISSOR_TEST);
       if (glow >= 256) {
         gl.useProgram(pipes.puff);
         gl.depthMask(false);
@@ -338,6 +345,7 @@ function draw() {
     }
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
   }
   gl.disable(gl.DEPTH_TEST);
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, many.frame);

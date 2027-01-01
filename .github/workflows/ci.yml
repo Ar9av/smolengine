@@ -26,7 +26,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal -t x86_64-unknown-linux-musl
       - run: cargo test --no-fail-fast --lib --bins --tests --target x86_64-unknown-linux-musl
-        env: { CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld }
+      # What people build, with its packed table of addresses, must start too.
+      - run: cargo build --release --target x86_64-unknown-linux-musl && target/x86_64-unknown-linux-musl/release/smolengine play tests/powers all
 
   # The window has only been used on a Mac. This shows that it compiles elsewhere, and that worlds end the same.
   desktop:

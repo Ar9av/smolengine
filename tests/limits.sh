@@ -3,7 +3,6 @@
 # Needs a Mac, Node, and: rustup target add wasm32-unknown-unknown x86_64-unknown-linux-musl
 set -eu
 cd "$(dirname "$0")/.."
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
