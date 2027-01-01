@@ -375,7 +375,7 @@ const _: () = {
 };
 
 impl World {
-    fn new(game: &Game, shapes: &Shapes, seed: u64, level: usize) -> Result<Self, String> {
+    pub(crate) fn new(game: &Game, shapes: &Shapes, seed: u64, level: usize) -> Result<Self, String> {
         let mut w = Self {
             tick: 0,
             rng: Rng(seed),

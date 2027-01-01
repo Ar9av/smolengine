@@ -233,6 +233,11 @@ impl Live {
         }
     }
 
+    /// How the files of this game are read.
+    pub fn files(&self) -> Files {
+        self.files.clone()
+    }
+
     /// The same number as before means the same picture as before.
     pub fn moment(&self) -> u32 {
         self.moment

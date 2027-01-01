@@ -1,16 +1,17 @@
 //! The window: shows the renderer's picture, passes on keys, and looks for changed files.
 
 use crate::audio::Mixer;
+use crate::edit::Editor;
 use crate::live::Live;
 use crate::render::{Extra, Renderer, button_at, instance, open};
-use crate::sim::What;
+use crate::sim::{What, World};
 use crate::speaker;
-use crate::world::plain;
+use crate::world::{Game, plain};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wgpu::CurrentSurfaceTexture::{Lost, Occluded, Outdated, Suboptimal, Success, Timeout, Validation};
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
@@ -26,29 +27,13 @@ pub type Load = Box<dyn Fn() -> Result<Texts, Vec<String>>>;
 
 pub type Keep = Box<dyn Fn(&str)>;
 
+/// Writes game.json.
+pub type Write = Box<dyn Fn(&str) -> Result<(), String>>;
+
 /// Opens the game in a window and returns when it is closed. With `load`, it takes over changed files.
-/// `keep` is given what the player has reached, whenever that changes.
-pub fn run(live: Live, load: Option<Load>, keep: Option<Keep>) -> Result<(), Vec<String>> {
-    let files = load.as_ref().map(|l| l()).transpose()?.unwrap_or_default();
-    let mixer = Arc::new(Mutex::new(Mixer::default()));
-    let now = Instant::now();
-    let mut app = App {
-        live,
-        load,
-        keep,
-        files,
-        looked: now,
-        before: now,
-        rest: now,
-        labels: false,
-        drawn: None,
-        screen: None,
-        failed: None,
-        mixer,
-        speaking: false,
-        mouse: (0.0, 0.0),
-        caught: false,
-    };
+/// `keep` is given what the player has reached, whenever that changes. With `write`, F2 lets one change the level.
+pub fn run(live: Live, load: Option<Load>, keep: Option<Keep>, write: Option<Write>) -> Result<(), Vec<String>> {
+    let mut app = App::new(live, load, keep, write)?;
     app.load_sounds();
     let events = EventLoop::new().map_err(|e| vec![format!("cannot open a window: {e}")])?;
     events.run_app(&mut app).map_err(|e| vec![format!("the window stopped: {e}")])?;
@@ -69,6 +54,11 @@ struct App {
     live: Live,
     load: Option<Load>,
     keep: Option<Keep>,
+    write: Option<Write>,
+    /// The level is being changed, and the game stands still.
+    editor: Option<Editor>,
+    /// The right button is down, and the mouse turns the eye of the editor.
+    turning: bool,
     files: Texts,
     looked: Instant,
     before: Instant,
@@ -134,7 +124,7 @@ impl Screen {
     }
 
     /// Whether the picture could be shown. Without anything new, the last one is shown again: that waits for the screen too.
-    fn draw(&mut self, live: &Live, labels: bool, new: bool) -> bool {
+    fn draw(&mut self, game: &Game, world: &World, extra: impl FnOnce() -> Extra, new: bool) -> bool {
         let frame = match self.surface.get_current_texture() {
             Success(frame) | Suboptimal(frame) => frame,
             Outdated | Lost => {
@@ -144,17 +134,7 @@ impl Screen {
             Timeout | Occluded | Validation => return false,
         };
         if new {
-            let extra = Extra {
-                labels,
-                alarm: live.alarm(),
-                paused: live.paused,
-                after: live.after,
-                note: live.note.clone(),
-                player: live.player(),
-                look: live.looked(),
-                ..Extra::default()
-            };
-            self.renderer.draw(&live.game, &live.sim.world(), (self.config.width, self.config.height), &extra);
+            self.renderer.draw(game, world, (self.config.width, self.config.height), &extra());
         }
         self.renderer.show(&frame.texture.create_view(&Default::default()));
         self.window.pre_present_notify();
@@ -163,7 +143,134 @@ impl Screen {
     }
 }
 
+/// Writes what was changed with the mouse, unless somebody else has changed the file since: then that counts.
+fn store(editor: &mut Editor, files: &mut Texts, load: &dyn Fn() -> Result<Texts, Vec<String>>, write: &Write) {
+    if let Ok(now) = load().map_err(drop)
+        && now.0 != files.0
+    {
+        editor.changed(&now.0, &now.1);
+        editor.say("Another program changed game.json at the same time. That is here now, and your last change is not".into());
+        *files = now;
+        return;
+    }
+    match write(editor.json()) {
+        Ok(()) => files.0 = editor.json().to_string(),
+        Err(e) => editor.say(format!("cannot write game.json: {e}")),
+    }
+}
+
 impl App {
+    fn new(live: Live, load: Option<Load>, keep: Option<Keep>, write: Option<Write>) -> Result<Self, Vec<String>> {
+        let files = load.as_ref().map(|l| l()).transpose()?.unwrap_or_default();
+        let mixer = Arc::new(Mutex::new(Mixer::default()));
+        let now = Instant::now();
+        Ok(Self {
+            live,
+            load,
+            keep,
+            write,
+            editor: None,
+            turning: false,
+            files,
+            looked: now,
+            before: now,
+            rest: now,
+            labels: false,
+            drawn: None,
+            screen: None,
+            failed: None,
+            mixer,
+            speaking: false,
+            mouse: (0.0, 0.0),
+            caught: false,
+        })
+    }
+
+    /// The size of the picture.
+    fn size(&self) -> (u32, u32) {
+        self.screen.as_ref().map_or((960, 540), |s| (s.config.width, s.config.height))
+    }
+
+    /// Begins to change the level, or plays it.
+    fn toggle_editor(&mut self) {
+        self.drawn = None;
+        self.turning = false;
+        if self.editor.take().is_some() {
+            self.take_over();
+            return;
+        }
+        // Not while another computer plays along, and not in a game that was exported.
+        let alone = self.write.is_some() && self.live.link.is_none();
+        if !alone {
+            return;
+        }
+        self.live.let_go();
+        self.catch(false);
+        let level = self.live.sim.world().level;
+        match Editor::new(&self.files.0, &self.files.1, level, self.live.files()) {
+            Ok(mut editor) => {
+                editor.point(self.mouse, self.size());
+                self.editor = Some(editor);
+            }
+            // The game shows what is wrong.
+            Err(e) => eprintln!("{}", e.join("\n")),
+        }
+    }
+
+    /// After a change in the editor.
+    fn changed(&mut self, yes: bool) {
+        if let (true, Some(editor), Some(load), Some(write)) = (yes, &mut self.editor, &self.load, &self.write) {
+            store(editor, &mut self.files, load, write);
+            if let Some(s) = &mut self.screen {
+                s.renderer.moved();
+            }
+        }
+    }
+
+    /// What the window hears while the level is being changed.
+    fn edit(&mut self, event: &WindowEvent) {
+        let size = self.size();
+        let Some(editor) = &mut self.editor else { return };
+        let changed = match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let (to, from) = ((position.x as f32, position.y as f32), self.mouse);
+                self.mouse = to;
+                if self.turning {
+                    let dot = self.screen.as_ref().map_or(1.0, |s| s.window.scale_factor() as f32);
+                    editor.turn((to.0 - from.0) / dot, (to.1 - from.1) / dot);
+                }
+                editor.point(to, size);
+                false
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
+                self.turning = *state == ElementState::Pressed;
+                false
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                editor.press();
+                false
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => editor.release(),
+            WindowEvent::MouseWheel { delta, .. } => {
+                editor.wheel(match delta {
+                    MouseScrollDelta::LineDelta(_, y) => *y,
+                    MouseScrollDelta::PixelDelta(by) => by.y as f32 / 40.0,
+                });
+                false
+            }
+            WindowEvent::Focused(false) => {
+                editor.let_go();
+                false
+            }
+            WindowEvent::KeyboardInput {
+                event: KeyEvent { physical_key: PhysicalKey::Code(code), state, repeat: false, .. },
+                ..
+            } => editor.key(&name(*code), *state == ElementState::Pressed),
+            _ => false,
+        };
+        self.changed(changed);
+    }
+
     fn load_sounds(&mut self) {
         if !self.speaking && !self.live.game.sounds.is_empty() {
             self.speaking = true;
@@ -195,6 +302,18 @@ impl App {
             return;
         }
         self.files = files;
+        if let Some(editor) = &mut self.editor {
+            editor.changed(&self.files.0, &self.files.1);
+            if let Some(s) = &mut self.screen {
+                s.renderer.load(&editor.game);
+            }
+            return;
+        }
+        self.take_over();
+    }
+
+    /// Plays what is in the files now.
+    fn take_over(&mut self) {
         self.live.edit(&self.files.0, &self.files.1);
         if self.live.mistake.is_empty() {
             println!("reloaded");
@@ -248,13 +367,35 @@ impl App {
 
     fn frame(&mut self, events: &ActiveEventLoop) {
         self.look();
-        self.pass();
+        if let Some(editor) = &mut self.editor {
+            editor.fly(self.before.elapsed().as_secs_f32());
+            self.before = Instant::now();
+        } else {
+            self.pass();
+        }
         // After the end and in a pause, the pointer is free.
         self.catch(self.caught);
         let alarm = self.live.alarm().len();
-        let now = self.screen.as_ref().map(|s| (self.live.moment(), (s.config.width, s.config.height), self.labels, alarm));
+        let moment = self.editor.as_ref().map_or_else(|| self.live.moment(), Editor::moment);
+        let now = self.screen.as_ref().map(|s| (moment, (s.config.width, s.config.height), self.labels, alarm));
         let new = now != self.drawn;
-        let shown = self.screen.as_mut().is_some_and(|s| s.draw(&self.live, self.labels, new));
+        let (live, labels) = (&self.live, self.labels);
+        let shown = self.screen.as_mut().is_some_and(|s| match &self.editor {
+            Some(e) => s.draw(&e.game, &e.world, || Extra { labels, edit: Some(e.view()), ..Extra::default() }, new),
+            None => {
+                let extra = || Extra {
+                    labels,
+                    alarm: live.alarm(),
+                    paused: live.paused,
+                    after: live.after,
+                    note: live.note.clone(),
+                    player: live.player(),
+                    look: live.looked(),
+                    ..Extra::default()
+                };
+                s.draw(&live.game, &live.sim.world(), extra, new)
+            }
+        });
         self.drawn = now.filter(|_| shown);
         // Showing a picture waits for the screen. When nothing is shown, `rest` waits instead.
         if shown {
@@ -280,9 +421,23 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if self.editor.is_some() {
+            self.edit(&event);
+        }
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Resized(_) => self.screen.iter_mut().for_each(Screen::resize),
+            WindowEvent::RedrawRequested => self.frame(events),
+            WindowEvent::KeyboardInput {
+                event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::F2), state: ElementState::Pressed, repeat: false, .. },
+                ..
+            } => self.toggle_editor(),
+            WindowEvent::KeyboardInput {
+                event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::F1), state: ElementState::Pressed, repeat: false, .. },
+                ..
+            } => self.labels = !self.labels,
+            // The rest is for the game.
+            _ if self.editor.is_some() => {}
             WindowEvent::Focused(false) => {
                 self.live.let_go();
                 self.catch(false);
@@ -313,14 +468,12 @@ impl ApplicationHandler for App {
                     self.catch(state == ElementState::Pressed || self.caught);
                 }
             }
-            WindowEvent::RedrawRequested => self.frame(events),
             WindowEvent::KeyboardInput {
                 event: KeyEvent { physical_key: PhysicalKey::Code(code), state, repeat: false, .. },
                 ..
             } => {
                 let down = state == ElementState::Pressed;
                 match code {
-                    KeyCode::F1 if down => self.labels = !self.labels,
                     KeyCode::F5 if down => self.live.restart(),
                     _ => {
                         self.live.key(&name(code), down);
@@ -361,6 +514,93 @@ impl ApplicationHandler for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_is_written_unless_somebody_else_was_faster() {
+        use std::{cell::RefCell, rc::Rc};
+        let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "one": { "body": "none" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] } }"#;
+        let disk = Rc::new(RefCell::new(json.to_string()));
+        let mut editor = Editor::new(json, "", 0, Rc::new(|_| Err("none".into()))).unwrap();
+        let (read, written) = (disk.clone(), disk.clone());
+        let load = move || Ok((read.borrow().clone(), String::new(), String::new()));
+        let write: Write = Box::new(move |new| {
+            *written.borrow_mut() = new.to_string();
+            Ok(())
+        });
+        let mut files = load().unwrap();
+        editor.point((0.0, 0.0), (960, 540));
+        assert!(editor.key("N", true), "{:?}", editor.view().lines);
+        store(&mut editor, &mut files, &load, &write);
+        assert!(disk.borrow().len() > json.len() && *disk.borrow() == editor.json() && files.0 == editor.json());
+        // The world with nothing but this is what the other program wrote.
+        let other = json.replace("[0, 0, 0]", "[7, 0, 0]");
+        disk.borrow_mut().clone_from(&other);
+        assert!(editor.key("Right", true));
+        store(&mut editor, &mut files, &load, &write);
+        assert!(*disk.borrow() == other && editor.json() == other && files.0 == other);
+        assert!(editor.view().lines[0].contains("Another program"));
+        let full: Write = Box::new(|_| Err("the disk is full".into()));
+        assert!(editor.key("N", true));
+        store(&mut editor, &mut files, &load, &full);
+        assert!(editor.view().lines[0].contains("the disk is full") && files.0 == other);
+    }
+
+    /// The same events as from a real mouse.
+    #[test]
+    fn a_dragged_thing_ends_in_the_file_and_then_in_the_game() {
+        use std::{cell::RefCell, rc::Rc};
+        let json = r#"{ "smolengine": 1, "name": "T", "look": { "camera": [0, 0, 10] },
+            "kinds": { "one": { "shape": "box 2 2 2", "body": "fixed" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] } }"#;
+        let disk = Rc::new(RefCell::new(json.to_string()));
+        let (read, written) = (disk.clone(), disk.clone());
+        let load: Load = Box::new(move || Ok((read.borrow().clone(), String::new(), String::new())));
+        let write: Write = Box::new(move |new| {
+            written.borrow_mut().replace_range(.., new);
+            Ok(())
+        });
+        let mut app = App::new(Live::new(json, "", None).unwrap(), Some(load), None, Some(write)).unwrap();
+        let device_id = DeviceId::dummy();
+        let to = |x: f64, y: f64| WindowEvent::CursorMoved { device_id, position: (x, y).into() };
+        let button = |state, button| WindowEvent::MouseInput { device_id, state, button };
+        let (down, up) = (ElementState::Pressed, ElementState::Released);
+        app.edit(&button(down, MouseButton::Left));
+        assert!(app.editor.is_none(), "only after F2");
+        app.toggle_editor();
+        let drag = |app: &mut App, x: f64| {
+            for e in [to(480.0, 270.0), button(down, MouseButton::Left), to(x, 270.0), button(up, MouseButton::Left)] {
+                app.edit(&e);
+            }
+        };
+        drag(&mut app, 482.0);
+        assert_eq!(*disk.borrow(), json, "less than four pixels is a hand that shakes");
+        app.edit(&WindowEvent::MouseWheel {
+            device_id,
+            delta: MouseScrollDelta::LineDelta(0.0, -5.0),
+            phase: winit::event::TouchPhase::Moved,
+        });
+        app.editor.as_mut().unwrap().key("Shift", true);
+        drag(&mut app, 480.0);
+        for e in [button(down, MouseButton::Left), to(480.0, 200.0), button(up, MouseButton::Left)] {
+            app.edit(&e);
+        }
+        app.editor.as_mut().unwrap().key("Shift", false);
+        let text = disk.borrow().clone();
+        assert!(text != json && text.contains(r#""at": [0, 1."#) && text.ends_with(", 0] }] } }"), "{text}");
+        // The right button turns the eye, so the same pixel shows something else.
+        let before = app.editor.as_ref().unwrap().view().target;
+        for e in [button(down, MouseButton::Right), to(680.0, 200.0), button(up, MouseButton::Right), to(480.0, 200.0)] {
+            app.edit(&e);
+        }
+        let after = app.editor.as_ref().unwrap().view().target;
+        assert!(after.x > before.x + 1.0, "{before} {after}");
+        app.toggle_editor();
+        app.toggle_editor();
+        assert!(app.editor.as_mut().unwrap().key("N", true));
+        app.changed(true);
+        assert_eq!(disk.borrow().matches("one").count(), 3);
+        app.toggle_editor();
+        assert_eq!(app.live.sim.world().things.len(), 2, "the game has it now");
+    }
 
     #[test]
     fn keys_have_the_names_of_game_json() {

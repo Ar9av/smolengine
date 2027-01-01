@@ -12,7 +12,7 @@ Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agent
 
 **A game is a value, and time is something you can hold.** The next world is a function of the current world and the input. Saving, undo, replay, tests and "what if" runs all come from that one rule.
 
-- **A game is a folder of text.** Shapes, sounds, levels and rules. No editor, no binary assets, and nothing to compile.
+- **A game is a folder of text.** Shapes, sounds, levels and rules. No binary assets, and nothing to compile. Whoever wants to push things around with the mouse can, and the file stays as it was written, apart from the numbers that moved.
 - **Say the result, not the numbers.** `jump(me, "jump", 1.6)` rises exactly 1.6 units and forgives a press that is 0.1 s early or late. Then `play` measures what really happened: `player jumped at tick 50 from (2.17, 0.81, 0): rose 1.6, crossed 3.25, landed on floor at tick 88, 1 higher`.
 - **Mistakes are loud.** A misspelled field, action or rule is an error that says what you probably meant.
 - **Few calls, small guide.** An agent gets three tools: `guide`, `check` and `play`. It edits files the way it already does.
@@ -29,7 +29,9 @@ cargo run --release -- play games/starter "hold right 0-5s; tap jump 50" --until
 cargo run --release -- run games/last-light
 ```
 
-`--film` saves six moments of the play as one picture. `run` opens a window: A and D walk, Space jumps, P pauses, M turns the sound off, F1 shows names, F5 starts again. Save a file of the game and the window takes it over; a mistake is shown over the game until you repair it.
+`--film` saves six moments of the play as one picture. `run` opens a window: A and D walk, Space jumps, P pauses, M turns the sound off, F1 shows names, F5 starts again. What a game [keeps](guide/move.md) is there again the next time; `--fresh` forgets it. Save a file of the game and the window takes it over; a mistake is shown over the game until you repair it.
+
+**F2 changes the level with the mouse.** Drag things, turn, copy and delete them, add new ones, go back, and press F2 again to play it. Each change goes into `game.json` at once, so an agent can work on the same file: whoever writes first counts, and the window takes over what the other one wrote. Trees and stones that `scatter` put on hills cannot be moved one by one.
 
 Give the program to an agent as MCP tools:
 
@@ -103,8 +105,8 @@ Unreal was not installed or run for this table: its numbers come from the linked
 
 | | Smolengine | Unreal Engine 5.9 |
 |---|---|---|
-| Looks | One sun with shadows, a few lamps, patterns and PNG pictures, smoke, fire, rain, snow and grass. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
-| What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act. Hills with thousands of trees, cars, joints with motors, water to swim in, walls that break, and chasers that find a way around walls. No cloth, no soft bodies, no aiming with the mouse, no saved progress | **Far more**: a full editor, characters whose feet find the ground and whose faces move, far larger worlds, consoles, a store with ready-made things |
+| Looks | One sun and up to four lamps with shadows, patterns and PNG pictures, smoke, fire, rain, snow and grass. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
+| What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act. Hills with thousands of trees, cars, joints with motors, water to swim in, walls that break, cloth, jelly, aiming with the mouse, saved progress, and chasers that find a way around walls. A simple editor for levels | **Far more**: a full editor for everything, characters whose feet find the ground and whose faces move, far larger worlds, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.2 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
 | Making the web page | 34 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
@@ -177,6 +179,9 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 | [land.rs](src/land.rs), [route.rs](src/route.rs) | Hills from one line of text, and ways around walls for chasers |
 | [find.rs](src/find.rs) | Searches for the keys that make something true |
 | [why.rs](src/why.rs), [vary.rs](src/vary.rs), [feel.rs](src/feel.rs) | Which rule changed a value, which number is best, and what feels late or silent |
+| [aim.rs](src/aim.rs), [saved.rs](src/saved.rs) | Where a player points, and what a game keeps when it is closed |
+| [forces.rs](src/forces.rs), [soft.rs](src/soft.rs) | Cars, joints, water, blasts, things that break, cloth and jelly |
+| [edit.rs](src/edit.rs) | Changing a level with the mouse, a few characters of its text at a time |
 | [mcp.rs](src/mcp.rs) | The three tools for agents |
 | [net.rs](src/net.rs), [link.rs](src/link.rs) | A second computer in the same game: only keys travel |
 | [pack.rs](src/pack.rs) | A game as a link |

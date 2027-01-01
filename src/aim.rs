@@ -39,7 +39,7 @@ fn way_of(turn: f32) -> Vector {
 }
 
 /// The two angles of a way.
-fn angles(way: Vector) -> [f32; 2] {
+pub(crate) fn angles(way: Vector) -> [f32; 2] {
     let flat = libm::hypotf(way.x, way.z);
     [libm::atan2f(way.x, way.z).to_degrees(), libm::atan2f(way.y, flat).to_degrees().clamp(-STEEPEST, STEEPEST)]
 }

@@ -383,6 +383,11 @@ impl Renderer {
         Ok(Self::new(device, queue, PICTURE, game))
     }
 
+    /// Things of the same kinds stand elsewhere now, so light bounces in another way.
+    pub fn moved(&mut self) {
+        (self.shapes.bounce, self.bounces.0) = (None, None);
+    }
+
     /// Takes over the shapes of a game. Call it again when the game's files change.
     pub fn load(&mut self, game: &Game) {
         self.shapes = Shapes::new(game);

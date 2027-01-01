@@ -78,7 +78,8 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --from \"hold up 2s\"   press this first; also --level and --seed
 
   smolengine run <folder>                 play it in a window; --level cave starts there, --fresh forgets what was saved
-      It reloads when you save. F1 shows names, F5 starts again, P pauses, M turns the sound off.
+      It reloads when you save. F1 shows names, F2 changes the level with the mouse, F5 starts again,
+      P pauses, M turns the sound off.
 
   smolengine run <folder> --host          wait for a second player: a browser, a phone, or the next line
   smolengine join <address>               be the second player there; the game comes from the other computer
@@ -238,7 +239,11 @@ fn run_window(folder: &str, level: Option<&str>, host: bool, fresh: bool) -> Res
             }
         })
     });
-    window::run(live, (!host).then_some(load), keep).map(|()| true)
+    // Through a link to where the file really is, so that the link stays.
+    let file = Path::new(folder).join("game.json").canonicalize();
+    let write = file.ok().map(|file| -> window::Write { Box::new(move |json| put_away(&file, json).map_err(|e| e.to_string())) });
+    window::run(live, (!host).then_some(load), keep, write.filter(|_| !host && !Path::new(folder).ends_with(PACKED)))
+        .map(|()| true)
 }
 
 #[cfg(target_env = "musl")]
@@ -248,7 +253,7 @@ fn run_window(folder: &str, _: Option<&str>, _: bool, _: bool) -> Result<bool, V
 
 #[cfg(not(target_env = "musl"))]
 fn join_window(address: &str) -> Result<bool, Vec<String>> {
-    window::run(net::join(address)?, None, None).map(|()| true)
+    window::run(net::join(address)?, None, None, None).map(|()| true)
 }
 
 #[cfg(target_env = "musl")]

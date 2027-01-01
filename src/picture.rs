@@ -69,6 +69,19 @@ pub struct Extra {
     pub player: usize,
     /// Which way, in degrees, when that is already known before the next tick.
     pub look: Option<[f32; 2]>,
+    /// Somebody changes the level.
+    pub edit: Option<Edit>,
+}
+
+/// What one sees while changing a level.
+#[derive(Clone, Debug)]
+pub struct Edit {
+    pub eye: Vec3,
+    pub target: Vec3,
+    /// Which thing has a frame.
+    pub chosen: Option<usize>,
+    /// At the bottom, from top to bottom.
+    pub lines: Vec<String>,
 }
 
 /// How far the camera is moved by a shake.
@@ -151,7 +164,7 @@ pub fn camera(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> 
 }
 
 /// Half the width, height and depth of each kind. Things without a look get a small box.
-fn sizes(game: &Game) -> Vec<Vec3> {
+pub(crate) fn sizes(game: &Game) -> Vec<Vec3> {
     let size = |m: &mesh::Mesh| m.vertices.iter().fold(Vec3::ZERO, |s, v| s.max(Vec3::from(v.at).abs()));
     // The corners of a figure are only in their place once its bones hold them.
     let shape = |k: &Kind| k.shape.as_ref().filter(|_| k.figure.is_some()).and_then(|s| mesh::shape(s).ok());
@@ -319,7 +332,8 @@ impl Picture {
         }
         let size = (size.0.max(1), size.1.max(1));
         let now = w.tick + extra.after;
-        let (eye, target) = camera(game, w, extra.player, extra.look);
+        let edit = extra.edit.as_ref();
+        let (eye, target) = edit.map_or_else(|| camera(game, w, extra.player, extra.look), |e| (e.eye, e.target));
         let (eye, target) = (eye + shaken(w, now), target + shaken(w, now));
         let view = view(eye, target, size);
 
@@ -334,7 +348,7 @@ impl Picture {
         // Shadows from far away count too, where there are any.
         let far_sun = if globals.look[2] > 0.0 { globals.sun_far } else { globals.sun_view };
         let seen = many(game).then(|| Seen::new(eye, view, far_sun));
-        let me = w.followed(game, extra.player).filter(|_| game.look.view != View::Fixed);
+        let me = w.followed(game, extra.player).filter(|_| game.look.view != View::Fixed && edit.is_none());
         // What is drawn between the camera and what it follows turns see-through. But who is in a house wants to see it.
         let covers = |t: &Thing| {
             me.filter(|me| me.id != t.id && game.kinds[t.kind].land.is_none()).is_some_and(|me| {
@@ -704,12 +718,17 @@ fn places(game: &Game, w: &World, size: (u32, u32), caption: bool) -> Vec<Option
     all
 }
 
+/// The way from the eye through a pixel.
+pub(crate) fn through(eye: Vec3, target: Vec3, size: (u32, u32), (x, y): (f32, f32)) -> Vec3 {
+    let back = view(eye, target, size).inverse();
+    let on_screen = Vec3::new(x / size.0 as f32 * 2.0 - 1.0, 1.0 - y / size.1 as f32 * 2.0, 0.5);
+    (back.project_point3(on_screen) - eye).normalize_or(Vec3::NEG_Y)
+}
+
 /// Where a player points whose pointer is at this pixel, when the camera does not turn with the player.
 pub fn pointed(game: &Game, shapes: &crate::sim::Shapes, w: &World, size: (u32, u32), (x, y): (f32, f32), player: usize) -> Aim {
     let (eye, target) = camera(game, w, player, None);
-    let back = view(eye, target, size).inverse();
-    let on_screen = Vec3::new(x / size.0 as f32 * 2.0 - 1.0, 1.0 - y / size.1 as f32 * 2.0, 0.5);
-    let way = (back.project_point3(on_screen) - eye).normalize_or(Vec3::NEG_Y) * 2000.0;
+    let way = through(eye, target, size, (x, y)) * 2000.0;
     if let Some((_, part)) = w.first_on(game, shapes, eye, way, None) {
         return Aim::place((eye + way * part).into());
     }
@@ -731,9 +750,19 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
     let mut flat = Flat::new(size);
     let (wide, high, d) = (size.0 as f32, size.1 as f32, flat.dot);
     if extra.labels {
-        labels(game, w, target, view, (wide, high), &mut flat);
+        labels(game, w.things.iter().filter(|t| t.alive).collect(), target, view, (wide, high), &mut flat);
     }
     let edge = 5.0 * d;
+    if let Some(edit) = &extra.edit {
+        let one = edit.chosen.and_then(|i| w.things.get(i)).filter(|_| !extra.labels);
+        labels(game, one.into_iter().collect(), target, view, (wide, high), &mut flat);
+        let lines: Vec<String> =
+            edit.lines.iter().flat_map(|l| wrap(l, ((wide - 2.0 * edge) / flat.width("n")) as usize)).collect();
+        for (i, line) in lines.iter().rev().enumerate() {
+            flat.plate(edge, high - edge - 7.0 * d - i as f32 * (HIGH + 1.0) * d, line, WHITE);
+        }
+        return flat;
+    }
     for (h, place) in game.hud.iter().zip(places(game, w, size, !extra.caption.is_empty())) {
         let Some([x, y, long, tall]) = place else { continue };
         let text = fill(&h.text, &game.fields, &w.game);
@@ -854,9 +883,8 @@ fn end(game: &Game, w: &World, size: (u32, u32), extra: &Extra, flat: &mut Flat)
 }
 
 /// A box around each thing on the screen, with the same names as in the description of the world.
-fn labels(game: &Game, w: &World, target: Vec3, view: Mat4, (wide, high): (f32, f32), flat: &mut Flat) {
+fn labels(game: &Game, mut all: Vec<&Thing>, target: Vec3, view: Mat4, (wide, high): (f32, f32), flat: &mut Flat) {
     let sizes = sizes(game);
-    let mut all: Vec<_> = w.things.iter().filter(|t| t.alive).collect();
     if all.len() > MOST_LABELS {
         all.sort_by(|a, b| {
             let far = |at: [f32; 3]| (Vec3::from(at) - target).length_squared();
