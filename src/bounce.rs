@@ -73,7 +73,7 @@ fn still(game: &Game, shapes: &Shapes, level: usize) -> Vec<Triangle> {
             continue;
         }
         let (own, turn) = (Vec3::from(linear(paint.color)), Rotation::from_rotation_y(p.turn.to_radians()));
-        all.extend(indices.chunks_exact(3).map(|three| {
+        all.extend(indices.as_chunks::<3>().0.iter().map(|three| {
             // As in `Shapes::corners`.
             let corners = [0, 1, 2].map(|i| &shapes.corners[three[i] as usize * 16..][..16]);
             let three = |c: &[f32], i: usize| Vec3::new(c[i], c[i + 1], c[i + 2]);

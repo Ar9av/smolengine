@@ -497,7 +497,7 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
     // What goes into the surface comes out again.
     let out = back - 2.0 * min(dot(back, plain), 0.0) * plain;
     let there = bounced(at, out);
-    mirrored = mirrored * max(there.a, 0.05) + there.rgb * g.sunlight.rgb * 5.5 / PI;
+    mirrored = mirrored * max(there.a, 0.05) + there.rgb * g.sunlight.rgb * 5.5 / PI + lamps * 0.08 * (1.0 - there.a);
     // Where a mirror hardly shows, the long way through the picture is not worth it.
     let worth = smoothstep(0.04, 0.08, max(mirror.r, max(mirror.g, mirror.b)) * (1.0 - rough)) * smoothstep(0.45, 0.3, rough);
     if (worth > 0.0) {

@@ -101,7 +101,7 @@ Unreal was not installed or run for this table: its numbers come from the linked
 
 | | Smolengine | Unreal Engine 5.9 |
 |---|---|---|
-| Looks | One sun with shadows, a few lamps, patterns and PNG pictures. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light from everything that moves, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
+| Looks | One sun with shadows, a few lamps, patterns and PNG pictures. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
 | What it can do | Small 3D games of simple shapes and still models | **Far more**: a full editor, animated characters, large worlds, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.1 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
@@ -140,7 +140,7 @@ A game has 16.7 ms for each tick and its picture.
 | A tick and its picture at 1920 x 1080 | 2.9 ms | 9.0 ms | 8.4 ms |
 | Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 42 MB |
 
-Light that bounces costs the style close to real about 0.13 s at the start of each level, and mirrors about 3 ms for each picture of the pier, where much is water.
+Light that bounces and mirrors together add about 3 ms to each picture of the pier. The light also takes about 0.13 s at the start of each level.
 
 The six pictures of the last column (Poly Haven, not in this repository) have 28 MB as they come, and `export --web` makes 2 MB of them.
 
