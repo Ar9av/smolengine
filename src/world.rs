@@ -4,6 +4,7 @@ use crate::figure::{self, Bones, Clip, Figure};
 use crate::forces;
 use crate::land::{self, Land};
 use crate::mesh::{self, Mesh};
+use crate::puffs::{self, Emits, Weather};
 use crate::rules::{LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{MOST_THINGS, Rng};
 use crate::texture::{self, Texture};
@@ -111,6 +112,10 @@ pub struct Kind {
     pub mass: Option<f32>,
     /// How heavy this water is. What is lighter for its size swims. 0: no water.
     pub liquid: f32,
+    /// Smoke and the like.
+    pub emits: Vec<Emits>,
+    /// How high grass grows on it. 0: none.
+    pub grass: f32,
     pub wheels: Option<Wheels>,
     /// The movements of its model.
     pub figure: Option<Figure>,
@@ -203,6 +208,7 @@ pub struct Look {
     pub camera: Option<[f32; 3]>,
     pub follow: Option<usize>,
     pub view: View,
+    pub weather: Weather,
     /// A sky with clouds, and light and colors as on film.
     pub real: bool,
 }
@@ -929,9 +935,10 @@ impl Reader {
     }
 
     fn look(&mut self, v: Option<&Json>, kinds: &[Kind]) -> Look {
-        self.object("look", v, &["sun", "sunlight", "sky", "fog", "camera", "view", "follow", "style"]);
+        self.object("look", v, &["sun", "sunlight", "sky", "fog", "camera", "view", "follow", "weather", "style"]);
         self.one_of("look.view", "view", v.and_then(|l| l.get("view")), &["fixed", "behind", "eyes"]);
         self.one_of("look.style", "style", v.and_then(|l| l.get("style")), &["toy", "real"]);
+        self.one_of("look.weather", "weather", v.and_then(|l| l.get("weather")), &["rain", "snow"]);
         let get = |key: &str| v.and_then(|l| l.get(key));
         let mut away = |key: &str, what: &str| {
             let at = format!("look.{key}");
@@ -963,14 +970,19 @@ impl Reader {
                 Some("eyes") => View::Eyes,
                 _ => View::Fixed,
             },
+            weather: match get("weather").and_then(Json::as_str) {
+                Some("rain") => Weather::Rain,
+                Some("snow") => Weather::Snow,
+                _ => Weather::None,
+            },
             real: get("style").is_some_and(|s| s == "real"),
         }
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 22] = [
+        const KNOWN: [&str; 24] = [
             "shape", "parts", "model", "moves", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough",
-            "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "fields",
+            "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1077,6 +1089,10 @@ impl Reader {
             (None, Some(b)) if b != "none" => self.say(&at, "a body needs a \"shape\", like \"box 1 1 1\""),
             _ => {}
         }
+        let ground = shape.as_ref().is_some_and(|s| ["hills", "box", "plane"].iter().any(|g| s.starts_with(g)));
+        if v.get("grass").is_some() && !(ground && body == Some(Body::Fixed)) {
+            self.say(&format!("{at}.grass"), "grows on hills, a box or a plane with the body \"fixed\"");
+        }
         for (key, needs) in [("mass", Body::Dynamic), ("wheels", Body::Dynamic), ("liquid", Body::Trigger)] {
             if v.get(key).is_some() && body != Some(needs) {
                 let name = BODIES.iter().find(|b| b.1 == needs).map_or("", |b| b.0);
@@ -1087,6 +1103,8 @@ impl Reader {
             name: name.to_string(),
             mass: v.get("mass").map(|m| self.number(&format!("{at}.mass"), Some(m), 1.0, 0.001, 1e6)),
             liquid: self.number(&format!("{at}.liquid"), v.get("liquid"), 0.0, 0.0, 100.0),
+            emits: self.emits(&format!("{at}.emits"), v.get("emits")),
+            grass: self.number(&format!("{at}.grass"), v.get("grass"), 0.0, 0.0, 5.0),
             wheels: None,
             shape,
             model,
@@ -1102,6 +1120,17 @@ impl Reader {
             paint,
             fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
         }
+    }
+
+    /// One text, or a list of them.
+    fn emits(&mut self, at: &str, v: Option<&Json>) -> Vec<Emits> {
+        let all = match v {
+            None => return Vec::new(),
+            Some(Json::Array(all)) if all.len() <= 4 => all.clone(),
+            Some(one) => vec![one.clone()],
+        };
+        let read = |one: &Json| puffs::parse(one.as_str().unwrap_or_default());
+        all.iter().filter_map(|one| read(one).map_err(|e| self.say(at, e)).ok()).collect()
     }
 
     fn wheels(&mut self, at: &str, v: &Json, kinds: &[Kind]) -> Option<Wheels> {

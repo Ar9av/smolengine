@@ -252,12 +252,16 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
         let globals = [&raw const picture.globals as usize, size_of::<Globals>() / 4];
         let mut out = [globals, at(&picture.things), at(&picture.rects), at(&picture.bones)].concat();
         let clear = picture.clear.iter().map(|(mesh, which, _)| (mesh, *which..which + 1));
-        out.push(picture.clear.len());
-        for (mesh, things) in picture.draws.iter().map(|(mesh, things)| (mesh, things.clone())).chain(clear) {
-            let mesh = &p.shapes.meshes[*mesh];
+        // Smoke is drawn like what can be seen through, but all at once: 256 more tells them apart.
+        let puffs =
+            picture.puffs.iter().map(|(which, _)| (&p.shapes.meshes[p.live.sim.shared.game.kinds.len() + 1], which.clone()));
+        out.extend([picture.clear.len() + picture.puffs.len(), usize::from(picture.grass)]);
+        let solid = picture.draws.iter().map(|(mesh, things)| (mesh, things.clone()));
+        for (mesh, things) in solid.chain(clear).map(|(mesh, things)| (&p.shapes.meshes[*mesh], things)).chain(puffs) {
             out.extend([mesh.start, mesh.end, things.start, things.end].map(|n| n as usize));
         }
         out.extend(picture.clear.iter().map(|c| (c.2 * 255.0) as usize));
+        out.extend(picture.puffs.iter().map(|p| 256 + (p.1 * 255.0) as usize));
         out
     }))
 }

@@ -5,6 +5,7 @@ use crate::bounce::Bounce;
 use crate::figure::MOST_KINDS;
 use crate::land::SQUARE;
 use crate::mesh;
+use crate::puffs;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
 use crate::text::{Flat, HIGH, wrap};
 use crate::texture::{Layers, MOST};
@@ -24,6 +25,8 @@ const MOST_LIGHTS: usize = 16;
 const MOST_LABELS: usize = 300;
 /// Half the view, from its middle to its top: 22.5 degrees.
 const HALF_VIEW: f32 = std::f32::consts::FRAC_PI_8;
+/// How far one sees under water.
+const MURKY: f32 = 22.0;
 const SPARKS_EACH: u32 = 18;
 /// In a world with hills, or with more things than this, only what is in view is drawn, and what is far away with fewer corners.
 const MANY: usize = 1000;
@@ -164,7 +167,7 @@ pub struct Shapes {
     pub bones: [usize; 2],
     /// Three for each triangle.
     pub indices: Vec<u32>,
-    /// The part of `indices` for each kind, and then that of a spark.
+    /// The part of `indices` for each kind, and then that of a spark, of a puff and of a tuft of grass.
     pub meshes: Vec<Range<u32>>,
     /// Half the width, height and depth of each kind.
     pub half: Vec<Vec3>,
@@ -193,7 +196,8 @@ impl Shapes {
         let figures = || game.kinds.iter().filter_map(|k| k.figure.as_ref());
         s.bones = figures().map(|f| f.bones()).max().map_or([0; 2], |wide| [wide, MOST_FIGURES + MOST_KINDS]);
         let all = game.kinds.iter().map(|k| (k.mesh(), k.figure.as_ref()));
-        for (m, figure) in all.chain(mesh::shape("box 1 1 1").map(|m| (Cow::Owned(m), None))) {
+        let small = [mesh::shape("box 1 1 1"), mesh::shape("plane 1 1"), Ok(puffs::tuft())];
+        for (m, figure) in all.chain(small.into_iter().flatten().map(|m| (Cow::Owned(m), None))) {
             s.holds.extend(figure.iter().flat_map(|f| f.holds.iter()));
             s.holds.resize(s.corners.len() / 16 + m.vertices.len(), [0; 8]);
             let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 16);
@@ -277,8 +281,12 @@ pub struct Picture {
     pub bones: Vec<f32>,
     /// Which mesh to draw, and for which of the things.
     pub draws: Vec<(usize, Range<u32>)>,
+    /// Whether the last of them is grass, which throws no shadows and is not mirrored.
+    pub grass: bool,
     /// What one can see through: which mesh, which thing, and how much it glows. The furthest comes first.
     pub clear: Vec<(usize, u32, f32)>,
+    /// Smoke and the like, drawn last: which things, and how much they glow.
+    pub puffs: Vec<(Range<u32>, f32)>,
     /// Each flat box: its middle from -1 to 1, the size of a pixel, then its shape in pixels and its color.
     pub rects: Vec<[f32; 12]>,
 }
@@ -294,7 +302,14 @@ impl Picture {
         let (eye, target) = (eye + shaken(w, now), target + shaken(w, now));
         let view = view(eye, target, size);
 
-        let globals = globals(game, w, now, eye, target, view, shapes.bounce.as_ref());
+        let water = puffs::under(game, w, eye, &shapes.half);
+        let mut globals = globals(game, w, now, eye, target, view, shapes.bounce.as_ref());
+        if let Some([r, g, b]) = water {
+            let day = w.show.scene(game, 1, now).into_iter().fold(0.0, f32::max);
+            globals.sky[..3].copy_from_slice(&[r, g, b].map(|c| c * (0.25 + 0.6 * day)));
+            globals.sunlight[..3].iter_mut().zip([0.3, 0.6, 0.7]).for_each(|(s, part)| *s *= part);
+            (globals.eye[3], globals.look[3]) = (MURKY, 1.0);
+        }
         // Shadows from far away count too, where there are any.
         let far_sun = if globals.look[2] > 0.0 { globals.sun_far } else { globals.sun_view };
         let seen = many(game).then(|| Seen::new(eye, view, far_sun));
@@ -410,6 +425,14 @@ impl Picture {
             }
         }
         draws.push((game.kinds.len(), from..things.len() as u32 / 16));
+        // Last, as it throws no shadows.
+        let mut grass = None;
+        if game.kinds.iter().any(|k| k.grass > 0.0) {
+            let from = things.len() as u32 / 16;
+            puffs::grass(game, w, now, eye, puffs::in_view(view), &mut things);
+            grass = Some(from..things.len() as u32 / 16);
+        }
+        draws.extend(grass.clone().map(|which| (game.kinds.len() + 2, which)));
         seen_through.retain(|t| paint(game, t).looks[3..5].iter().all(|n| *n > 0.0));
         seen_through.sort_by(|a, b| {
             let far = |at: [f32; 3]| (Vec3::from(at) - eye).length_squared();
@@ -420,21 +443,35 @@ impl Picture {
             (t.kind, things.len() as u32 / 16 - 1, paint(game, t).looks[0].min(1.0))
         });
         let clear = clear.collect();
+        let (from, (numbers, bright)) = (things.len() as u32 / 16, puffs::puffs(game, w, now, eye, water.is_some()));
+        things.extend(&numbers);
+        let (middle, to) = (from + bright as u32, things.len() as u32 / 16);
+        let puffs = [(from..middle, 1.0), (middle..to, 0.0)].into_iter().filter(|p| !p.0.is_empty()).collect();
         let flat = over(game, w, target, view, size, extra);
         // From pixels to the graphics card's -1 to 1.
         let (x, y) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
         let place = |[left, top, a, b, c, d, e, f, g, h]: &[f32; 10]| {
             [left * x - 1.0, 1.0 - top * y, x, -y, *a, *b, *c, *d, *e, *f, *g, *h]
         };
-        Self { globals, things, bones, draws, clear, rects: flat.rects.iter().map(place).collect() }
+        Self {
+            globals,
+            things,
+            bones,
+            draws,
+            grass: grass.is_some(),
+            clear,
+            puffs,
+            rects: flat.rects.iter().map(place).collect(),
+        }
     }
 }
 
 impl Picture {
     /// How many kinds and triangles are drawn.
     pub fn count(&self, shapes: &Shapes) -> (usize, usize) {
-        // The last one is for the sparks. They are always the same few triangles, so they do not count for the budget.
-        let solid = self.draws[..self.draws.len() - 1].iter().map(|(mesh, all)| (*mesh, all.len()));
+        // Sparks are always the same few triangles, so they do not count for the budget.
+        let sparks = self.draws.len() - 1 - usize::from(self.grass);
+        let solid = self.draws.iter().enumerate().filter(|d| d.0 != sparks).map(|d| d.1).map(|(mesh, all)| (*mesh, all.len()));
         let all: Vec<(usize, usize)> = solid.chain(self.clear.iter().map(|c| (c.0, 1))).collect();
         let kinds = all.iter().map(|a| shapes.kinds[a.0]).collect::<std::collections::BTreeSet<_>>().len();
         (kinds, all.iter().map(|(mesh, n)| shapes.meshes[*mesh].len() / 3 * n).sum())

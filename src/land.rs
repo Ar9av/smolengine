@@ -135,13 +135,18 @@ impl Land {
     /// Whether something should grow here: not where it is too steep to walk, and not on a level place, which is for building.
     pub fn grows(&self, x: f32, z: f32) -> bool {
         let far = |f: &[f32; 3]| (f[0] - x) * (f[0] - x) + (f[1] - z) * (f[1] - z) > f[2] * f[2] * 1.5;
+        self.flat(x, z) > WALKABLE && self.level.iter().all(far)
+    }
+
+    /// How much the ground faces up: 1 is level. 0 at the edge.
+    pub fn flat(&self, x: f32, z: f32) -> f32 {
         let (Some(a), Some(b), Some(c), Some(d)) =
             (self.at(x - 1.0, z), self.at(x + 1.0, z), self.at(x, z - 1.0), self.at(x, z + 1.0))
         else {
-            return false;
+            return 0.0;
         };
         let (dx, dz) = ((b - a) / 2.0, (d - c) / 2.0);
-        1.0 / (1.0 + dx * dx + dz * dz).sqrt() > WALKABLE && self.level.iter().all(far)
+        1.0 / (1.0 + dx * dx + dz * dz).sqrt()
     }
 
     /// How much of the ground can be walked on, from 0 to 1.

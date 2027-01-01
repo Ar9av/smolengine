@@ -91,7 +91,7 @@ function prepare() {
   // Light brighter than white needs these; without them it is cut off at white, which is still a picture.
   half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? gl.RGBA16F : gl.RGBA8;
   pipes = Object.fromEntries(Object.entries({
-    shadow: ['shadow_vs'], further: ['shadow_far_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
+    shadow: ['shadow_vs'], further: ['shadow_far_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], puff: ['puff_vs', 'puff_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
     blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], rect: ['rect_vs', 'rect_fs'],
   }).map(([name, parts]) => [name, program(...parts)]));
   buffers = Object.fromEntries(['corners', 'holds', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
@@ -195,7 +195,7 @@ function draw() {
   const box = canvas.getBoundingClientRect(), dots = Math.min(2, devicePixelRatio || 1);
   const [wide, high] = [box.width, box.height].map((n) => Math.max(1, Math.round(n * dots)));
   resize(wide, high);
-  const [globals, globalCount, things, thingCount, rects, rectCount, pose, poseCount, clear, ...rest] = list(engine.draw(wide, high));
+  const [globals, globalCount, things, thingCount, rects, rectCount, pose, poseCount, clear, grass, ...rest] = list(engine.draw(wide, high));
   // The light that bounces changes only with the level. Styles without it get one dark point.
   const [level, x, y, z, at] = list(engine.bounces());
   gl.activeTexture(gl.TEXTURE8);
@@ -223,7 +223,6 @@ function draw() {
       gl.drawElementsInstanced(gl.TRIANGLES, to - from, gl.UNSIGNED_INT, from * 4, last - first);
     }
   };
-  const all = () => some(0, solid);
   gl.disable(gl.BLEND);
   gl.enable(gl.DEPTH_TEST);
   gl.depthMask(true);
@@ -242,7 +241,7 @@ function draw() {
   [pipes.shadow, pipes.further].slice(0, maps).forEach((pipe, i) => {
     gl.viewport(i * SHADOW, 0, SHADOW, SHADOW);
     gl.useProgram(pipe);
-    all();
+    some(0, solid - grass);
   });
   gl.disable(gl.POLYGON_OFFSET_FILL);
   put(1, shadow);
@@ -254,7 +253,7 @@ function draw() {
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(pipes.seen);
-    all();
+    some(0, solid - grass);
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(buffers.none);
     put(4, deep.texture);
@@ -273,7 +272,7 @@ function draw() {
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.useProgram(pipes.thing);
-  all();
+  some(0, solid);
   gl.bindVertexArray(buffers.none);
   gl.depthMask(false);
   gl.depthFunc(gl.LEQUAL);
@@ -288,6 +287,14 @@ function draw() {
     gl.useProgram(pipes.thing);
     // Only the front of a thing is seen through, not its other parts inside it, so the front is found first.
     for (let i = solid; i < count; i++) {
+      const smoke = rest[count * 4 + i - solid] - 256;
+      if (smoke >= 0) {
+        gl.useProgram(pipes.puff);
+        gl.depthMask(false);
+        gl.disable(gl.CULL_FACE);
+        some(i, i + 1, () => gl.blendColor(0, 0, 0, smoke / 255));
+        continue;
+      }
       for (const paint of [false, true]) {
         gl.colorMask(paint, paint, paint, paint);
         some(i, i + 1, (glow) => gl.blendColor(0, 0, 0, glow));

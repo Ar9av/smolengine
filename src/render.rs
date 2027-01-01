@@ -66,6 +66,8 @@ pub struct Renderer {
     hide_pipe: RenderPipeline,
     clear_pipe: RenderPipeline,
     sky_pipe: RenderPipeline,
+    puff_pipe: RenderPipeline,
+    puff_group: BindGroup,
     bright_pipe: RenderPipeline,
     blur_pipe: RenderPipeline,
     final_pipe: RenderPipeline,
@@ -259,12 +261,12 @@ impl Renderer {
                 vertex: VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers },
                 primitive: PrimitiveState {
                     topology: if vs == "rect_vs" { PrimitiveTopology::TriangleStrip } else { PrimitiveTopology::TriangleList },
-                    cull_mode: (blend.is_some() && deep.is_some()).then_some(Face::Back),
+                    cull_mode: (blend.is_some() && deep.is_some() && vs != "puff_vs").then_some(Face::Back),
                     ..Default::default()
                 },
                 depth_stencil: deep.map(|compare| DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(vs != "screen_vs"),
+                    depth_write_enabled: Some(!["screen_vs", "puff_vs"].contains(&vs)),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
                     bias: DepthBiasState { slope_scale: if vs.starts_with("shadow") { 2.0 } else { 0.0 }, ..Default::default() },
@@ -297,6 +299,7 @@ impl Renderer {
         // Only the front of a thing is seen through. Its other parts must not show inside it, so the front is found first.
         let hide_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::Less), Some(NOTHING));
         let clear_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::LessEqual), Some(clear));
+        let puff_pipe = make("puff_vs", Some("puff_fs"), LIGHT, &solid, Some(CompareFunction::LessEqual), Some(clear));
         let sky_pipe = make("screen_vs", Some("sky_fs"), LIGHT, &[], Some(CompareFunction::LessEqual), None);
         let bright_pipe = make("screen_vs", Some("bright_fs"), LIGHT, &[], None, None);
         let blur_pipe = make("screen_vs", Some("blur_fs"), LIGHT, &[], None, None);
@@ -320,6 +323,7 @@ impl Renderer {
         });
         let bones = bones(&device, [0; 2]);
         let shadow_groups = [&shadow_pipe, &shadow_far_pipe].map(|pipe| shadow_group(&device, pipe, &globals, &bones));
+        let puff_group = group(&device, &puff_pipe, &[(0, globals.as_entire_binding())]);
         let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
@@ -353,6 +357,8 @@ impl Renderer {
             hide_pipe,
             clear_pipe,
             sky_pipe,
+            puff_pipe,
+            puff_group,
             bright_pipe,
             blur_pipe,
             final_pipe,
@@ -492,15 +498,16 @@ impl Renderer {
 
         let Some(c) = &self.canvas else { return };
         let mut work = self.device.create_command_encoder(&Default::default());
-        let all = |pass: &mut RenderPass| {
+        let some = |pass: &mut RenderPass, draws: &[(usize, std::ops::Range<u32>)]| {
             pass.set_vertex_buffer(0, self.corners.slice(..));
             pass.set_vertex_buffer(1, self.things.slice(..));
             pass.set_vertex_buffer(2, self.holds.slice(..));
             pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
-            for (kind, which) in &p.draws {
+            for (kind, which) in draws {
                 pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, which.clone());
             }
         };
+        let solid = &p.draws[..p.draws.len() - usize::from(p.grass)];
         {
             let mut pass = work.begin_render_pass(&RenderPassDescriptor {
                 depth_stencil_attachment: depth(&self.shadow, StoreOp::Store),
@@ -512,7 +519,7 @@ impl Renderer {
                 pass.set_viewport(i as f32 * side, 0.0, side, side, 0.0, 1.0);
                 pass.set_pipeline(pipe);
                 pass.set_bind_group(0, &self.shadow_groups[i], &[]);
-                all(&mut pass);
+                some(&mut pass, solid);
             }
         }
         // Only the real style has mirrors and darkens corners.
@@ -524,7 +531,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.seen_pipe);
             pass.set_bind_group(0, &c.to_seen, &[]);
-            all(&mut pass);
+            some(&mut pass, solid);
         }
         if game.look.real {
             full(&mut work, &self.corner_pipe, &c.to_noisy, &c.noisy);
@@ -538,7 +545,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.thing_pipe);
             pass.set_bind_group(0, &c.thing_groups[0], &[]);
-            all(&mut pass);
+            some(&mut pass, &p.draws);
             pass.set_pipeline(&self.sky_pipe);
             pass.set_bind_group(0, &self.sky_group, &[]);
             pass.draw(0..3, 0..1);
@@ -549,6 +556,12 @@ impl Renderer {
                     pass.set_bind_group(0, group, &[]);
                     pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, *which..which + 1);
                 }
+            }
+            for (which, glow) in &p.puffs {
+                pass.set_blend_constant(Color { a: f64::from(*glow), ..Color::TRANSPARENT });
+                pass.set_pipeline(&self.puff_pipe);
+                pass.set_bind_group(0, &self.puff_group, &[]);
+                pass.draw_indexed(self.shapes.meshes[game.kinds.len() + 1].clone(), 0, which.clone());
             }
         }
         let picture = c.picture.create_view(&Default::default());

@@ -86,6 +86,7 @@ fn eye_tick(g, me) {
 - `style` is `toy`, the default, or `real`.
 - `sun` is where the sunlight comes from, `sunlight` its color and strength: `#000000` is none. `sky` is also the color of the light in shadows.
 - `fog`: things that far away are mostly hidden. 0, the default, is none.
+- `weather` is `rain` or `snow`. It stops at roofs and at the ground. It looks right with a gray `sky`, `#7f8a94`, and weak `sunlight`, `#7a7f86`.
 
 Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` happens at once, `look("sunlight", "#ffd9b0", 3)` lets the sun rise. A level starts with the looks of game.json again.
 
@@ -110,6 +111,15 @@ A level can give one thing its own first seven. Rules read and set them too: `me
 `parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `texture`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. `at` is the middle of every shape, also of a dome, which is as high as its radius: on a `cylinder .5 .6` at 0, a `dome .5` sits at 0.3 + 0.25 = 0.55. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up. `rock` fills the box of its three sizes, and other sizes give another stone. A corner of a `prism` points at the viewer; `prism 6` with radius 1 is 1.73 wide from side to side.
 
 Rules cannot change a pattern. When ice breaks, put another kind in its place: `create("cracked", me.x, me.y, me.z); remove(me);`
+
+## Smoke, fire, grass
+
+- `"emits": "smoke"` in a kind: also `fire`, `sparks`, `dust` and `spray` (a fountain). Then a size and a color if you like: `"smoke 2 #333333"`. A list gives several: `"emits": ["fire", "smoke .8", "sparks"]`. Give a fire `light` and orange `color` too. It follows the thing and leaves a trail behind it when it moves. A rule turns it down with `me.size`, and off with `me.size = 0`.
+- To let smoke come out of a chimney or dust from a wheel, put a kind there that has only `"body": "none"` and `emits`.
+- `"grass": 0.5` on a `fixed` kind whose shape is `hills`, a `box` or a `plane`: grass half a unit high near the camera, in the color of the ground, moved by wind. Other boxes, such as roads and floors, stay free of it, and so do steep hills. Nothing touches it.
+- Who swims under a `liquid` sees only its color after some 20 units.
+
+All of it is only drawn: rules cannot ask about it, and it never changes how a game ends.
 
 ## Textures
 

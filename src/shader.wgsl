@@ -11,7 +11,7 @@ struct Globals {
   sky: vec4f,         // w: number of lights
   sunlight: vec4f,    // w: seconds, for what moves by itself
   lights: array<Light, 16>,
-  look: vec4f,         // 1 for the real style, how far a corner darkens, 1 with a second shadow map
+  look: vec4f,         // 1 for the real style, how far a corner darkens, 1 with a second shadow map, 1 under water
   tiles: array<vec4f, 4>, // how wide each texture is in the world, 0 where the model says what goes where
   low: vec4f,         // the first point that saw light bounce; w: how many there are on one unit, 0 for none
   points: vec4f,      // how many there are each way
@@ -136,6 +136,7 @@ fn real_sky(dir: vec3f, clouds: bool) -> vec3f {
 }
 
 fn sky(dir: vec3f) -> vec3f {
+  if (g.look.w > 0.5) { return g.sky.rgb * (1.0 + 0.6 * dir.y); }
   if (g.look.x > 0.5) { return real_sky(dir, false); }
   let up = clamp(dir.y, -1.0, 1.0);
   let base = g.sky.rgb * mix(1.15, 0.6, smoothstep(-0.1, 0.9, up));
@@ -470,13 +471,14 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   if (across.y > across.x && across.y > across.z) { uv = in.local.xz; } else if (across.x > across.z) { uv = in.local.zy; }
   let bare = in.surface.z > 99.0;
   // Hills: grass where one can walk, and rock where it is steep.
-  let hills = in.surface.z > 11.5 && !bare;
+  let blades = in.surface.z > 15.0 && !bare;
+  let hills = in.surface.z > 11.5 && !bare && !blades;
   let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - in.normal.y + 0.14 * (cloud(in.world.xz * 0.4) - 0.5)), hills);
   let blur = max(fwidth(uv), vec2f(0.0001));
-  var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare), uv, blur);
+  var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare || blades), uv, blur);
   if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
   // The slope of the surface, from how its height changes from one pixel to the next.
-  let plain = normalize(in.normal) * select(-1.0, 1.0, front);
+  let plain = normalize(in.normal) * select(-1.0, 1.0, front || blades);
   let dx = dpdx(in.world);
   let dy = dpdy(in.world);
   let rx = cross(dy, plain);
@@ -490,7 +492,7 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   var metal = in.surface.x;
   var rough = in.surface.y;
   var color = in.color.rgb * look.x;
-  if (hills) {
+  if (hills || blades) {
     // Seen from afar, no meadow is one even green.
     let wide = cloud(in.world.xz * 0.021) * 0.6 + cloud(in.world.xz * 0.09) * 0.4;
     color = mix(color * mix(vec3f(0.72, 0.8, 0.8), vec3f(1.3, 1.14, 0.9), wide), vec3f(0.27, 0.25, 0.23) * look.x * (0.7 + 0.6 * wide), stone);
@@ -572,6 +574,51 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   return vec4f(mix(light, air, fog), last);
 }
 
+// ---- Smoke and the like
+
+struct Puff {
+  @builtin(position) screen: vec4f,
+  @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) color: vec4f, // w: opacity
+  @location(2) @interpolate(flat) air: vec4f,   // what is in between; w: how much
+  @location(3) @interpolate(flat) more: vec2f,  // how lumpy it is, below 0 for a drop; and which one
+}
+
+// A flat spot that faces the eye. Its light is worked out once for all of it.
+@vertex fn puff_vs(t: Thing) -> Puff {
+  let way = g.eye.xyz - t.place.xyz;
+  let far = length(way);
+  let to = way / max(far, 0.001);
+  let drop = t.turn.y < 0.0;
+  let right = normalize(cross(vec3f(0.0, 1.0, 0.0), to) + vec3f(0.00001, 0.0, 0.0));
+  let up = select(cross(to, right), vec3f(0.0, 1.0, 0.0), drop);
+  let uv = sign(t.at.xz);
+  let spin = vec2f(cos(t.turn.x), sin(t.turn.x));
+  let turned = vec2f(uv.x * spin.x - uv.y * spin.y, uv.x * spin.y + uv.y * spin.x) * t.surface.zw;
+  let world = t.place.xyz + right * turned.x + up * turned.y;
+  var light = g.sky.rgb * 0.5 + g.sunlight.rgb * mix(0.55, 0.9, g.look.x);
+  for (var i = 0; i < i32(g.sky.w); i++) { light += lamp(i, length(g.lights[i].at - t.place.xyz)) * 0.3; }
+  var color = t.color.rgb * light;
+  var air = sky(-to);
+  if (g.look.x > 0.5) {
+    color = film(color);
+    air = film(air);
+  }
+  // Not in front of the eye itself, where it would cover everything.
+  let near = select(smoothstep(0.4, 2.5, far), smoothstep(0.5, 1.5, far), drop);
+  return Puff(g.view * vec4f(world, 1.0), uv, vec4f(color + t.color.rgb * t.color.w, t.surface.x * near), vec4f(air, foggy(far)),
+    vec2f(t.turn.y, t.turn.x * 7.0));
+}
+
+@fragment fn puff_fs(in: Puff) -> @location(0) vec4f {
+  let edge = max(1.0 - dot(in.uv, in.uv), 0.0);
+  let ball = edge * edge;
+  let lumpy = ball * smoothstep(0.15, 0.75, cloud(in.uv * 1.7 + in.more.y) * 0.65 + cloud(in.uv * 4.1 + in.more.y) * 0.35 + 0.2 * edge);
+  let line = (1.0 - abs(in.uv.x)) * (1.0 - in.uv.y * in.uv.y);
+  let shape = select(mix(min(ball * 2.5, 1.0), lumpy, max(in.more.x, 0.0)), line, in.more.x < 0.0);
+  return vec4f(mix(in.color.rgb, in.air.rgb, in.air.w), in.color.w * shape);
+}
+
 // ---- Full screen passes
 
 struct Screen { @builtin(position) at: vec4f, @location(0) uv: vec2f }
@@ -584,8 +631,9 @@ struct Screen { @builtin(position) at: vec4f, @location(0) uv: vec2f }
 @fragment fn sky_fs(in: Screen) -> @location(0) vec4f {
   let far = g.back * vec4f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, 1.0, 1.0);
   let dir = normalize(far.xyz / far.w - g.eye.xyz);
-  if (g.look.x > 0.5) { return vec4f(film(real_sky(dir, true)), 0.0); }
-  return vec4f(sky(dir), 0.0);
+  if (g.look.x < 0.5) { return vec4f(sky(dir), 0.0); }
+  if (g.look.w > 0.5) { return vec4f(film(sky(dir)), 0.0); }
+  return vec4f(film(real_sky(dir, true)), 0.0);
 }
 
 // Where in the world a pixel of the depth picture is.
