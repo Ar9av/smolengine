@@ -618,11 +618,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let Some(which) = figure.moves.iter().position(|known| known.0 == name) else {
             return Err(no_move(k, name).into());
         };
-        {
-            let mut w = c.world.borrow_mut();
-            let now = w.tick;
-            w.things[m.0].motion.act(figure, which, stay, now);
-        }
+        c.world.borrow_mut().things[m.0].motion.act(figure, which, stay);
         c.log(What::Act(kind, name.into()));
         Ok(())
     };

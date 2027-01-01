@@ -152,7 +152,7 @@ A `.glb` with movements (bones, or parts that move) stands, walks, runs and jump
 
 - The engine picks `idle`, `walk` and `run` by the speed of the thing, and `air` for a `character` without ground, and blends between them. The feet keep step with the ground at any speed. It finds the movements by their names in the file; `check` says which ones it took and lists the others.
 - `moves` names more of them, or better ones: `"moves": { "run": "Sprint_Loop", "hit": "Sword_Attack" }`.
-- `act(me, "wave")` plays one once. `act(me, "fall", true)` stays as it ends, until the next `act`. Like `flash`, it is only to be seen. The thing can still walk meanwhile, which looks wrong: keep it still in your rule.
+- `act(me, "wave")` plays one once. `act(me, "fall", true)` stays as it ends, until the next `act`. Like `flash`, it is only to be seen. While the thing walks, only the body above its legs plays it, and the legs walk on. What needs the legs, like falling or a roll, is played with them anyway; `"kick": { "move": "Kick", "whole": true }` in `moves` says so for others, and `false` the opposite.
 - Some files have a movement twice: choose the one that stays in its place, not the one that walks away (often called `RM` or root motion).
 - A figure looks toward `turn`. Set it from the direction it walks, or it walks sideways: `if me.vx != 0 || me.vz != 0 { me.turn = atan(me.vx, me.vz).to_degrees(); }` It turns smoothly by itself.
 - It is made as high as its shape, however far its arms reach: `capsule .3 1.8` is a grown person.

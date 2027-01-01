@@ -647,7 +647,7 @@ impl World {
                 let flies = kind.body == Body::Character && !t.grounded;
                 let flies = flies.then_some(t.vel[1].abs() > game.gravity * 0.1);
                 let speed = if kind.body == Body::Character { t.motion.speed } else { libm::hypotf(t.vel[0], t.vel[2]) };
-                t.motion.step(figure, self.tick, t.turn, speed / size, flies);
+                t.motion.step(figure, t.turn, speed / size, flies);
             }
         }
         self.look_around(game);

@@ -457,7 +457,7 @@ impl Picture {
                 first[t.kind].get_or_insert(own);
                 if own * line == bones.len() {
                     if let Some(figure) = figure {
-                        figure.pose(&t.motion, now, extra.after, &mut bones);
+                        figure.pose(&t.motion, extra.after, &mut bones);
                     }
                     if let (Some(soft), Some(points)) = (&game.kinds[t.kind].soft, points) {
                         soft.pose(&points, t.at.into(), &mut bones);

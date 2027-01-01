@@ -273,10 +273,10 @@ fn stands(g: &Game, ticks: u32, act: bool) -> Vec<[f32; 3]> {
     let kind = g.kinds.iter().find(|k| k.name == "ship").unwrap();
     let (figure, mut m, mut rows) = (kind.figure.as_ref().unwrap(), Motion::new(0, 0.0, kind.figure.as_ref()), Vec::new());
     if act {
-        m.act(figure, figure.moves.len() - 1, true, 1);
+        m.act(figure, figure.moves.len() - 1, true);
     }
-    (1..=ticks).for_each(|tick| m.step(figure, tick, 0.0, 0.0, None));
-    figure.pose(&m, 1000, 0, &mut rows);
+    (1..=ticks).for_each(|_| m.step(figure, 0.0, 0.0, None));
+    figure.pose(&m, 0, &mut rows);
     let row = |v: [f32; 3], r: &[f32]| v[0] * r[0] + v[1] * r[1] + v[2] * r[2] + r[3];
     let part = |v, hold: &[u8; 8], n: usize, side: usize| {
         row(v, &rows[hold[n] as usize * 12 + side * 4..][..4]) * f32::from(hold[n + 4]) / 255.0
@@ -350,9 +350,9 @@ fn a_short_press_does_not_make_a_figure_twitch() {
     let (figure, mut m, mut last) = (kind.figure.as_ref().unwrap(), Motion::new(0, 0.0, kind.figure.as_ref()), Vec::new());
     for tick in 1..60 {
         // Walks for 6 ticks, stands for 3, walks again for 2.
-        m.step(figure, tick, 0.0, if (31..37).contains(&tick) || (40..42).contains(&tick) { 1.0 } else { 0.0 }, None);
+        m.step(figure, 0.0, if (31..37).contains(&tick) || (40..42).contains(&tick) { 1.0 } else { 0.0 }, None);
         let mut now = Vec::new();
-        figure.pose(&m, tick, 0, &mut now);
+        figure.pose(&m, 0, &mut now);
         let far = now.iter().zip(&last).map(|(a, b): (&f32, &f32)| (a - b).abs()).fold(0.0, f32::max);
         assert!(far < 0.25, "tick {tick}: {far}");
         last = now;

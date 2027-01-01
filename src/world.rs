@@ -400,6 +400,9 @@ fn piled(kinds: &[Kind], places: &[Place]) -> bool {
 /// How much looking for places `scatter` may do in a game.
 const MOST_LOOKING: usize = 200_000_000;
 
+/// What a kind calls a movement, the movement, and whether the legs must move too.
+type Move = (String, Arc<Clip>, Option<bool>);
+
 /// Collects mistakes instead of stopping at the first one. Each is `file: where: what`.
 pub(crate) struct Reader {
     file: String,
@@ -624,15 +627,24 @@ impl Reader {
 
     /// Which movements of a model a kind shows, and a line about them: those that `moves` names, and for standing, walking,
     /// running and being in the air those whose names say so.
-    fn moves(&mut self, at: &str, v: Option<&Json>, path: &str, bones: &Bones) -> (Vec<(String, Arc<Clip>)>, String) {
+    fn moves(&mut self, at: &str, v: Option<&Json>, path: &str, bones: &Bones) -> (Vec<Move>, String) {
         let (names, at) = (bones.names(), format!("{at}.moves"));
         let plain = figure::PLAIN.map(|p| p.0);
         let guess = plain.into_iter().zip(figure::guess(&names)).filter_map(|(name, i)| Some((name, i?)));
         let mut wanted: Vec<(&str, usize)> = guess.collect();
+        let mut whole = BTreeMap::new();
         for (name, clip) in self.object(&at, v, &[]) {
             let at = format!("{at}.{name}");
             self.name(&at, name);
-            let clip = self.text(&at, Some(clip));
+            let own = clip.as_object();
+            own.iter().for_each(|_| drop(self.object(&at, Some(clip), &["move", "whole"])));
+            if let Some(legs) = own.and_then(|o| o.get("whole")) {
+                match legs.as_bool() {
+                    Some(legs) => _ = whole.insert(name, legs),
+                    None => self.say(&format!("{at}.whole"), "must be true or false: whether the legs move too while it walks"),
+                }
+            }
+            let clip = self.text(&at, own.map_or(Some(clip), |o| o.get("move")));
             match names.iter().position(|n| n == clip) {
                 Some(i) => {
                     wanted.retain(|w| w.0 != name);
@@ -652,7 +664,7 @@ impl Reader {
                 let new = new.map_err(|e| self.say(&at, format!("{path}: the movement \"{}\": {e}", names[*i])));
                 self.clips.insert(key.clone(), new.ok().map(Arc::new));
             }
-            moves.extend(self.clips[&key].clone().map(|c| (name.to_string(), c)));
+            moves.extend(self.clips[&key].clone().map(|c| (name.to_string(), c, whole.get(name).copied())));
         }
         let shown: Vec<String> = wanted.iter().map(|(name, i)| format!("{name} is \"{}\"", names[*i])).collect();
         let rest: Vec<&str> =

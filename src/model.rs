@@ -1,6 +1,6 @@
 //! Reads `.glb` files into plain triangles. What it cannot show, it refuses by name instead of drawing something else.
 
-use crate::figure::{Bones, MOST_BONES, MOST_MOVES, Node};
+use crate::figure::{Bones, MOST_BONES, MOST_MOVES, Node, Rig};
 use crate::mesh::{Mesh, Vertex};
 use crate::texture::{self, Texture};
 use crate::world::TEXTURES;
@@ -424,8 +424,14 @@ pub fn read(bytes: &[u8]) -> Result<Model, String> {
     }
     let textures = out.pictures.into_iter().map(|p| p.1).collect();
     let place = |id: usize| all.iter().position(|n| n.id == id).unwrap_or(0);
-    let bones = bones.into_iter().map(|(id, m)| (place(id), m)).collect();
-    let bones = bends.then(|| Rc::new(Bones { file, nodes: all, bones, holds: out.holds.into() }));
+    let at: Vec<usize> = bones.iter().map(|b| place(b.0)).collect();
+    let bones = bends.then(|| {
+        let name = |id: usize| file.json["nodes"][id]["name"].as_str().unwrap_or_default().to_string();
+        let (rig, which) = Rig::new(&all, &at, name);
+        let known = at.iter().map(|n| (all[*n].id, which[*n])).collect();
+        let bones = at.iter().zip(&bones).map(|(n, b)| (which[*n], b.1)).collect();
+        Rc::new(Bones { file, rig: rig.into(), known, bones, holds: out.holds.into() })
+    });
     Ok(Model { mesh: out.mesh, textures, bones })
 }
 
