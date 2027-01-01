@@ -170,8 +170,8 @@ fn blown(t: Thing, bare: f32) -> vec3f {
 }
 
 // What the map of slopes says about a place on hills: the way it faces, in the world, how open to the sky it is, and whether it
-// is a hollow (below 0) or a ridge.
-struct Land { n: vec3f, free: f32, ridge: f32 }
+// is a hollow (below 0) or a ridge. `worn`: how much of it is road, or below 0 the bed of a river.
+struct Land { n: vec3f, free: f32, ridge: f32, worn: f32 }
 fn faces(in: Lit) -> Land {
   // Not beyond the last cells, or the other side shows.
   let half = 0.5 / vec2f(textureDimensions(slopes));
@@ -187,7 +187,11 @@ fn faces(in: Lit) -> Land {
   }
   let side = s.xy * 2.0 - 1.0;
   let n = vec3f(side.x, sqrt(max(1.0 - dot(side, side), 0.01)), side.y);
-  return Land(rotate(vec4f(0.0, in.ground.y, 0.0, in.ground.z), n), s.z, s.w - 0.5);
+  // Only hills with lines have the color of roads, see `thing_vs`.
+  let small = clamp(s.w - 0.5, -0.06, 0.06);
+  let lines = in.normal.x >= 0.0;
+  return Land(rotate(vec4f(0.0, in.ground.y, 0.0, in.ground.z), n), s.z, select(s.w - 0.5, small * 4.0, lines),
+    select(0.0, (s.w - 0.5 - small) / 0.38, lines));
 }
 
 @vertex fn thing_vs(t: Thing) -> Lit {
@@ -200,7 +204,8 @@ fn faces(in: Lit) -> Land {
     // Small patterns need a place that is not far from where the graphics card counts.
     // ponytail: they change when that place moves, every 4096 units. `again` for these too, if anybody sees it.
     let near = select(at, world, kind >= WIDE);
-    return Lit(g.view * vec4f(world, 1.0), world, vec3f(0.0, 1.0, 0.0), near, vec3f(0.0, 1.0, 0.0), vec4f(t.color.rgb, glow),
+    // Which way it faces comes from a map, so there is room for the color of roads, and for whether rivers have water.
+    return Lit(g.view * vec4f(world, 1.0), world, select(vec3f(-1.0), t.tint.rgb, t.tint.w < 0.5), near, vec3f(t.uv.x * 0.5, 1.0, 0.0), vec4f(t.color.rgb, glow),
       vec4f(t.skin.w, t.skin.z, t.skin.y, 1.0), map,
       vec3f(select(f32((kind & 7) + 1), f32(WIDE) + max(t.surface.z, t.surface.w), kind >= WIDE), t.turn.yw));
   }
@@ -778,6 +783,7 @@ fn leaf(in: Lit) -> vec2f {
   let blur = max(fwidth(uv), vec2f(0.0001));
   var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare || blades || leaves), uv, blur);
   if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
+  if (is_land && land.worn != 0.0) { look = mix(look, pattern(9.0, in.world.xz, blur), min(abs(land.worn) * 1.5, 1.0)); }
   let to_eye = g.eye.xyz - in.world;
   let v = normalize(to_eye);
   if (sprigs) {
@@ -835,6 +841,16 @@ fn leaf(in: Lit) -> vec2f {
     // Seen from afar, no meadow is one even green.
     let wide = again(in.world.xz, 86.0) * 0.6 + again(in.world.xz, 369.0) * 0.4;
     color = mix(color * mix(vec3f(0.72, 0.8, 0.8), vec3f(1.3, 1.14, 0.9), wide), vec3f(0.27, 0.25, 0.23) * look.x * (0.7 + 0.6 * wide), stone);
+  }
+  if (is_land && land.worn != 0.0) {
+    // Near, its edges are uneven, and far away a pixel holds some of both.
+    let fine = again(in.world.xz, 4506.0) * 0.6 + again(in.world.xz, 1434.0) * 0.4;
+    let far = length(to_eye);
+    let part = mix(smoothstep(0.3, 0.7, abs(land.worn) + (fine - 0.5) * 0.5), abs(land.worn), smoothstep(60.0, 200.0, far));
+    let wet = smoothstep(150.0, 350.0, far) * in.local_normal.x * 2.0;
+    let bed = mix(vec3f(0.12, 0.1, 0.075) * (0.5 + fine), vec3f(0.02, 0.05, 0.06), wet);
+    color = mix(color, select(bed, in.normal * (0.8 + 0.5 * fine), land.worn > 0.0) * mix(1.0, look.x, 1.0 - wet), part);
+    if (land.worn < 0.0) { rough = mix(rough, 0.2, part * wet); }
   }
   // A texture lies on the sides like a pattern, upright, or where the model says.
   let layer = i32(max(in.surface.z - 99.5, 0.0));

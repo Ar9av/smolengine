@@ -412,3 +412,47 @@ fn mistakes_in_files_of_a_level_name_the_file() {
         assert!(said.lines().filter(|l| l.contains(says)).count() == 1, "{file}: {said}");
     }
 }
+
+#[test]
+fn a_river_carries_water_and_a_road_goes_over_it() {
+    for size in ["600 40 600 7", "20480 90 20480 7"] {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "roads", "kinds": {{
+              "land": {{ "shape": "hills {size}", "body": "fixed",
+                "roads": [{{ "through": [[-120, 20], [0, 0], [120, 30]], "wide": 6 }}],
+                "rivers": [{{ "through": [[10, -140], [0, 0], [-20, 140]], "wide": 12, "deep": 3 }}] }},
+              "brook": {{ "shape": "river", "body": "trigger", "liquid": 2 }},
+              "crate": {{ "shape": "box 1 1 1", "body": "dynamic" }}, "man": {{ "shape": "capsule .4 1.6", "body": "character" }},
+              "tree": {{ "shape": "cylinder .3 4", "body": "fixed" }} }},
+            "levels": {{ "one": [ {{ "kind": "land", "at": [0, 5, 0] }}, {{ "kind": "brook", "at": [0, 5, 0] }},
+              {{ "kind": "crate", "at": [5, -70] }}, {{ "kind": "man", "at": [-100, 17] }}, {{ "kind": "crate", "at": [60, -60] }},
+              {{ "kind": "tree", "scatter": 1500, "in": [-140, -140, 140, 140], "apart": 2 }} ] }},
+            "game": {{ "wet": 0.0, "dry": 0.0, "lowest": 99.0 }} }}"#
+        );
+        let rules = r#"fn man_tick(g, me) {
+            // `route` takes the shortest way, which can be through the water, so it is told where the road crosses.
+            if me.x < -1 { route(me, 0, height(0, 0), 0, 8); } else { route(me, 100, height(100, 25), 25, 8); }
+            let crates = all("crate");
+            g.wet = depth(crates[0]); g.dry = depth(crates[1]);
+            g.lowest = min(g.lowest, me.y - height(me.x, me.z)); if depth(me) > 0 { lose("wet"); } }"#;
+        let game = Rc::new(Game::parse(&json, rules).unwrap_or_else(|e| panic!("{e:#?}")));
+        let land = game.kinds.iter().find_map(|k| k.land.as_ref()).unwrap();
+        let trees: Vec<_> = game.levels[0].1.iter().filter(|p| p.scattered).map(|p| p.at).collect();
+        assert!(trees.len() > 1000 || !size.starts_with('6'), "{}", trees.len());
+        assert!(trees.iter().all(|p| land.free(p[0], p[2], 1.0)), "{size}: a tree on the road or in the river");
+        let s = Sim::new(&game, 1, 0).unwrap();
+        run(&s, "", 2400);
+        let w = s.world();
+        let value = |name: &str| match w.game[game.fields.iter().position(|f| f.0 == name).unwrap()] {
+            Value::Float(n) => n as f32,
+            _ => f32::NAN,
+        };
+        let man = w.things.iter().find(|t| game.kinds[t.kind].name == "man").unwrap().at;
+        assert!(man[0] > 95.0 && value("lowest") > 0.6, "{size}: {man:?} {}", value("lowest"));
+        assert!(w.over.is_none(), "{size}: it got wet on the road");
+        let crates: Vec<_> = w.things.iter().filter(|t| game.kinds[t.kind].name == "crate").map(|t| t.at).collect();
+        let top = land.water(crates[0][0], crates[0][2]).expect("still in the river") + 5.0;
+        assert!((crates[0][1] - top).abs() < 0.3, "{size}: {crates:?} swims at {top}");
+        assert!(value("dry") == 0.0);
+    }
+}

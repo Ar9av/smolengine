@@ -2,7 +2,7 @@
 
 use crate::figure::{self, Bones, Clip, Figure, Move};
 use crate::forces;
-use crate::land::{self, Land};
+use crate::land::{self, Land, Line, Way};
 use crate::mesh::{self, Mesh};
 use crate::play::TICKS_PER_SECOND;
 use crate::puffs::{self, Emits, Weather};
@@ -115,6 +115,8 @@ pub struct Kind {
     pub far: Option<Mesh>,
     /// What lies under everything, if its shape is hills.
     pub land: Option<Arc<Land>>,
+    /// The hills whose rivers have this water.
+    pub river: Option<Arc<Land>>,
     /// How heavy it is, if that is not its size: a cube of 1 unit has 1.
     pub mass: Option<f32>,
     /// How heavy this water is. What is lighter for its size swims. 0: no water.
@@ -378,6 +380,10 @@ const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
 /// How deep files with things for a level can lie in each other.
 const DEEPEST: usize = 4;
+/// The shape of a kind that is the water of all rivers.
+const RIVER: &str = "river";
+/// Earth that feet and wheels keep bare.
+const WORN: u32 = 0x8a7350;
 /// How many kinds of plants can grow on wide hills.
 const MOST_SOWN: usize = 100;
 /// The same for what grows on wide hills: how many things there are at once, and for each unit of area, of which kind.
@@ -1018,6 +1024,25 @@ impl Reader {
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("wheels").is_some()) {
             kinds[i].wheels = self.wheels(&format!("kinds.{name}.wheels"), &v["wheels"], &kinds);
         }
+        for i in 0..kinds.len() {
+            if kinds[i].shape.as_ref().is_none_or(|s| s != RIVER) {
+                continue;
+            }
+            let Some(land) = kinds.iter().filter_map(|k| k.land.as_ref()).find(|l| l.lines()[1]).cloned() else {
+                self.say(&format!("kinds.{}.shape", members[i].0), "is the water of rivers, and no hills have \"rivers\"");
+                continue;
+            };
+            let mut mesh = Mesh::default();
+            for (top, _) in land.rivers() {
+                let first = mesh.vertices.len() as u32;
+                mesh.vertices.extend(top.map(|p| mesh::Vertex::new(p, [0.0, 1.0, 0.0], [1.0; 3])));
+                mesh.indices.extend([0, 1, 2, 2, 1, 3].map(|n| first + n));
+            }
+            (kinds[i].model, kinds[i].river) = (Some(mesh.skin(kinds[i].skin)), Some(land));
+            // Its hills show water where they are too far away for the bed.
+            let hills = kinds.iter_mut().filter(|k| k.land.as_ref().is_some_and(|l| l.lines()[1]));
+            hills.filter_map(|k| k.model.as_mut()).flat_map(|m| &mut m.vertices).for_each(|v| v.uv[0] = 1.0);
+        }
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("carries").is_some()) {
             self.carries(&format!("kinds.{name}.carries"), &v["carries"], i, &mut kinds);
         }
@@ -1205,10 +1230,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 30] = [
+        const KNOWN: [&str; 34] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow",
+            "shadows", "pins", "stiff", "gravity", "flow", "roads", "rivers", "ridges", "worn",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1220,7 +1245,7 @@ impl Reader {
             self.say(&format!("{at}.shape"), "must be text, like \"box 1 1 1\"");
         }
         let shape = v.get("shape").filter(|s| s.is_string()).map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
-        if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty()).map(|s| mesh::parse(s)) {
+        if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty() && *s != RIVER).map(|s| mesh::parse(s)) {
             self.say(&format!("{at}.shape"), e);
         }
         let hills = shape.as_ref().filter(|s| s.starts_with("hills")).and_then(|s| land::parse(s).ok());
@@ -1228,7 +1253,15 @@ impl Reader {
         let skin = self.skin(&at, v, [-1.0, usual, 0.7, 0.0], load);
         let (mut model, mut far, mut figure, mut note, mut lamp) = (None, None, None, None, [0.0; 3]);
         self.lands += usize::from(hills.is_some());
-        let land = hills.filter(|_| self.lands <= MOST_LANDS).map(|n| Arc::new(Land::new(&n)));
+        let lines = self.lines(&at, v, hills.is_some());
+        let worn = self.color(&format!("{at}.worn"), v.get("worn")).unwrap_or(WORN);
+        let land = hills.filter(|_| self.lands <= MOST_LANDS).map(|n| {
+            let mut land = Land::new(&n);
+            if !lines.is_empty() {
+                land.lay(lines).unwrap_or_else(|e| self.say(&at, e));
+            }
+            Arc::new(land)
+        });
         if self.lands > MOST_LANDS {
             self.say(&at, format!("only {MOST_LANDS} kinds can be hills"));
         }
@@ -1245,6 +1278,13 @@ impl Reader {
                 if v.get(name).and_then(Json::as_f64).is_some_and(|n| n != 0.0 && n != 1.0) {
                     self.say(&format!("{at}.{name}"), "must be 0 or 1 for hills: they are there or not");
                 }
+            }
+            if land.lines()[0] {
+                // The shader takes the color of roads from the corners.
+                let mut mesh = land::patch().skin(skin);
+                let [r, g, b] = linear(worn);
+                mesh.vertices.iter_mut().for_each(|v| v.color = [r, g, b, 0.0]);
+                model = Some(mesh);
             }
             if v.get("pattern").is_some_and(|p| p == "leaves") {
                 self.say(&format!("{at}.pattern"), "cannot be \"leaves\" for hills: these have holes");
@@ -1318,6 +1358,9 @@ impl Reader {
         let body = v.get("body").and_then(|b| BODIES.iter().find(|known| b == known.0)).map(|b| b.1);
         match (&shape, v.get("body")) {
             (Some(_), None) => self.say(&at, format!("a shape needs a \"body\": {}", names.join(", "))),
+            (Some(s), Some(b)) if s == RIVER && b != "none" && b != "trigger" => {
+                self.say(&at, "the water of rivers cannot be solid: its body must be \"none\" or \"trigger\"");
+            }
             (Some(s), Some(b)) if s.starts_with("ring") && b != "none" && b != "trigger" => {
                 self.say(&at, "a ring cannot be solid: its body must be \"none\" or \"trigger\"");
             }
@@ -1398,6 +1441,7 @@ impl Reader {
             model,
             far,
             land,
+            river: None,
             figure,
             note,
             lamp,
@@ -1408,6 +1452,46 @@ impl Reader {
             paint,
             fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
         }
+    }
+
+    /// The roads, rivers and ridges of hills.
+    fn lines(&mut self, at: &str, v: &Json, hills: bool) -> Vec<Line> {
+        let mut out = Vec::new();
+        for (name, way, wide, high) in
+            [("roads", Way::Road, 6.0, ""), ("rivers", Way::River, 8.0, "deep"), ("ridges", Way::Ridge, 60.0, "high")]
+        {
+            let at = format!("{at}.{name}");
+            if v.get(name).is_some() && !hills {
+                self.say(&at, "needs a shape with hills, like \"hills 400 30 400 7\"");
+            }
+            for (i, v) in self.list(&at, v.get(name)).iter().enumerate() {
+                let at = format!("{at}[{i}]");
+                self.object(&at, Some(v), &["through", "wide", high][..if high.is_empty() { 2 } else { 3 }]);
+                let places = self.list(&format!("{at}.through"), v.get("through"));
+                let mut through = Vec::new();
+                for (n, p) in places.iter().enumerate() {
+                    through.push(self.numbers(&format!("{at}.through[{n}]"), Some(p), [n as f32; 2], "[x, z]"));
+                }
+                let close = |p: &[[f32; 2]]| (p[0][0] - p[1][0]).abs().max((p[0][1] - p[1][1]).abs()) < 1.0;
+                if !(2..=land::MOST_POINTS).contains(&through.len()) || through.windows(2).any(close) {
+                    let most = land::MOST_POINTS;
+                    self.say(&format!("{at}.through"), format!("needs 2 to {most} places, each at least 1 from the one before"));
+                    continue;
+                }
+                let wide = self.number(&format!("{at}.wide"), v.get("wide"), wide, 1.0, 500.0);
+                let high = match way {
+                    Way::Road => 0.0,
+                    Way::River => self.number(&format!("{at}.deep"), v.get("deep"), 2.0, 0.1, 50.0),
+                    Way::Ridge => self.number(&format!("{at}.high"), v.get("high"), 20.0, -500.0, 500.0),
+                };
+                out.push(Line { way, through, wide, high });
+            }
+        }
+        if out.len() > land::MOST_LINES {
+            self.say(at, format!("has {} roads, rivers and ridges, and the limit is {}", out.len(), land::MOST_LINES));
+            out.clear();
+        }
+        out
     }
 
     /// One text, or a list of them.

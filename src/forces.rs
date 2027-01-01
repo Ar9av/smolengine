@@ -156,6 +156,10 @@ impl World {
     /// The top of the water over or under a place, if that is in water.
     pub(crate) fn surface(&self, game: &Game, shapes: &Shapes, water: usize, at: Vector) -> Option<f32> {
         let t = &self.things[water];
+        if let Some(land) = &game.kinds[t.kind].river {
+            let p = t.pose().inverse_transform_point(at);
+            return land.water(p.x, p.z).map(|top| top + t.at[1]);
+        }
         let area = shapes[t.kind].as_ref()?.compute_local_aabb();
         let p = t.pose().inverse_transform_point(at);
         let beside = p.x < area.mins.x || p.x > area.maxs.x || p.z < area.mins.z || p.z > area.maxs.z;

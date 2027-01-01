@@ -43,7 +43,55 @@ pub struct Land {
     /// The lowest and highest place of each square: first the small ones, then those twice as wide, up to one for all.
     bounds: Vec<(usize, Vec<[f32; 2]>)>,
     far: Option<Far>,
+    lines: Lines,
 }
+
+/// The lines that hills can have, in the order in which they are laid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    Ridge,
+    River,
+    Road,
+}
+
+/// A road, a river or a ridge, as it is written.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub way: Way,
+    /// x and z of each place, seen from the middle of the hills.
+    pub through: Vec<[f32; 2]>,
+    pub wide: f32,
+    /// How much higher a ridge is, and how deep a river. A road has none.
+    pub high: f32,
+}
+
+/// Lines on hills, cut into short pieces.
+#[derive(Debug, Default)]
+struct Lines {
+    all: Vec<Line>,
+    /// For each line x and z of its points, and the height there: of a road, of the banks of a river, and for a ridge how much of
+    /// it there is.
+    points: Vec<Vec<[f32; 3]>>,
+    /// For each square of `NEAR` units the lines that change something there, in their order, and the first point of each piece.
+    near: HashMap<[i32; 2], Vec<(u16, u16)>>,
+    /// How far the ground can be above or below the hills without lines.
+    more: f32,
+}
+
+const NEAR: f32 = 32.0;
+/// A cut or a dam beside a road or a river is so many times as wide as it is high, but not wider than `SIDE`.
+const GENTLE: f32 = 2.5;
+const SIDE: f32 = 60.0;
+/// A road is so long as this times two before it follows the hills, so it goes evenly.
+const EVEN: f32 = 28.0;
+/// So much of the depth of a river is above its water.
+const DRY: f32 = 0.35;
+/// Lines of a kind of hills, pieces of one line, those near one place, and all of these.
+pub const MOST_LINES: usize = 30;
+pub const MOST_POINTS: usize = 50;
+const MOST_PIECES: f32 = 2000.0;
+const MOST_NEAR: usize = 4000;
+const MOST_IN_ALL: usize = 1_000_000;
 
 /// What wide hills are made of. Then `heights` and `bounds` are empty.
 #[derive(Debug)]
@@ -135,6 +183,120 @@ fn level(x: f32, z: f32, radius: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// From 0 to 1 without a corner at either end.
+fn soft(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
+    libm::hypotf(a[0] - b[0], a[1] - b[1])
+}
+
+impl Line {
+    /// Half the width of what it is, as far as its side is level.
+    fn half(&self) -> f32 {
+        self.wide / 2.0 + if self.way == Way::River { self.bank() / 2.0 } else { 0.0 }
+    }
+
+    /// How wide the slope of the bed is on each side, so that somebody can walk out.
+    fn bank(&self) -> f32 {
+        (self.high * 1.8).min(self.wide)
+    }
+
+    /// Points on a smooth way through all its places.
+    fn points(&self) -> Vec<[f32; 2]> {
+        let (p, last) = (&self.through, self.through.len() - 1);
+        let long: f32 = p.windows(2).map(|p| apart(p[0], p[1])).sum();
+        let step = (long / MOST_PIECES).max(4.0).max(if self.way == Way::Ridge { self.wide / 8.0 } else { 0.0 });
+        let round = p[0] == p[last];
+        let mut out = Vec::new();
+        for i in 0..last {
+            let (a, b) = (p[i], p[i + 1]);
+            let before = if i > 0 {
+                p[i - 1]
+            } else if round {
+                p[last - 1]
+            } else {
+                a
+            };
+            let after = if i + 1 < last {
+                p[i + 2]
+            } else if round {
+                p[1]
+            } else {
+                b
+            };
+            let side = apart(a, b);
+            // Which way it goes at a place depends on the one before and the one after.
+            let way = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+                let all = apart(a, b) + apart(b, c);
+                [0, 1].map(|n| (c[n] - a[n]) / all * side)
+            };
+            let (from, to) = (way(before, a, b), way(a, b, after));
+            let many = (side / step).ceil();
+            out.extend((0..many as usize).map(|k| {
+                let t = k as f32 / many;
+                let (u, t2, t3) = (soft(t), t * t, t * t * t);
+                [0, 1].map(|n| a[n] + (b[n] - a[n]) * u + from[n] * (t3 - 2.0 * t2 + t) + to[n] * (t3 - t2))
+            }));
+        }
+        out.push(p[last]);
+        out
+    }
+}
+
+impl Lines {
+    /// For each line near a place, in their order: how far away its middle is, and its height there.
+    fn each(&self, x: f32, z: f32, mut f: impl FnMut(&Line, f32, f32)) {
+        if self.all.is_empty() {
+            return;
+        }
+        let Some(near) = self.near.get(&[x, z].map(|n| (n / NEAR).floor() as i32)) else { return };
+        for pieces in near.chunk_by(|a, b| a.0 == b.0) {
+            let line = pieces[0].0 as usize;
+            let (mut best, mut high) = (f32::MAX, 0.0);
+            for (_, i) in pieces {
+                let [a, b] = [0, 1].map(|n| self.points[line][*i as usize + n]);
+                let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                let t = ((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz).max(1e-6);
+                let t = t.clamp(0.0, 1.0);
+                let (u, v) = (a[0] + dx * t - x, a[1] + dz * t - z);
+                let far = u * u + v * v;
+                if far < best {
+                    (best, high) = (far, a[2] + (b[2] - a[2]) * t);
+                }
+            }
+            f(&self.all[line], best.sqrt(), high);
+        }
+    }
+
+    /// How high the ground is where the hills have the height `h`. `bed`: with the beds of rivers, not only their banks.
+    fn lay(&self, x: f32, z: f32, h: f32, cell: f32, bed: bool) -> f32 {
+        // Of ridges that meet the highest one counts, and of rivers the deepest.
+        let (mut h, mut lift, mut cut) = (h, 0.0_f32, 0.0_f32);
+        self.each(x, z, |line, far, to| {
+            let half = line.half();
+            if line.way == Way::Ridge {
+                let new = line.high * to * soft(1.0 - far / half);
+                lift = if new.abs() > lift.abs() { new } else { lift };
+                return;
+            }
+            h += std::mem::take(&mut lift);
+            if line.way == Way::Road {
+                h -= std::mem::take(&mut cut);
+            }
+            // Level as far as the next corners, or its edges would lean.
+            let side = ((h - to).abs() * GENTLE).clamp(3.0, SIDE);
+            h += (to - h) * soft(1.0 - (far - half - cell * 0.7) / side);
+            if line.way == Way::River && bed {
+                cut = cut.max(line.high * soft((half - far) / line.bank()));
+            }
+        });
+        h + lift - cut
+    }
+}
+
 /// The sizes in the text, or how to write them.
 pub fn parse(text: &str) -> Result<Vec<f32>, String> {
     let n: Option<Vec<f32>> = text.split_whitespace().skip(1).map(|w| w.parse().ok().filter(|n: &f32| n.is_finite())).collect();
@@ -167,7 +329,15 @@ impl Land {
         let wide = (size[1] * 4.0).clamp(12.0, (n[0].max(n[2]) / 2.0).max(12.0));
         if !stored {
             let far = Far { seed, apart: wide, to: Vec::new(), known: Mutex::default() };
-            let mut land = Self { size, cells, heights: Vec::new(), level: Vec::new(), bounds: Vec::new(), far: Some(far) };
+            let mut land = Self {
+                size,
+                cells,
+                heights: Vec::new(),
+                level: Vec::new(),
+                bounds: Vec::new(),
+                far: Some(far),
+                lines: Lines::default(),
+            };
             for flat in n[4..].as_chunks::<3>().0 {
                 // Each is as high as the ground was there before.
                 let Some(to) = land.at(flat[0], flat[1]) else { continue };
@@ -194,7 +364,7 @@ impl Land {
             // Wide valleys and narrow tops.
             *h = (t * (0.35 + 0.65 * t) - 0.5) * size[1];
         }
-        let mut land = Self { size, cells, heights, level: Vec::new(), bounds: Vec::new(), far: None };
+        let mut land = Self { size, cells, heights, level: Vec::new(), bounds: Vec::new(), far: None, lines: Lines::default() };
         for flat in n[4..].as_chunks::<3>().0 {
             let [x, z, radius] = *flat;
             let Some(to) = land.at(x, z) else { continue };
@@ -211,11 +381,155 @@ impl Land {
         land
     }
 
+    /// Lays roads, rivers and ridges on the hills, or says why that is too much.
+    pub fn lay(&mut self, mut all: Vec<Line>) -> Result<(), String> {
+        all.sort_by_key(|l| l.way as u8);
+        let (cell, mut pieces) = (self.cell()[0].max(self.cell()[1]), 0);
+        for line in all {
+            let mut points = line.points();
+            // Each counts from the ground as those before it left it. A road goes over a river, so it asks for its banks.
+            let ground = |p: &[f32; 2]| {
+                let [x, z] = [0, 1].map(|a| p[a].clamp(-self.size[a * 2] / 2.0, self.size[a * 2] / 2.0));
+                self.lines.lay(x, z, self.bare(x, z), cell, false)
+            };
+            let mut high: Vec<f32> = points.iter().map(ground).collect();
+            let last = points.len() - 1;
+            // Rivers go down, whichever end is written first.
+            if line.way == Way::River && high[0] < high[last] {
+                points.reverse();
+                high.reverse();
+            }
+            let mut way = vec![0.0; last + 1];
+            (1..=last).for_each(|i| way[i] = way[i - 1] + apart(points[i - 1], points[i]));
+            if line.way == Way::Ridge {
+                let end = (line.wide / 2.0).min(way[last] / 2.0);
+                high = way.iter().map(|w| soft(w.min(way[last] - w) / end)).collect();
+            } else {
+                let many = (EVEN * last as f32 / way[last]).ceil() as usize;
+                for _ in 0..2 {
+                    let mut sums = vec![0.0; last + 2];
+                    (0..=last).for_each(|i| sums[i + 1] = sums[i] + f64::from(high[i]));
+                    // Both ends stay where they are.
+                    let around = |i: usize| (i, many.min(i).min(last - i));
+                    let even = |(i, n): (usize, usize)| ((sums[i + n + 1] - sums[i - n]) / (2 * n + 1) as f64) as f32;
+                    high = (0..=last).map(|i| even(around(i))).collect();
+                }
+                if line.way == Way::River {
+                    (1..=last).for_each(|i| high[i] = high[i].min(high[i - 1]));
+                }
+            }
+            let reach = line.half() + if line.way == Way::Ridge { 0.0 } else { cell * 0.7 + SIDE };
+            let which = self.lines.all.len() as u16;
+            for (i, p) in points.windows(2).enumerate() {
+                let [x, z] = [0, 1].map(|a| {
+                    let side = |n: f32| (n / NEAR).floor() as i32;
+                    side(p[0][a].min(p[1][a]) - reach)..=side(p[0][a].max(p[1][a]) + reach)
+                });
+                for square in x.flat_map(|x| z.clone().map(move |z| [x, z])) {
+                    let near = self.lines.near.entry(square).or_default();
+                    near.push((which, i as u16));
+                    pieces += 1;
+                    if near.len() > MOST_NEAR || pieces > MOST_IN_ALL {
+                        self.lines = Lines::default();
+                        return Err(
+                            "too many roads, rivers and ridges lie close together: make them shorter, or less wide".into()
+                        );
+                    }
+                }
+            }
+            if line.way != Way::Road {
+                self.lines.more = self.lines.more.max(line.high.abs() * 2.0);
+            }
+            self.lines.points.push(points.iter().zip(high).map(|(p, h)| [p[0], p[1], h]).collect());
+            self.lines.all.push(line);
+        }
+        if let Some(far) = &mut self.far {
+            far.known = Mutex::default();
+            return Ok(());
+        }
+        for i in 0..self.heights.len() {
+            let [x, h, z] = self.corner(i % (self.cells[0] + 1), i / (self.cells[0] + 1));
+            self.heights[i] = self.lines.lay(x, z, h, cell, true);
+        }
+        self.bounds = self.bounds();
+        Ok(())
+    }
+
+    /// Whether it has lines, and with rivers among them.
+    pub fn lines(&self) -> [bool; 2] {
+        [!self.lines.all.is_empty(), self.lines.all.iter().any(|l| l.way == Way::River)]
+    }
+
+    /// How much of a cell of this size is road, or the bed of a river: that counts below 0.
+    fn worn(&self, x: f32, z: f32, cell: f32) -> f32 {
+        let mut worn = 0.0;
+        self.lines.each(x, z, |line, far, _| {
+            if line.way != Way::Ridge {
+                let (half, sign) = (line.half(), if line.way == Way::Road { 1.0 } else { -1.0 });
+                let part = ((half - far) / cell + 0.5).clamp(0.0, 1.0) * (half * 2.0 / cell).min(1.0);
+                worn += (sign - worn) * part;
+            }
+        });
+        worn
+    }
+
+    /// Whether no road and no river is closer than this.
+    pub fn free(&self, x: f32, z: f32, far_from: f32) -> bool {
+        let mut free = true;
+        self.lines.each(x, z, |line, far, _| free &= line.way == Way::Ridge || far > line.half() + far_from);
+        free
+    }
+
+    /// How high the water of a river is here.
+    pub fn water(&self, x: f32, z: f32) -> Option<f32> {
+        let mut top = None;
+        self.lines.each(x, z, |line, far, to| {
+            if line.way == Way::River && far < line.half() {
+                top = Some(to - line.high * DRY);
+            }
+        });
+        top
+    }
+
+    /// The water of all rivers: for each piece where its four corners are, and how deep it is.
+    pub fn rivers(&self) -> Vec<([[f32; 3]; 4], f32)> {
+        let mut out = Vec::new();
+        for (line, points) in self.lines.all.iter().zip(&self.lines.points).filter(|l| l.0.way == Way::River) {
+            let last = points.len() - 1;
+            let sides: Vec<[[f32; 3]; 2]> = (0..=last)
+                .map(|i| {
+                    let ([a, b], p) = ([points[i.saturating_sub(1)], points[(i + 1).min(last)]], points[i]);
+                    let long = apart([a[0], a[1]], [b[0], b[1]]).max(1e-3);
+                    let (dx, dz, half) = ((b[0] - a[0]) / long, (b[1] - a[1]) / long, line.half());
+                    // Round the ends of the bed there is water too.
+                    let on = if i == 0 {
+                        -half
+                    } else if i == last {
+                        half
+                    } else {
+                        0.0
+                    };
+                    [1.0, -1.0].map(|s| [p[0] + dx * on + dz * half * s, p[2] - line.high * DRY, p[1] + dz * on - dx * half * s])
+                })
+                .collect();
+            out.extend(sides.windows(2).map(|s| ([s[0][0], s[0][1], s[1][0], s[1][1]], line.high * (1.0 - DRY))));
+        }
+        out
+    }
+
     /// How high a corner is, worked out if these hills are wide.
     fn high(&self, c: usize, r: usize) -> f32 {
-        let Some(far) = &self.far else { return self.heights[r * (self.cells[0] + 1) + c] };
+        if self.far.is_none() {
+            return self.heights[r * (self.cells[0] + 1) + c];
+        }
         let side = |i: usize, a: usize| (i as f32 / self.cells[a] as f32 - 0.5) * self.size[a * 2];
         let (x, z) = (side(c, 0), side(r, 1));
+        self.lines.lay(x, z, self.bare(x, z), self.cell()[0].max(self.cell()[1]), true)
+    }
+
+    /// How high the ground is without lines.
+    fn bare(&self, x: f32, z: f32) -> f32 {
+        let Some(far) = &self.far else { return self.at(x, z).unwrap_or(0.0) };
         let t = ((hills(far.seed, far.apart, x, z) - 0.25) / 1.3).clamp(0.0, 1.0);
         // Plains and mountains, some of each.
         let step = 0.11 / far.apart;
@@ -288,7 +602,7 @@ impl Land {
         if at[0] * side >= self.cells[0] || at[1] * side >= self.cells[1] {
             return;
         }
-        let high = self.size[1] / 2.0;
+        let high = self.size[1] / 2.0 + self.lines.more;
         let [low, high] = self.bounds.get(twice).map_or([-high, high], |(wide, all)| all[at[1] * wide + at[0]]);
         let place = |cell: usize, a: usize| (cell.min(self.cells[a]) as f32 / self.cells[a] as f32 - 0.5) * self.size[a * 2];
         let [x, z] = [0, 1].map(|a| [place(at[a] * side, a), place((at[a] + 1) * side, a)]);
@@ -316,6 +630,13 @@ impl Land {
         let two = |[a, b]: [usize; 2], by: usize| (a / by + b / by * 2048) as f32;
         let [x, z] = self.cell();
         [two(p.from, PATCH), two(self.cells, SQUARE), x, z]
+    }
+
+    /// `worn` for a cell of a map whose cells are so many times as wide. None: these hills have no lines.
+    fn worn_cell(&self, c: i32, r: i32, times: i32) -> Option<f32> {
+        let cell = self.cell().map(|n| n * times as f32);
+        let [x, z] = [(c, 0), (r, 1)].map(|(i, a)| (i as f32 + 0.5) * cell[a] - self.size[a * 2] / 2.0);
+        (!self.lines.all.is_empty()).then(|| self.worn(x, z, cell[0].max(cell[1])))
     }
 
     fn corner(&self, c: usize, r: usize) -> [f32; 3] {
@@ -385,7 +706,7 @@ impl Land {
     /// Whether something should grow here: not where it is too steep to walk, and not on a level place, which is for building.
     pub fn grows(&self, x: f32, z: f32) -> bool {
         let far = |f: &[f32; 3]| (f[0] - x) * (f[0] - x) + (f[1] - z) * (f[1] - z) > f[2] * f[2] * 1.5;
-        self.flat(x, z) > WALKABLE && self.level.iter().all(far)
+        self.flat(x, z) > WALKABLE && self.level.iter().all(far) && self.free(x, z, 1.5)
     }
 
     /// How much the ground faces up: 1 is level. 0 at the edge.
@@ -483,7 +804,8 @@ impl Maps {
             let [a, b] = most.map(|n| n / 8 + 1);
             let open: Vec<f32> = (0..a * b).map(|i| sky(&high, [i % a * 8, i / a * 8], cell, 6)).collect();
             for (r, c) in (0..most[1]).flat_map(|r| (0..most[0]).map(move |c| (r, c))) {
-                let four = slope(&high, [c, r], cell, |i, k| open[((r / 8 + k) * a + c / 8 + i) as usize], [c, r]);
+                let worn = l.worn_cell(c, r, 1);
+                let four = slope(&high, [c, r], cell, |i, k| open[((r / 8 + k) * a + c / 8 + i) as usize], [c, r], worn);
                 slopes[((i * deep + r as usize) * wide + c as usize) * 4..][..4].copy_from_slice(&four);
             }
             // What is beside smaller hills shows at their edges, so it is like those.
@@ -545,7 +867,8 @@ impl Maps {
             let slopes = &mut self.slopes[map * MAP * MAP * 4..][..MAP * MAP * 4];
             for (c, r) in all().filter(|(c, r)| !has(*c, *r, 48)) {
                 let (at, [u, v]) = (slot(c, r), [c - new[0], r - new[1]]);
-                let four = slope(&high, [c, r], wide, |i, k| open[((v / 8 + k) * a + u / 8 + i) as usize], [u, v]);
+                let worn = land.worn_cell(c, r, 1 << map);
+                let four = slope(&high, [c, r], wide, |i, k| open[((v / 8 + k) * a + u / 8 + i) as usize], [u, v], worn);
                 slopes[(at[1] * MAP + at[0]) * 4..][..4].copy_from_slice(&four);
             }
             changed.push(map);
@@ -573,12 +896,15 @@ fn slope(
     cell: [f32; 2],
     open: impl Fn(i32, i32) -> f32,
     among: [i32; 2],
+    worn: Option<f32>,
 ) -> [u8; 4] {
     let [a, b, x, y] = [high(c, r), high(c + 1, r), high(c, r + 1), high(c + 1, r + 1)];
     let (dx, dz) = ((b - a + y - x) / (2.0 * cell[0]), (x - a + y - b) / (2.0 * cell[1]));
     let long = (1.0 + dx * dx + dz * dz).sqrt();
     let around = high(c - 4, r) + high(c + 5, r) + high(c, r - 4) + high(c, r + 5);
     let ridge = ((a + b + x + y) - around) / (16.0 * cell[0].max(cell[1]));
+    // Hills with lines have less room for it, see `faces` in shader.wgsl.
+    let ridge = worn.map_or(ridge, |worn| (ridge / 4.0).clamp(-0.06, 0.06) * (1.0 - worn.abs()) + 0.44 * worn);
     let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let [u, v] = among.map(|n| ((n % 8) as f32 + 0.5) / 8.0);
     let sky = mix(mix(open(0, 0), open(1, 0), u), mix(open(0, 1), open(1, 1), u), v);
@@ -703,5 +1029,85 @@ mod tests {
         let middle = l.at(20.0, -30.0).unwrap();
         assert!((l.at(30.0, -38.0).unwrap() - middle).abs() < 0.01);
         assert!(!l.grows(25.0, -30.0) && (0..50).any(|i| l.grows(i as f32 * 1.7 - 80.0, 40.0)));
+    }
+
+    fn line(way: Way, through: &[[f32; 2]], wide: f32, high: f32) -> Line {
+        Line { way, through: through.to_vec(), wide, high }
+    }
+
+    #[test]
+    fn roads_are_level_rivers_run_down_and_ridges_rise() {
+        for text in ["hills 1000 90 1000 7", "hills 20480 300 20480 5 400 400 40"] {
+            let (mut l, old) = (land(text), land(text));
+            l.lay(vec![
+                line(Way::Road, &[[-400.0, -350.0], [-100.0, -250.0], [150.0, -380.0], [400.0, -300.0]], 8.0, 0.0),
+                line(Way::River, &[[-450.0, 200.0], [-150.0, 60.0], [200.0, 160.0], [450.0, 40.0]], 12.0, 3.0),
+                line(Way::River, &[[-100.0, 400.0], [0.0, 250.0], [25.0, 115.0]], 6.0, 2.0),
+                line(Way::Ridge, &[[-300.0, -100.0], [200.0, -100.0]], 160.0, 50.0),
+            ])
+            .unwrap();
+            let at = |x: f32, z: f32| l.at(x, z).unwrap();
+            let way = |n: usize| -> Vec<([f32; 2], [f32; 2])> {
+                let p = &l.lines.points[n];
+                let side = |i: usize| {
+                    let (a, b) = (p[i - 1], p[i + 1]);
+                    let long = apart([a[0], a[1]], [b[0], b[1]]);
+                    ([p[i][0], p[i][1]], [-(b[1] - a[1]) / long, (b[0] - a[0]) / long])
+                };
+                (1..p.len() - 1).map(side).collect()
+            };
+            assert!(l.lines.all.iter().map(|l| l.way).eq([Way::Ridge, Way::River, Way::River, Way::Road]));
+            let mut along: [Vec<f32>; 2] = Default::default();
+            for (p, side) in way(3) {
+                let on = |far: f32| [p[0] + side[0] * far, p[1] + side[1] * far];
+                let [a, b, c] = [-4.0, 0.0, 4.0].map(|far| at(on(far)[0], on(far)[1]));
+                assert!((a - b).abs() < 0.25 && (c - b).abs() < 0.25, "{text}: {a} {b} {c} across the road at {p:?}");
+                assert!(!l.grows(on(3.0)[0], on(3.0)[1]) && l.worn(p[0], p[1], 2.0) == 1.0);
+                along[0].push(b);
+                along[1].push(old.at(p[0], p[1]).unwrap());
+            }
+            // How often and how much it bends up and down.
+            let [new, before] = along.map(|all| all.windows(3).map(|h| (h[0] - 2.0 * h[1] + h[2]).abs()).sum::<f32>());
+            assert!(new < before * 0.6, "{text}: {new} along the road, and {before} without it");
+            for (n, half) in [(1, 6.0), (2, 3.0)] {
+                let mut low = f32::MAX;
+                for (p, side) in way(n).into_iter().filter(|(p, _)| n == 1 || p[1] > 150.0) {
+                    let bed = at(p[0], p[1]);
+                    assert!(bed < low + 0.02, "{text}: the bed of river {n} rises from {low} to {bed} at {p:?}");
+                    low = low.min(bed);
+                    let top = l.water(p[0], p[1]).unwrap();
+                    assert!(top > bed + 1.0 && !l.grows(p[0], p[1]), "{text}: {top} over {bed}");
+                    for far in [-1.0, 1.0].map(|s| s * (half + l.lines.all[n].bank() / 2.0 + 0.5)) {
+                        let (x, z) = (p[0] + side[0] * far, p[1] + side[1] * far);
+                        // The smaller one ends in the larger one.
+                        let free = n == 1 && apart(p, [25.0, 115.0]) > 20.0 || n == 2 && p[1] > 170.0;
+                        assert!(!free || at(x, z) > top, "{text}: water at {top} beside the bank at {x} {z}, {}", at(x, z));
+                    }
+                }
+            }
+            assert!((at(-50.0, -100.0) - old.at(-50.0, -100.0).unwrap() - 50.0).abs() < 1.0);
+            assert_eq!(l.at(-400.0, -480.0), old.at(-400.0, -480.0), "nothing changes far away from all of them");
+            // Physics has the same ground, and the squares that are drawn know how low and high it is.
+            for p in [1, 3].into_iter().flat_map(way).map(|p| p.0) {
+                let high = if l.wide() {
+                    let (middle, shape) = l.tile(l.around(p[0], p[1], 0.01)[0]);
+                    let ray = Ray::new(Vector::new(p[0], 1000.0, p[1]), -Vector::Y);
+                    1000.0 - shape.cast_ray(&Pose::from_translation(middle), &ray, 2000.0, true).unwrap()
+                } else {
+                    let ray = Ray::new(Vector::new(p[0], 1000.0, p[1]), -Vector::Y);
+                    1000.0 - l.shape().unwrap().cast_ray(&Pose::IDENTITY, &ray, 2000.0, true).unwrap()
+                };
+                assert!((high - at(p[0], p[1])).abs() < 0.03, "{text}: {high} at {p:?}");
+            }
+            for (p, (middle, radius)) in l.patches([0.0, 0.0], &|middle, radius| Some((middle, radius))) {
+                for i in 0..4 {
+                    let c = l.corner(
+                        (p.from[0] + ((i % 2 * PATCH) << p.twice)).min(l.cells[0]),
+                        (p.from[1] + ((i / 2 * PATCH) << p.twice)).min(l.cells[1]),
+                    );
+                    assert!((Vector::from(c) - middle).length() < radius + 0.01);
+                }
+            }
+        }
     }
 }

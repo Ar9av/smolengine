@@ -168,9 +168,17 @@ impl Space<'_> {
 pub type Shapes = Vec<Option<SharedShape>>;
 
 pub fn shapes(game: &Game) -> Shapes {
-    let one = |k: &Kind| match &k.land {
-        Some(land) => land.shape(),
-        None => shape(k.shape.as_ref()?),
+    let one = |k: &Kind| match (&k.land, &k.river) {
+        (Some(land), _) => land.shape(),
+        (_, Some(land)) => {
+            let piece = |(top, deep): &([[f32; 3]; 4], f32)| {
+                let points = top.iter().flat_map(|p| [0.0, *deep].map(|d| Vector::new(p[0], p[1] - d, p[2])));
+                Some((Pose::IDENTITY, SharedShape::convex_hull(&points.collect::<Vec<_>>())?))
+            };
+            let all: Vec<_> = land.rivers().iter().filter_map(piece).collect();
+            (!all.is_empty()).then(|| SharedShape::compound(all))
+        }
+        _ => shape(k.shape.as_ref()?),
     };
     game.kinds.iter().map(one).collect()
 }
