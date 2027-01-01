@@ -33,10 +33,15 @@ struct Canvas {
     to_noisy: BindGroup,
     to_sky: BindGroup,
     to_corners: BindGroup,
+    to_puffs: BindGroup,
     thing_groups: [BindGroup; 3],
     to_seen: BindGroup,
     bright: TextureView,
     bloom: TextureView,
+    /// Two more, much smaller, for the wide halo of the real style.
+    wide: [TextureView; 2],
+    to_wide: [BindGroup; 2],
+    to_film: BindGroup,
     picture: Texture,
     to_bright: BindGroup,
     to_bloom: BindGroup,
@@ -70,10 +75,10 @@ pub struct Renderer {
     clear_pipe: RenderPipeline,
     sky_pipe: RenderPipeline,
     puff_pipe: RenderPipeline,
-    puff_group: BindGroup,
     bright_pipe: RenderPipeline,
     blur_pipe: RenderPipeline,
     final_pipe: RenderPipeline,
+    film_pipe: RenderPipeline,
     rect_pipe: RenderPipeline,
     copy_pipe: RenderPipeline,
     shadow_groups: [BindGroup; 3],
@@ -364,6 +369,7 @@ impl Renderer {
         let bright_pipe = make("screen_vs", Some("bright_fs"), LIGHT, &[], None, None);
         let blur_pipe = make("screen_vs", Some("blur_fs"), LIGHT, &[], None, None);
         let final_pipe = make("screen_vs", Some("final_fs"), PICTURE, &[], None, None);
+        let film_pipe = make("screen_vs", Some("film_fs"), PICTURE, &[], None, None);
         let rect_pipe = make("rect_vs", Some("rect_fs"), PICTURE, &flat, None, Some(BlendState::ALPHA_BLENDING));
         let copy_pipe = make("screen_vs", Some("copy_fs"), screen, &[], None, None);
 
@@ -385,7 +391,6 @@ impl Renderer {
         let ground = ground(&device, &queue, &Maps::default());
         let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe];
         let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &ground[0]);
-        let puff_group = group(&device, &puff_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
         let no_bounces = bounces(&device, &queue, None);
@@ -421,10 +426,10 @@ impl Renderer {
             clear_pipe,
             sky_pipe,
             puff_pipe,
-            puff_group,
             bright_pipe,
             blur_pipe,
             final_pipe,
+            film_pipe,
             rect_pipe,
             copy_pipe,
             shadow_groups,
@@ -484,11 +489,18 @@ impl Renderer {
         let [seen, noisy, corners] = [(); 3].map(|_| make(less, LIGHT, 1, read));
         let bright = make(small, LIGHT, 1, read);
         let bloom = make(small, LIGHT, 1, read);
+        let wide = [(); 2].map(|_| make(((small.0 / 4).max(1), small.1 / 4), LIGHT, 1, read));
         let picture = texture(d, size, PICTURE, 1, read | TextureUsages::COPY_SRC);
         let view = picture.create_view(&Default::default());
         let from = |pipe, source| {
             group(d, pipe, &[(0, BindingResource::TextureView(source)), (1, BindingResource::Sampler(&self.sampler))])
         };
+        let last = [
+            (0, BindingResource::TextureView(&light)),
+            (1, BindingResource::Sampler(&self.sampler)),
+            (2, BindingResource::TextureView(&bloom)),
+            (4, BindingResource::TextureView(&wide[1])),
+        ];
         // What all surfaces need for their light.
         let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
         let bones = self.bones.create_view(&Default::default());
@@ -525,6 +537,11 @@ impl Renderer {
                 &self.sky_pipe,
                 &[(0, self.globals.as_entire_binding()), (3, BindingResource::TextureView(&corners))],
             ),
+            to_puffs: group(
+                d,
+                &self.puff_pipe,
+                &[(0, self.globals.as_entire_binding()), (4, BindingResource::TextureView(&deep))],
+            ),
             to_corners: group(d, &self.smooth_pipe, &[(3, BindingResource::TextureView(&noisy))]),
             thing_groups: [&self.thing_pipe, &self.hide_pipe, &self.clear_pipe].map(|pipe| {
                 let pictures = [(3, &corners), (4, &deep), (9, &seen)].map(|(i, view)| (i, BindingResource::TextureView(view)));
@@ -534,15 +551,9 @@ impl Renderer {
             to_bright: from(&self.bright_pipe, &light),
             to_bloom: from(&self.blur_pipe, &bright),
             to_copy: from(&self.copy_pipe, &view),
-            to_final: group(
-                d,
-                &self.final_pipe,
-                &[
-                    (0, BindingResource::TextureView(&light)),
-                    (1, BindingResource::Sampler(&self.sampler)),
-                    (2, BindingResource::TextureView(&bloom)),
-                ],
-            ),
+            to_final: group(d, &self.final_pipe, &last[..3]),
+            to_film: group(d, &self.film_pipe, &last),
+            to_wide: [from(&self.bright_pipe, &bloom), from(&self.blur_pipe, &wide[0])],
             light,
             deep,
             seen,
@@ -550,6 +561,7 @@ impl Renderer {
             corners,
             bright,
             bloom,
+            wide,
             picture,
         });
     }
@@ -596,7 +608,7 @@ impl Renderer {
 
         let Some(c) = &self.canvas else { return };
         let mut work = self.device.create_command_encoder(&Default::default());
-        let solid = p.draws.len() - usize::from(p.grass);
+        let solid = p.draws.len() - p.grass;
         // Each pass draws only its part of everything: 0 and 1 are the shadows, 2 is what is in view.
         let some = |pass: &mut RenderPass, many: usize, part: usize| {
             pass.set_vertex_buffer(0, self.corners.slice(..));
@@ -668,17 +680,19 @@ impl Renderer {
             for (which, glow) in &p.puffs {
                 pass.set_blend_constant(Color { a: f64::from(*glow), ..Color::TRANSPARENT });
                 pass.set_pipeline(&self.puff_pipe);
-                pass.set_bind_group(0, &self.puff_group, &[]);
+                pass.set_bind_group(0, &c.to_puffs, &[]);
                 pass.draw_indexed(self.shapes.meshes[game.kinds.len() + 1].clone(), 0, which.clone());
             }
         }
         let picture = c.picture.create_view(&Default::default());
-        for (pipe, from, to) in [
-            (&self.bright_pipe, &c.to_bright, &c.bright),
-            (&self.blur_pipe, &c.to_bloom, &c.bloom),
-            (&self.final_pipe, &c.to_final, &picture),
-        ] {
-            full(&mut work, pipe, from, to);
+        full(&mut work, &self.bright_pipe, &c.to_bright, &c.bright);
+        full(&mut work, &self.blur_pipe, &c.to_bloom, &c.bloom);
+        if game.look.real {
+            full(&mut work, &self.bright_pipe, &c.to_wide[0], &c.wide[0]);
+            full(&mut work, &self.blur_pipe, &c.to_wide[1], &c.wide[1]);
+            full(&mut work, &self.film_pipe, &c.to_film, &picture);
+        } else {
+            full(&mut work, &self.final_pipe, &c.to_final, &picture);
         }
         if !p.rects.is_empty() {
             let mut pass = work.begin_render_pass(&RenderPassDescriptor {

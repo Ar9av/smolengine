@@ -40,14 +40,15 @@ pub struct Sown {
     pub taken: Arc<Vec<[f32; 3]>>,
 }
 
+/// For cells of 1, the share of them that keep theirs: with so many others that are too close, all equally likely to be first.
+fn kept(r: f32) -> f32 {
+    let others = r * r * r * (8.0 / 3.0 - r / 2.0);
+    if others < 1e-3 { 1.0 } else { (1.0 - libm::expf(-others)) / others }
+}
+
 /// How large the cells must be so that about so many things for each unit of area find a place. Those that are too close to one
 /// that came before lose theirs. None: so many never fit.
 pub fn cell(many: f32, apart: f32) -> Option<f32> {
-    // For cells of 1, the share of them that keep theirs: with so many others that are too close, all equally likely to be first.
-    let kept = |r: f32| {
-        let others = r * r * r * (8.0 / 3.0 - r / 2.0);
-        if others < 1e-3 { 1.0 } else { (1.0 - libm::expf(-others)) / others }
-    };
     let (mut low, mut high) = (0.0, 1.0);
     if many * apart * apart >= kept(high) {
         return None;
@@ -65,6 +66,11 @@ pub fn nearby(many: f32, area: f32) -> f32 {
 }
 
 impl Sown {
+    /// How many there are on one unit of ground.
+    pub fn many(&self) -> f32 {
+        kept(self.apart / self.cell) / (self.cell * self.cell)
+    }
+
     /// All that grows in a square.
     fn square(&self, land: &Land, square: [i32; 2]) -> Vec<Place> {
         let [from_x, from_z, to_x, to_z] = self.area;

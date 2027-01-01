@@ -390,13 +390,13 @@ impl Land {
 
     /// How much the ground faces up: 1 is level. 0 at the edge.
     pub fn flat(&self, x: f32, z: f32) -> f32 {
-        let (Some(a), Some(b), Some(c), Some(d)) =
-            (self.at(x - 1.0, z), self.at(x + 1.0, z), self.at(x, z - 1.0), self.at(x, z + 1.0))
-        else {
-            return 0.0;
-        };
-        let (dx, dz) = ((b - a) / 2.0, (d - c) / 2.0);
-        1.0 / (1.0 + dx * dx + dz * dz).sqrt()
+        self.slope(x, z).map_or(0.0, |[dx, dz]| 1.0 / (1.0 + dx * dx + dz * dz).sqrt())
+    }
+
+    /// How much higher the ground is one unit to the right, and one toward the viewer. None at the edge.
+    pub fn slope(&self, x: f32, z: f32) -> Option<[f32; 2]> {
+        let (a, b, c, d) = (self.at(x - 1.0, z)?, self.at(x + 1.0, z)?, self.at(x, z - 1.0)?, self.at(x, z + 1.0)?);
+        Some([(b - a) / 2.0, (d - c) / 2.0])
     }
 
     /// How much of the ground can be walked on, from 0 to 1.
