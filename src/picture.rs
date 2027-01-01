@@ -451,8 +451,10 @@ impl Picture {
             if let (Some(land), Some(seen)) = (&game.kinds[i].land, &seen) {
                 let layer = game.kinds[..i].iter().filter(|k| k.land.is_some()).count();
                 let mut patches = Vec::new();
-                for t in w.alive(i).map(|n| &w.things[n]) {
-                    let (pose, p) = (t.pose(), paint(game, t));
+                for (t, p) in
+                    w.alive(i).map(|n| (&w.things[n], paint(game, &w.things[n]))).filter(|(_, p)| p.looks[3] * p.looks[4] > 0.0)
+                {
+                    let pose = t.pose();
                     let eye = pose.inverse_transform_point(eye);
                     let [r, g, b] = linear(p.color);
                     let turn = |at, radius| seen.size(pose * at, radius).map(|s| s.1);

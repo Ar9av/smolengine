@@ -88,9 +88,21 @@ impl Shared {
         Ok(kind)
     }
 
-    /// The same for what looks at all things that are awake. The physics engine finds the others at once.
-    fn look_at_all(&self, parts: u64) {
-        self.steps.set(self.steps.get() + self.world.borrow().things.awake().len() as u64 / parts);
+    /// The same for what looks at all things that are awake, and at those of the others that the physics engine finds.
+    fn look<T>(&self, parts: u64, read: impl FnOnce() -> T) -> T {
+        self.world.borrow().looked.set(0);
+        let out = read();
+        let w = self.world.borrow();
+        self.steps.set(self.steps.get() + (w.things.awake().len() as u64 + w.looked.get()) / parts);
+        out
+    }
+
+    /// Things as a list for a rule.
+    fn list(all: Vec<usize>, what: &str) -> Res<rhai::Array> {
+        if all.len() > LONGEST_ARRAY {
+            return Err(format!("{what}, and a list can hold {LONGEST_ARRAY}").into());
+        }
+        Ok(all.into_iter().map(|i| Dynamic::from(Me(i))).collect())
     }
 
     /// The speed for a jump of this height.
@@ -418,8 +430,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("ray", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
         let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
         // Each thing is asked exactly, which costs much more than a look at its place.
-        c.look_at_all(1);
-        let hit = c.world.borrow().ray(&c.game, &c.shapes, m.0, way);
+        let hit = c.look(1, || c.world.borrow().ray(&c.game, &c.shapes, m.0, way));
         Ok(hit.map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))))
     });
     // Each of these takes 2 at its end for the second player.
@@ -441,8 +452,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     });
     let spot = |c: &Shared, player: usize| {
         // Each thing is asked, as for a ray.
-        c.look_at_all(1);
-        c.world.borrow().spot(&c.game, &c.shapes, player)
+        c.look(1, || c.world.borrow().spot(&c.game, &c.shapes, player))
     };
     let aimed =
         move |c: &Shared, player: usize| spot(c, player).and_then(|s| s.1).map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i)));
@@ -541,16 +551,13 @@ fn engine(s: &Rc<Shared>) -> Engine {
         Ok(())
     });
     let c = s.clone();
-    e.register_fn("depth", move |m: Me| {
-        c.look_at_all(8);
-        f64::from(c.world.borrow().depth(&c.game, &c.shapes, m.0))
-    });
+    e.register_fn("depth", move |m: Me| f64::from(c.look(8, || c.world.borrow().depth(&c.game, &c.shapes, m.0))));
     let c = s.clone();
     e.register_fn("blast", move |m: Me, radius: Dynamic, speed: Dynamic| -> Res<rhai::Array> {
-        c.look_at_all(4);
         let (radius, speed) = (within("blast", &radius, 0.1, 1000.0)?, within("blast", &speed, 0.0, 1000.0)?);
-        let hit = c.world.borrow_mut().blast(&c.game, m.0, radius, speed);
-        Ok(hit.into_iter().map(|i| Dynamic::from(Me(i))).collect())
+        let hit = c.look(4, || c.world.borrow_mut().blast(&c.game, m.0, radius, speed));
+        let many = hit.len();
+        Shared::list(hit, &format!("blast reaches {many} things: use a smaller radius"))
     });
     let c = s.clone();
     e.register_fn("shatter", move |m: Me, kind: &str| -> Res<rhai::Array> {
@@ -670,10 +677,8 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.steps.set(c.steps.get() + looked as u64 * 5);
         Ok(found)
     });
-    let sees = |c: &Shared, m: Me, to: Me, degrees: f32| {
-        c.look_at_all(1);
-        c.world.borrow().sees(&c.game, &c.shapes, m.0, to.0, degrees)
-    };
+    let sees =
+        |c: &Shared, m: Me, to: Me, degrees: f32| c.look(1, || c.world.borrow().sees(&c.game, &c.shapes, m.0, to.0, degrees));
     let c = s.clone();
     e.register_fn("sees", move |m: Me, to: Me| sees(&c, m, to, 360.0));
     let c = s.clone();
@@ -722,9 +727,10 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("count", move |kind: &str| -> Res<i64> { Ok(c.world.borrow().count(c.search(kind)?) as i64) });
     let c = s.clone();
     e.register_fn("all", move |kind: &str| -> Res<rhai::Array> {
-        let all: rhai::Array = c.world.borrow().alive(c.search(kind)?).map(|i| Dynamic::from(Me(i))).collect();
+        let all: Vec<usize> = c.world.borrow().alive(c.search(kind)?).collect();
         c.steps.set(c.steps.get() + all.len() as u64 / 8);
-        Ok(all)
+        let many = all.len();
+        Shared::list(all, &format!("there are {many} things of the kind {kind}"))
     });
     let c = s.clone();
     e.register_fn("nearest", move |m: Me, kind: &str| -> Res<Dynamic> {

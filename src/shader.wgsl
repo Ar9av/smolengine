@@ -128,7 +128,9 @@ fn stands(t: Thing) -> vec3f {
 // is a hollow (below 0) or a ridge.
 struct Land { n: vec3f, free: f32, ridge: f32 }
 fn faces(in: Lit) -> Land {
-  let s = textureSample(slopes, tile_sampler, in.uv, i32(max(in.ground.x - 1.0, 0.0)));
+  // Not beyond the last cells, or the other side shows.
+  let half = 0.5 / vec2f(textureDimensions(slopes));
+  let s = textureSample(slopes, tile_sampler, clamp(in.uv, half, 1.0 - half), i32(max(in.ground.x - 1.0, 0.0)));
   let side = s.xy * 2.0 - 1.0;
   let n = vec3f(side.x, sqrt(max(1.0 - dot(side, side), 0.01)), side.y);
   return Land(rotate(vec4f(0.0, in.ground.y, 0.0, in.ground.z), n), s.z, s.w - 0.5);
@@ -182,7 +184,7 @@ fn aside(way: vec3f, side: i32, reach: f32) -> vec4f {
 
 // The color of the thing holds which lamp and which side this is for.
 @vertex fn shadow_lamp_vs(t: Thing) -> @builtin(position) vec4f {
-  let world = rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz;
+  let world = rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz + windy(t);
   let lamp = i32(t.color.x);
   return aside(world - g.lights[lamp].at, i32(t.color.y), g.lights[lamp].reach);
 }

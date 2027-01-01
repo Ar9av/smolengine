@@ -358,6 +358,14 @@ impl Maps {
                 let at = ((i * deep + r) * wide + c) * 4;
                 slopes[at..at + 4].copy_from_slice(&four.map(|n| (n * 255.0).round() as u8));
             }
+            // What is beside smaller hills shows at their edges, so it is like those.
+            for (r, c) in (0..deep).flat_map(|r| (0..wide).map(move |c| (r, c))) {
+                let (from, to) = ((r.min(l.cells[1] - 1), c.min(l.cells[0] - 1)), (r, c));
+                if from != to {
+                    let [from, to] = [from, to].map(|(r, c)| ((i * deep + r) * wide + c) * 4);
+                    slopes.copy_within(from..from + 4, to);
+                }
+            }
         }
         let (mut wide, mut deep) = (wide, deep);
         for _ in 0..levels {

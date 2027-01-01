@@ -53,3 +53,27 @@ fn a_large_picture_is_read_once() {
     let (game, read) = open(&|i| format!(r#"{{ "color": "a.png", "size": {} }}"#, i % 999 + 1));
     assert!(game.unwrap_err().join("\n").contains("up to 16 textures") && read == 16, "{read}");
 }
+
+/// A short game can ask for very many things, and for rules that look at all of them again and again.
+#[test]
+fn many_things_cannot_fill_the_memory_or_stop_time() {
+    let open = |shape: &str, apart: f32, rule: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "land": {{ "shape": "hills 2000 1 32 3", "body": "fixed" }},
+            "me": {{ "body": "none" }}, "a": {{ "shape": "{shape}", "body": "fixed" }} }}, "levels": {{ "l": [
+            {{ "kind": "land", "at": [0, 0, 0] }}, {{ "kind": "me", "at": [-1000, 2, 0] }}, {{ "kind": "a", "scatter": 9000, "apart": {apart} }}] }} }}"#
+        );
+        let game = Game::parse(&json, &format!("fn me_tick(g, me) {{ if tick() == 20 {{ {rule} }} }}"));
+        game.map_err(|e| e.join("\n")).map(Rc::new)
+    };
+    let said = open("box 490 1 490", 0.5, "").map(|game| game.levels[0].1.len());
+    assert!(matches!(&said, Err(e) if e.contains("inside of each other")), "{said:?}");
+    let start = std::time::Instant::now();
+    for rule in ["ray(me, 2000, 0, 0)", "blast(me, 1, 0)", "sees(me, nearest(me, \"a\"))"] {
+        let game = open("box .2 9 30", 1.0, &format!("for i in 0..20000 {{ {rule}; }}")).unwrap();
+        let sim = Sim::new(&game, 1, 0).unwrap();
+        let said = (0..30).find_map(|_| sim.step(Keys::default()).err());
+        assert!(said.is_some_and(|e| e.contains("never ends")), "{rule}");
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

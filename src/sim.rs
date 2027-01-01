@@ -15,7 +15,7 @@ use rapier3d::parry::query::{
     ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, contact, distance,
 };
 use rapier3d::prelude::*;
-use std::cell::Ref;
+use std::cell::{Cell, Ref};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -171,7 +171,7 @@ pub fn shapes(game: &Game) -> Shapes {
     game.kinds.iter().map(one).collect()
 }
 
-fn shape(text: &str) -> Option<SharedShape> {
+pub(crate) fn shape(text: &str) -> Option<SharedShape> {
     let (name, n) = mesh::parse(text).ok()?;
     let points = |list: &[[f32; 3]]| SharedShape::convex_hull(&list.iter().map(|p| Vector::from(*p)).collect::<Vec<_>>());
     match name {
@@ -379,6 +379,8 @@ pub struct World {
     next_id: u32,
     /// The ids of all hills.
     lands: Vec<u32>,
+    /// How many sleeping things the last questions had to look at, so that rules cannot ask without end.
+    pub(crate) looked: Cell<u64>,
     /// What `after` put off: when, for which thing, and the name of the rule.
     pub(crate) later: Vec<(u32, u32, String)>,
     /// The tick, and the places looked at in it to find ways.
@@ -408,6 +410,7 @@ impl World {
             entered: 0,
             next_id: 1,
             lands: Vec::new(),
+            looked: Cell::new(0),
             later: Vec::new(),
             searched: (0, 0),
             cars: Vec::new(),
@@ -729,7 +732,7 @@ impl World {
     pub(crate) fn meets(&self, shapes: &Shapes, ray: &Ray, test: impl Fn(usize, &Thing) -> bool) -> Option<(usize, f32)> {
         let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
         let asleep = fixed.intersect_ray(*ray, 1.0, true).filter_map(|(_, c, _)| self.find(c.user_data as u32));
-        let asleep = asleep.filter(|i| self.things.asleep(*i));
+        let asleep = asleep.filter(|i| self.things.asleep(*i)).inspect(|_| self.looked.set(self.looked.get() + 1));
         let all = self.things.awake().chain(asleep).filter(|n| test(*n, &self.things[*n]));
         let hits = all.filter_map(|n| {
             let (pose, shape) = self.outside(shapes, n).filter(|_| shapes[self.things[n].kind].is_some())?;

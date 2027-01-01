@@ -317,7 +317,9 @@ impl World {
         let solid = |t: &crate::sim::Thing| t.alive && game.kinds[t.kind].shape.is_some() && game.kinds[t.kind].land.is_none();
         let near = |t: &crate::sim::Thing| Vector::from(t.at).distance(from) < radius;
         let asleep = (0..game.kinds.len()).flat_map(|k| self.things.near(k, from.into()));
-        let asleep = asleep.filter(|s| s.0 < radius).flat_map(|s| s.1.all.iter().map(|n| *n as usize));
+        let look = |many: usize| self.looked.set(self.looked.get() + many as u64);
+        let asleep = asleep.inspect(|_| look(1)).filter(|s| s.0 < radius).inspect(|s| look(s.1.all.len()));
+        let asleep = asleep.flat_map(|s| s.1.all.iter().map(|n| *n as usize));
         let all = self.things.awake().chain(asleep);
         let mut all: Vec<usize> = all.filter(|n| *n != i && solid(&self.things[*n]) && near(&self.things[*n])).collect();
         all.sort_unstable();

@@ -133,6 +133,7 @@ impl World {
         let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
         let asleep = fixed.intersect_aabb_conservative(Aabb::from_half_extents(to, Vector::splat(CLOSE)));
         let asleep = asleep.filter_map(|(_, c)| self.find(c.user_data as u32)).filter(|i| self.things.asleep(*i));
+        let asleep = asleep.inspect(|_| self.looked.set(self.looked.get() + 1));
         let all = self.things.awake().chain(asleep).filter(|n| self.shown(game, &self.things[*n]));
         let close = all.filter_map(|n| Some((n, near(n, &self.things[n])?))).filter(|n| n.1 < CLOSE);
         let first = || close.min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))).map(|n| n.0);

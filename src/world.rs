@@ -6,11 +6,13 @@ use crate::land::{self, Land};
 use crate::mesh::{self, Mesh};
 use crate::puffs::{self, Emits, Weather};
 use crate::rules::{LONGEST_FIELD, LONGEST_LIST};
-use crate::sim::Rng;
+use crate::sim::{self, Rng};
 use crate::soft::{self, Soft};
 use crate::texture::{self, Texture};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
+use rapier3d::parry::bounding_volume::Aabb;
+use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
 use serde_json::{Map, Value as Json};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -357,6 +359,24 @@ const MOST_CORNERS: usize = 1_000_000;
 /// Kinds of hills in a game, and things in all levels together.
 const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
+/// Whether so many solid things overlap that the physics engine would fill the memory with pairs of them.
+fn piled(kinds: &[Kind], places: &[Place]) -> bool {
+    const MOST: usize = 10_000_000;
+    if places.len() * places.len() / 2 <= MOST {
+        return false;
+    }
+    let solid = |k: &Kind| k.land.is_none() && !matches!(k.body, Body::None | Body::Trigger | Body::Soft);
+    let shapes: Vec<_> = kinds.iter().map(|k| solid(k).then(|| sim::shape(k.shape.as_ref()?)).flatten()).collect();
+    let boxes = places.iter().filter_map(|p| {
+        let turn = Rotation::from_rotation_y(p.turn.to_radians());
+        Some(shapes[p.kind].as_ref()?.compute_aabb(&Pose::from_parts(p.at.into(), turn)))
+    });
+    let boxes: Vec<Aabb> = boxes.collect();
+    let tree = Bvh::from_leaves(BvhBuildStrategy::Binned, &boxes);
+    // Each pair is found twice.
+    boxes.iter().flat_map(|b| tree.intersect_aabb(b)).nth(MOST * 2).is_some()
+}
+
 /// How much looking for places `scatter` may do in a game.
 const MOST_LOOKING: usize = 200_000_000;
 
@@ -1060,6 +1080,14 @@ impl Reader {
             if v.get("parts").or(v.get("model")).is_some() {
                 self.say(&at, "hills are drawn as they are: leave out \"parts\" and \"model\"");
             }
+            for name in ["opacity", "size"] {
+                if v.get(name).and_then(Json::as_f64).is_some_and(|n| n != 0.0 && n != 1.0) {
+                    self.say(&format!("{at}.{name}"), "must be 0 or 1 for hills: they are there or not");
+                }
+            }
+            if v.get("pattern").is_some_and(|p| p == "leaves") {
+                self.say(&format!("{at}.pattern"), "cannot be \"leaves\" for hills: these have holes");
+            }
         }
         if let Some(parts) = v.get("parts") {
             let (mesh, rough, at_lamp) = self.parts(&format!("{at}.parts"), parts, skin, load);
@@ -1345,6 +1373,8 @@ impl Reader {
         }
         if places.len() > MOST_PLACES {
             self.say(at, format!("holds {} things, and the limit is {MOST_PLACES}", places.len()));
+        } else if piled(kinds, &places) {
+            self.say(at, "has too many solid things inside of each other: give them more room, or use the body \"none\"");
         }
         places
     }
