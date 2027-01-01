@@ -141,13 +141,13 @@ fn windy(t: Thing) -> vec3f {
 
 // From the middle of a sprig of leaves to this corner, for those who look through `view` and are in the direction `to`. Far away
 // they shrink into the crown, and behind it nobody sees them.
-// Right in front of the eye they would fill the screen, so there they are small. `at`: where its middle is.
+// Right in front of the eye one would fill the screen, so none covers more than a part of it. `at`: where its middle is.
 fn sprig(t: Thing, view: mat4x4f, to: vec3f, at: vec3f) -> vec3f {
   if (abs(t.skin.y - LEAVES) > 0.5 || t.uv.x == 0.0 || t.tint.w > 3.5 || dot(rotate(t.turn, t.normal), to) < -0.35 * length(t.normal) * length(to)) { return vec3f(0.0); }
   let right = normalize(vec3f(view[0].x, view[1].x, view[2].x));
   let up = normalize(vec3f(view[0].y, view[1].y, view[2].y));
-  let size = length(t.normal) * t.surface.z * (1.0 - smoothstep(45.0, 90.0, length(t.place.xyz - g.eye.xyz))) * smoothstep(1.5, 6.0, length(at - g.eye.xyz));
-  return (right * sign(t.uv.x) + up * sign(t.uv.y)) * size * (0.5 + 0.5 * abs(t.uv.x) - step(2.5, abs(t.uv.x)));
+  let size = length(t.normal) * t.surface.z * (1.0 - smoothstep(45.0, 90.0, length(t.place.xyz - g.eye.xyz)));
+  return (right * sign(t.uv.x) + up * sign(t.uv.y)) * min(size, length(at - g.eye.xyz) * 0.2) * (0.5 + 0.5 * abs(t.uv.x) - step(2.5, abs(t.uv.x)));
 }
 
 // Where a corner is in the world, for those who look through `view`.

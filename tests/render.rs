@@ -51,6 +51,30 @@ fn look(game: &Rc<Game>, extra: &Extra) -> Option<Picture> {
 
 const BOX: &str = r##""red": { "shape": "box 2 2 2", "color": "#ff0000", "body": "none" }"##;
 
+/// A bush a few steps away has its leaves, and right in front of a crown none of them fills the picture.
+#[test]
+fn leaves_near_the_eye_are_neither_gone_nor_giant() {
+    let see = |radius: f32, z: f32| {
+        let kind =
+            format!(r##""bush": {{ "shape": "sphere {radius}", "color": "#4f8a35", "pattern": "leaves", "body": "none" }}"##);
+        look(&game(r#", "style": "real""#, &kind, &format!(r#"{{ "kind": "bush", "at": [0, 0, {z}] }}"#), ""), &Extra::default())
+    };
+    let (Some(bush), Some(crown)) = (see(0.8, 6.0), see(3.0, 6.0)) else { return };
+    // A little outside of the sphere itself, 4 units away, there are only leaves.
+    let edge = (0.8_f32 / 4.0).asin().tan() / 0.828 * 1.06;
+    let leafy = (0..200).filter(|i| {
+        let (y, x) = (*i as f32 / 200.0 * std::f32::consts::TAU).sin_cos();
+        let [_, g, b] = bush.at(0.5 + x * edge * 9.0 / 16.0, 0.5 + y * edge);
+        g > b
+    });
+    let leafy = leafy.count();
+    // How often the color changes from one spot to the next.
+    let all = (10..90).flat_map(|y| (10..90).map(move |x| (x as f32 / 100.0, y as f32 / 100.0)));
+    let edges = all.filter(|(x, y)| (crown.light(*x, *y) - crown.light(x + 0.01, *y)).abs() > 12).count();
+    // 144 when they were too small, and 1082 when one of them lay over all others.
+    assert!(leafy > 180 && edges > 1700, "{leafy} of 200 places at the edge have leaves, {edges} changes right in front");
+}
+
 #[test]
 fn a_thing_is_drawn_where_it_is_in_its_color() {
     let Some(p) = look(&game(r##", "sky": "#0000ff""##, BOX, r#"{ "kind": "red", "at": [3, 2, 0] }"#, ""), &Extra::default())
