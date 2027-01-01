@@ -1,6 +1,7 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
 use crate::figure::{self, Bones, Clip, Figure};
+use crate::forces;
 use crate::land::{self, Land};
 use crate::mesh::{self, Mesh};
 use crate::rules::LONGEST_FIELD;
@@ -95,6 +96,11 @@ pub struct Kind {
     pub far: Option<Mesh>,
     /// What lies under everything, if its shape is hills.
     pub land: Option<Arc<Land>>,
+    /// How heavy it is, if that is not its size: a cube of 1 unit has 1.
+    pub mass: Option<f32>,
+    /// How heavy this water is. What is lighter for its size swims. 0: no water.
+    pub liquid: f32,
+    pub wheels: Option<Wheels>,
     /// The movements of its model.
     pub figure: Option<Figure>,
     /// What `check` says about its model.
@@ -188,6 +194,18 @@ pub struct Look {
     pub view: View,
     /// A sky with clouds, and light and colors as on film.
     pub real: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Wheels {
+    /// What is drawn for each.
+    pub kind: usize,
+    /// The one at the front on one side. The others are across from it.
+    pub at: [f32; 3],
+    pub radius: f32,
+    /// The highest speed.
+    pub speed: f32,
+    pub grip: f32,
 }
 
 /// One thing in a level, as written.
@@ -763,7 +781,10 @@ impl Reader {
         };
 
         let members = self.object("kinds", get("kinds"), &[]);
-        let kinds: Vec<Kind> = members.into_iter().map(|(name, v)| self.kind(name, v, load)).collect();
+        let mut kinds: Vec<Kind> = members.iter().map(|(name, v)| self.kind(name, v, load)).collect();
+        for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("wheels").is_some()) {
+            kinds[i].wheels = self.wheels(&format!("kinds.{name}.wheels"), &v["wheels"], &kinds);
+        }
         for (name, _) in fields.iter().filter(|f| kinds.iter().any(|k| k.name == f.0)) {
             self.say(&format!("game.{name}"), "a kind has this name too, pick another");
         }
@@ -927,9 +948,9 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 19] = [
+        const KNOWN: [&str; 22] = [
             "shape", "parts", "model", "moves", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough",
-            "pattern", "texture", "body", "bounce", "friction", "fields",
+            "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "fields",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1036,8 +1057,17 @@ impl Reader {
             (None, Some(b)) if b != "none" => self.say(&at, "a body needs a \"shape\", like \"box 1 1 1\""),
             _ => {}
         }
+        for (key, needs) in [("mass", Body::Dynamic), ("wheels", Body::Dynamic), ("liquid", Body::Trigger)] {
+            if v.get(key).is_some() && body != Some(needs) {
+                let name = BODIES.iter().find(|b| b.1 == needs).map_or("", |b| b.0);
+                self.say(&format!("{at}.{key}"), format!("needs the body \"{name}\""));
+            }
+        }
         Kind {
             name: name.to_string(),
+            mass: v.get("mass").map(|m| self.number(&format!("{at}.mass"), Some(m), 1.0, 0.001, 1e6)),
+            liquid: self.number(&format!("{at}.liquid"), v.get("liquid"), 0.0, 0.0, 100.0),
+            wheels: None,
             shape,
             model,
             far,
@@ -1052,6 +1082,26 @@ impl Reader {
             paint,
             fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
         }
+    }
+
+    fn wheels(&mut self, at: &str, v: &Json, kinds: &[Kind]) -> Option<Wheels> {
+        self.object(at, Some(v), &["kind", "at", "speed", "grip"]);
+        let name = self.text(&format!("{at}.kind"), v.get("kind")).to_string();
+        let Some(kind) = kinds.iter().position(|k| k.name == name) else {
+            self.say(&format!("{at}.kind"), unknown("kind", &name, kinds.iter().map(|k| k.name.as_str())));
+            return None;
+        };
+        let radius = forces::wheel(kinds[kind].shape.as_ref()).filter(|_| kinds[kind].body == Body::None);
+        if radius.is_none() {
+            self.say(&format!("{at}.kind"), format!("{name} must have a \"cylinder\" as its shape and the body \"none\""));
+        }
+        Some(Wheels {
+            kind,
+            at: self.position(&format!("{at}.at"), v.get("at")),
+            radius: radius?,
+            speed: self.number(&format!("{at}.speed"), v.get("speed"), 25.0, 1.0, 200.0),
+            grip: self.number(&format!("{at}.grip"), v.get("grip"), 1.0, 0.1, 5.0),
+        })
     }
 
     /// Everything in a level. What has only `[x, z]` stands on the hills there, and `scatter` puts many things on them.

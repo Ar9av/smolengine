@@ -399,6 +399,75 @@ fn engine(s: &Rc<Shared>) -> Engine {
         (t.vel[0], t.vel[2]) = (sin * speed, cos * speed);
         Ok(())
     });
+    let join = |c: &Shared, a: Me, b: Me, how: &str, at: Option<[f32; 3]>| -> Res<()> {
+        Ok(c.world.borrow_mut().join(&c.game, a.0, b.0, how, at)?)
+    };
+    let c = s.clone();
+    e.register_fn("join", move |a: Me, b: Me, how: &str| join(&c, a, b, how, None));
+    let c = s.clone();
+    e.register_fn("join", move |a: Me, b: Me, how: &str, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<()> {
+        join(&c, a, b, how, Some([coordinate(&x)?, coordinate(&y)?, coordinate(&z)?]))
+    });
+    let c = s.clone();
+    e.register_fn("cut", move |m: Me| c.world.borrow_mut().cut(m.0));
+    let c = s.clone();
+    e.register_fn("motor", move |m: Me, speed: Dynamic| -> Res<()> {
+        let speed = within("motor", &speed, -5000.0, 5000.0)?;
+        if c.world.borrow_mut().motor(m.0, speed) {
+            return Ok(());
+        }
+        Err("only what was joined to something with a \"hinge\" or a \"slide\" has a motor: join(me, other, \"hinge y\")".into())
+    });
+    let loose = |c: &Shared, what: &str, m: Me| -> Res<()> {
+        let kind = &c.game.kinds[c.world.borrow().things[m.0].kind];
+        if kind.body == Body::Dynamic {
+            Ok(())
+        } else {
+            Err(format!("{what} needs the body \"dynamic\", and {} has another", kind.name).into())
+        }
+    };
+    let c = s.clone();
+    e.register_fn("spin", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<()> {
+        loose(&c, "spin", m)?;
+        let speed = |v: &Dynamic| within("spin", v, -5000.0, 5000.0);
+        c.world.borrow_mut().spin(m.0, [speed(&x)?, speed(&y)?, speed(&z)?]);
+        Ok(())
+    });
+    let c = s.clone();
+    e.register_fn("drive", move |m: Me, gas: Dynamic, steer: Dynamic| -> Res<()> {
+        let mut w = c.world.borrow_mut();
+        let kind = &c.game.kinds[w.things[m.0].kind];
+        if kind.wheels.is_none() {
+            return Err(format!("{} cannot drive: it has no \"wheels\" in game.json", kind.name).into());
+        }
+        w.things[m.0].drive = Some([number(&gas)?, number(&steer)?].map(|n| (n as f32).clamp(-1.0, 1.0)));
+        Ok(())
+    });
+    let c = s.clone();
+    e.register_fn("depth", move |m: Me| {
+        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64 / 8);
+        f64::from(c.world.borrow().depth(&c.game, &c.shapes, m.0))
+    });
+    let c = s.clone();
+    e.register_fn("blast", move |m: Me, radius: Dynamic, speed: Dynamic| -> Res<rhai::Array> {
+        c.steps.set(c.steps.get() + c.world.borrow().things.len() as u64 / 4);
+        let (radius, speed) = (within("blast", &radius, 0.1, 1000.0)?, within("blast", &speed, 0.0, 1000.0)?);
+        let hit = c.world.borrow_mut().blast(&c.game, m.0, radius, speed);
+        Ok(hit.into_iter().map(|i| Dynamic::from(Me(i))).collect())
+    });
+    let c = s.clone();
+    e.register_fn("shatter", move |m: Me, kind: &str| -> Res<rhai::Array> {
+        let (into, was) = (c.kind(kind)?, c.world.borrow().things[m.0].kind);
+        if !c.world.borrow().things[m.0].alive {
+            return Ok(rhai::Array::new());
+        }
+        let new = c.world.borrow_mut().shatter(&c.game, &c.shapes, m.0, into)?;
+        // Making a thing costs much more than a look at one.
+        c.steps.set(c.steps.get() + new.len() as u64 * 10);
+        c.log(What::Removed(was));
+        c.log(What::Created(into));
+        Ok(new.into_iter().map(|i| Dynamic::from(Me(i))).collect())
+    });
     let c = s.clone();
     e.register_fn("sound", move |name: &str| -> Res<()> {
         let known = c.game.sounds.iter().map(|s| s.0.as_str());
@@ -804,7 +873,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 28] = [
+const CALLS: [(&str, &str, &[Names]); 36] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -812,6 +881,14 @@ const CALLS: [(&str, &str, &[Names]); 28] = [
     ("ray", "ray(me, 0, -2, 0)", &[Any, Any, Any, Any]),
     ("height", "height(me.x, me.z)", &[Any, Any]),
     ("ahead", "ahead(me, 5)", &[Any, Any]),
+    ("join", "join(me, other, \"hinge y\", x, y, z)", &[Any, Any, Any, Any, Any, Any]),
+    ("cut", "cut(me)", &[Any]),
+    ("motor", "motor(me, 90)", &[Any, Any]),
+    ("spin", "spin(me, 0, 90, 0)", &[Any, Any, Any, Any]),
+    ("drive", "drive(me, 1, 0)", &[Any, Any, Any]),
+    ("depth", "depth(me)", &[Any]),
+    ("blast", "blast(me, 6, 12)", &[Any, Any, Any]),
+    ("shatter", "shatter(me, \"chip\")", &[Any, Names::Kind]),
     ("sound", "sound(\"ping\")", &[Sound]),
     ("burst", "burst(me)", &[Any]),
     ("flash", "flash(me)", &[Any]),
@@ -1085,8 +1162,9 @@ impl Reading<'_> {
             }
             return;
         };
-        // These can also be called with one value less.
-        if args.len() != given && !(["look", "win", "act"].contains(&name) && given + 1 == args.len()) {
+        // These can also be called with one value less, and a joint without a place.
+        let shorter = ["look", "win", "act"].contains(&name) && given + 1 == args.len() || name == "join" && given == 3;
+        if args.len() != given && !shorter {
             // Lists have their own `remove` and `all`, which take more.
             if !in_language(name) || given < args.len() {
                 self.out.push(line(at, format!("{name} takes {} values, not {given}: write {form}", args.len())));

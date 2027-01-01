@@ -146,6 +146,14 @@ fn the_large_world_in_the_guide_is_right() {
 }
 
 #[test]
+fn the_physics_in_the_guide_is_right() {
+    let main = include_str!("../GUIDE.md").split("```json").nth(1).unwrap().split("```").next().unwrap();
+    let all: Vec<&str> = include_str!("../guide/physics.md").split("```").collect();
+    let kinds = format!("\"kinds\": {{ {},", all[1].trim_start_matches("json"));
+    check(&main.replacen("\"kinds\": {", &kinds, 1), all[3], &[]).unwrap_or_else(|e| panic!("{e:#?}"));
+}
+
+#[test]
 fn mistakes_in_rules_say_where_and_what_to_write() {
     for (from, to, expected) in [
         (

@@ -1,0 +1,31 @@
+{
+  "smolengine": 1, "name": "Wild",
+  "controls": { "gas": "W", "back": "S", "left": "A", "right": "D", "fire": "Space" },
+  "game": { "hits": 0 },
+  "look": { "view": "behind", "camera": [0, 4, 11], "follow": "car", "style": "real", "fog": 300 },
+  "kinds": {
+    "land": { "shape": "hills 400 30 400 11 0 0 30", "color": "#5d8a3a", "body": "fixed" },
+    "lake": { "shape": "plane 60 60", "color": "#2f6f8f", "pattern": "water", "liquid": 2, "body": "trigger" },
+    "tire": { "shape": "cylinder .45 .35", "color": "#222222", "body": "none" },
+    "car": { "shape": "box 1.9 .7 4", "color": "#d8402a", "body": "dynamic", "mass": 1200,
+      "wheels": { "kind": "tire", "at": [0.95, -0.45, 1.35] },
+      "parts": [{ "shape": "box 1.9 .6 4" }, { "shape": "box 1.6 .6 2", "at": [0, 0.55, -0.2], "color": "#223344" }] },
+    "post": { "shape": "box .4 6 .4", "color": "#555555", "body": "fixed" },
+    "sail": { "shape": "box 6 .6 .2", "color": "#eeeecc", "body": "dynamic" },
+    "link": { "shape": "sphere .25", "color": "#888888", "body": "dynamic" },
+    "wall": { "shape": "box 4 3 1", "color": "#aa6644", "body": "fixed" },
+    "brick": { "shape": "box 1 .5 1", "color": "#aa6644", "body": "dynamic" },
+    "crate": { "shape": "box 1 1 1", "color": "#b08a5a", "body": "dynamic" },
+    "tree": { "shape": "cylinder .4 6", "color": "#3c6b35", "body": "fixed" }
+  },
+  "levels": { "one": [
+    { "kind": "land", "at": [0, 0, 0] },
+    { "kind": "car", "at": [0, 0] },
+    { "kind": "post", "at": [10, 6] },
+    { "kind": "wall", "at": [0, 22] },
+    { "kind": "lake", "at": [60, -2, 60] },
+    { "kind": "crate", "at": [55, 3, 55] }, { "kind": "crate", "at": [58, 4, 60] },
+    { "kind": "crate", "at": [3, 14] }, { "kind": "crate", "at": [4, 18] },
+    { "kind": "tree", "scatter": 300, "apart": 4 }
+  ] }
+}

@@ -49,6 +49,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
   smolengine guide move                   jumps, enemies, lifts, and what the report says about them
   smolengine guide look                   camera, light, colors, models, text and film
   smolengine guide world                  hills, forests, and a camera that follows
+  smolengine guide physics                cars, joints, water, blasts, breaking things
   smolengine guide feel                   sounds, effects, and how to test them
   smolengine check <folder>               find mistakes without playing
   smolengine play <folder>                run every play in <folder>/plays
@@ -586,7 +587,8 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
                 Some("move") => include_str!("../guide/move.md"),
                 Some("feel") => include_str!("../guide/feel.md"),
                 Some("world") => include_str!("../guide/world.md"),
-                Some(topic) => return Err(vec![unknown("topic", topic, ["feel", "look", "move", "world"])]),
+                Some("physics") => include_str!("../guide/physics.md"),
+                Some(topic) => return Err(vec![unknown("topic", topic, ["feel", "look", "move", "physics", "world"])]),
             };
             out.say(page.trim_end());
             Ok(true)

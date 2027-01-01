@@ -29,7 +29,7 @@ fn tools() -> Json {
     json!([
         { "name": "guide", "description": "How to write a game, on one page.",
           "inputSchema": { "type": "object", "properties": {
-            "topic": { "type": "string", "enum": ["look", "world", "move", "feel"], "description": "Leave out for the main page" } } },
+            "topic": { "type": "string", "enum": ["look", "world", "physics", "move", "feel"], "description": "Leave out for the main page" } } },
           "annotations": { "readOnlyHint": true } },
         { "name": "check", "description": "Finds mistakes in a game without playing it.",
           "inputSchema": { "type": "object", "properties": { "folder": folder }, "required": ["folder"] },

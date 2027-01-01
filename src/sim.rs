@@ -2,6 +2,7 @@
 //! Same build, same start and same keys give exactly the same world.
 
 use crate::figure::Motion;
+use crate::forces::Car;
 use crate::land::{self, Land};
 use crate::mesh;
 use crate::play::Keys;
@@ -15,7 +16,7 @@ use std::cell::Ref;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-const DT: f32 = 1.0 / crate::play::TICKS_PER_SECOND as f32;
+pub(crate) const DT: f32 = 1.0 / crate::play::TICKS_PER_SECOND as f32;
 /// Things this close count as touching. It must be larger than the gap a character keeps.
 const TOUCH: f32 = 0.03;
 const GAP: f32 = 0.01;
@@ -276,7 +277,9 @@ pub struct Thing {
     pub motion: Motion,
     /// If it looks different from its kind.
     pub paint: Option<Paint>,
-    body: Option<RigidBodyHandle>,
+    /// The pedals and the steering wheel, for this tick.
+    pub(crate) drive: Option<[f32; 2]>,
+    pub(crate) body: Option<RigidBodyHandle>,
     /// Where something fixed was when the physics engine last heard of it.
     told: Option<([f32; 3], f32)>,
 }
@@ -289,7 +292,7 @@ impl Thing {
 }
 
 /// All of the physics state. Leaving any of it out of a snapshot makes a replay drift.
-struct Physics(PhysicsWorld);
+pub(crate) struct Physics(pub(crate) PhysicsWorld);
 
 impl Clone for Physics {
     fn clone(&self) -> Self {
@@ -342,7 +345,8 @@ pub struct World {
     next_id: u32,
     /// The ids of all hills.
     lands: Vec<u32>,
-    physics: Physics,
+    pub(crate) cars: Vec<Car>,
+    pub(crate) physics: Physics,
 }
 
 // Many worlds will run at once on different threads, so nothing in one may be tied to a thread.
@@ -364,6 +368,7 @@ impl World {
             show: Show::default(),
             next_id: 1,
             lands: Vec::new(),
+            cars: Vec::new(),
             physics: Physics(PhysicsWorld::default()),
         };
         w.enter(game, shapes, level)?;
@@ -374,6 +379,7 @@ impl World {
     fn enter(&mut self, game: &Game, shapes: &Shapes, level: usize) -> Result<(), String> {
         self.things.clear();
         self.lands.clear();
+        self.cars.clear();
         self.show.turn = None;
         self.show.bursts.clear();
         self.show.scene = [None; 3];
@@ -421,6 +427,7 @@ impl World {
             squash: None,
             motion: Motion::new(id, turn, game.kinds[kind].figure.as_ref()),
             paint: None,
+            drive: None,
             body: None,
             told: None,
         };
@@ -435,12 +442,19 @@ impl World {
             Body::Dynamic => Some(RigidBodyBuilder::dynamic()),
         };
         if let (Some(b), Some(shape)) = (builder, &shapes[kind]) {
-            let collider =
+            let mut collider =
                 ColliderBuilder::new(shape.clone()).restitution(k.bounce).friction(k.friction).user_data(u128::from(id));
+            if let Some(mass) = k.mass {
+                collider = collider.mass(mass);
+            }
             t.body = Some(self.physics.0.insert(b.pose(t.pose()), collider).0);
         }
         self.things.push(t);
-        Ok(self.things.len() - 1)
+        let i = self.things.len() - 1;
+        if k.wheels.is_some() {
+            self.add_wheels(game, shapes, i)?;
+        }
+        Ok(i)
     }
 
     /// Returns the kind, or nothing if the thing was already removed.
@@ -449,7 +463,10 @@ impl World {
         if let Some(body) = t.body.take() {
             self.physics.0.remove_body(body);
         }
-        std::mem::replace(&mut t.alive, false).then_some(t.kind)
+        let (id, kind) = (t.id, t.kind);
+        let was = std::mem::replace(&mut t.alive, false);
+        self.remove_wheels(id);
+        was.then_some(kind)
     }
 
     /// The things of one kind that have not been removed.
@@ -504,7 +521,9 @@ impl World {
                 b.set_next_kinematic_position(t.pose());
             }
         }
-        physics.step();
+        self.push(game, shapes);
+        self.physics.0.step();
+        self.place_wheels();
         for i in 0..if self.lands.is_empty() { 0 } else { self.things.len() } {
             self.above_ground(i, game);
         }
@@ -841,6 +860,9 @@ impl World {
         b.extend(self.rng.0.to_le_bytes());
         b.extend(self.next_id.to_le_bytes());
         b.extend(format!("{} {:?} {:?}", self.level, self.over, self.game).bytes());
+        if self.joints() > 0 {
+            b.extend(format!("{} joints", self.joints()).bytes());
+        }
         let mut h = hash(&b);
         for t in &self.things {
             // One thing at a time, because all their texts together can be large.
