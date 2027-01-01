@@ -286,4 +286,10 @@ fn the_worst_roads_are_refused_or_cost_little() {
     assert!(
         wrong(r#""a": { "shape": "box 1 1 1", "body": "fixed", "roads": [] }"#).contains("a.roads: needs a shape with hills")
     );
+    let apart = open("600 40 600 7", r#""rivers": [{ "through": [[0, 0], [50, 9]] }]"#).map(|_| ());
+    assert_eq!(apart, Ok(()));
+    let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "land": { "shape": "hills 600 40 600 7", "body": "fixed", "rivers": [{ "through": [[0, 0], [50, 9]] }] },
+        "brook": { "shape": "river", "body": "trigger" } }, "levels": { "l": [{ "kind": "land", "at": [0, 4, 0] }, { "kind": "brook", "at": [0, 0] }] } }"#;
+    let said = Game::parse(json, "").unwrap_err().join("\n");
+    assert!(said.contains(r#"brook must stand where its hills are: "at": [0, 4, 0]"#), "{said}");
 }

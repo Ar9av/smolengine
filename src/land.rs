@@ -466,7 +466,7 @@ impl Land {
         self.lines.each(x, z, |line, far, _| {
             if line.way != Way::Ridge {
                 let (half, sign) = (line.half(), if line.way == Way::Road { 1.0 } else { -1.0 });
-                let part = ((half - far) / cell + 0.5).clamp(0.0, 1.0) * (half * 2.0 / cell).min(1.0);
+                let part = (half - far + cell / 2.0).min(half * 2.0).clamp(0.0, cell) / cell;
                 worn += (sign - worn) * part;
             }
         });
@@ -904,7 +904,10 @@ fn slope(
     let around = high(c - 4, r) + high(c + 5, r) + high(c, r - 4) + high(c, r + 5);
     let ridge = ((a + b + x + y) - around) / (16.0 * cell[0].max(cell[1]));
     // Hills with lines have less room for it, see `faces` in shader.wgsl.
-    let ridge = worn.map_or(ridge, |worn| (ridge / 4.0).clamp(-0.06, 0.06) * (1.0 - worn.abs()) + 0.44 * worn);
+    let ridge = worn.map_or(ridge, |worn| match worn {
+        0.0 => (ridge / 4.0).clamp(-0.06, 0.06),
+        _ => 0.06_f32.copysign(worn) + 0.44 * worn,
+    });
     let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let [u, v] = among.map(|n| ((n % 8) as f32 + 0.5) / 8.0);
     let sky = mix(mix(open(0, 0), open(1, 0), u), mix(open(0, 1), open(1, 1), u), v);

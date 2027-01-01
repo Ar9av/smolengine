@@ -55,8 +55,9 @@ fn ranger_tick(g, me) {
 ```
 
 - `through`: 2 to 50 places, each x and z seen from the middle of the hills. The line goes smoothly through all of them. A kind of hills can have 30 lines, on hills of every size.
-- A road is level from side to side, goes evenly up and down, and cuts into the hills or lies on a dam. `"worn": "#8a7350"` on the hills is the color of their roads. Cars, `height` and `route` need nothing more. Nothing is scattered on roads and in rivers, and no grass grows there.
-- A river runs down from its higher end, in a bed of its own that never rises. Draw it along a valley: where the land goes up again, it cuts a gorge. The shape `river` is the water of all rivers: put that kind once where the hills are, `{ "kind": "brook", "at": [0, 0, 0] }`. `depth(me)` and things that swim know it. A river without it is dry.
+- A road is level from side to side, goes evenly up and down, and cuts into the hills or lies on a dam. `"worn": "#8a7350"` on the hills is the color of their roads. Cars and `height` need nothing more. Nothing is scattered on roads and in rivers, and no grass grows there.
+- A river runs down from its higher end, in a bed of its own that never rises. Draw it along a valley: where the land goes up again, it cuts a gorge. The shape `river` is the water of all rivers: put that kind once where the hills are, `{ "kind": "brook", "at": [0, 0, 0] }`. `depth(me)` and things that swim know it. A river without it is dry. Only one kind of hills in a game can have water in its rivers.
+- `route` takes the shortest way, not the road, and wades through a river. Who must stay dry goes to the crossing first: `route(me, 0, height(0, 0), 0, 3)`.
 - A road crosses a river on a dam. For a bridge, end one road at the bank, begin another on the other side, and lay a box between them.
 - A ridge is so much higher than the land was, and ends softly. Below 0, `high` makes a valley. Steeper than `high` a third of `wide`, nobody can walk up.
 - Rivers start from the land with its ridges, and roads from both. A road that begins on another one joins it evenly.

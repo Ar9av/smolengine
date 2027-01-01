@@ -191,7 +191,7 @@ fn faces(in: Lit) -> Land {
   let small = clamp(s.w - 0.5, -0.06, 0.06);
   let lines = in.normal.x >= 0.0;
   return Land(rotate(vec4f(0.0, in.ground.y, 0.0, in.ground.z), n), s.z, select(s.w - 0.5, small * 4.0, lines),
-    select(0.0, (s.w - 0.5 - small) / 0.38, lines));
+    select(0.0, (s.w - 0.5 - small) / 0.44, lines));
 }
 
 @vertex fn thing_vs(t: Thing) -> Lit {

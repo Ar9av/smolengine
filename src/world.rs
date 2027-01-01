@@ -1062,6 +1062,17 @@ impl Reader {
         for (name, v) in self.object("levels", get("levels"), &[]) {
             self.sown.push(Vec::new());
             let places = self.level(&format!("levels.{name}"), v, &kinds, &feet, load);
+            // Water counts from the same middle as its hills, so anywhere else it is beside its beds.
+            let river = kinds.iter().find_map(|k| k.river.as_ref());
+            let hills = |p: &&Place| kinds[p.kind].land.as_ref().zip(river).is_some_and(|(a, b)| Arc::ptr_eq(a, b));
+            if let Some(hills) = places.iter().find(hills) {
+                let beside = |p: &&Place| kinds[p.kind].river.is_some() && (p.at, p.turn) != (hills.at, hills.turn);
+                if let Some(water) = places.iter().find(beside) {
+                    let ([x, y, z], name_of) = (hills.at, &kinds[water.kind].name);
+                    let says = format!("{name_of} must stand where its hills are: \"at\": [{x}, {y}, {z}]");
+                    self.say(&format!("levels.{name}"), says);
+                }
+            }
             levels.push((name.to_string(), places));
             if levels.iter().map(|l| l.1.len()).sum::<usize>() > MOST_PLACES {
                 self.say("levels", format!("all levels together can hold up to {MOST_PLACES} things"));
