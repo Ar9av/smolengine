@@ -309,3 +309,25 @@ fn a_wide_forest_comes_back_as_it_was_left() {
     put(-9000.0);
     assert!(near().0 == left.0);
 }
+
+/// A rule that lifts the hills does not change what grows, where it is forgotten and grown again.
+#[test]
+fn a_wide_forest_stays_when_a_rule_moves_the_hills() {
+    let json = r#"{ "smolengine": 1, "name": "wide", "look": { "follow": "bird" },
+        "kinds": { "land": { "shape": "hills 40960 300 40960 5", "body": "fixed" }, "bird": { "shape": "box 1 1 1", "body": "moving" },
+          "tree": { "shape": "cylinder .4 6", "body": "fixed" } },
+        "levels": { "one": [ { "kind": "land", "at": [0, 0, 0] }, { "kind": "bird", "at": [0, 300, 0] },
+          { "kind": "tree", "scatter": 5000000, "apart": 6, "high": [-150, 10] } ] } }"#;
+    let trees = |rules: &str| {
+        let s = Sim::new(&Rc::new(Game::parse(json, rules).unwrap_or_else(|e| panic!("{e:#?}"))), 1, 0).unwrap();
+        run(&s, "", 700);
+        s.world().things.iter().map(|t| t.at).skip(1).collect::<Vec<_>>()
+    };
+    let fly = "me.vx = if tick() < 350 { 400 } else { -400 };";
+    let still = trees(&format!("fn bird_tick(g, me) {{ {fly} }}"));
+    assert!(still.len() > 1000);
+    for lift in [160, -160] {
+        let rules = format!("fn bird_tick(g, me) {{ if tick() == 5 {{ let l = nearest(me, \"land\"); l.y = {lift}; }} {fly} }}");
+        assert!(trees(&rules) == still, "{lift}");
+    }
+}

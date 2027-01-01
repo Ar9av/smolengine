@@ -1391,7 +1391,7 @@ impl Reader {
                 let (paint, feet) = (kinds[like.kind].paint, feet.get(like.kind).copied().unwrap_or_default());
                 let (seed, taken) = (seed as u32, taken.clone());
                 dense.push((sow::nearby(many, size), many / size, like.kind));
-                let sown = Sown { like, paint, seed, area, apart, cell, high, sizes, feet, taken };
+                let sown = Sown { like, paint, seed, up: middle.y, area, apart, cell, high, sizes, feet, taken };
                 self.sown.last_mut().expect("each level has one").push(sown);
                 continue;
             }

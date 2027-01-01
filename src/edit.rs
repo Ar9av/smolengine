@@ -733,6 +733,27 @@ mod tests {
         });
     }
 
+    /// What grows on wide hills is in no text, so nothing can be done with it, and the rest works as always.
+    #[test]
+    fn a_forest_on_wide_hills_is_left_alone() {
+        let json = std::fs::read_to_string("tests/wide/game.json").unwrap();
+        let mut e = Editor::new(&json, "", 0, Rc::new(|_| Err("none".into()))).unwrap();
+        let (things, all) = (e.written().len(), e.world.things.len());
+        assert!(all > things + 10_000);
+        for (x, y) in (0..24).flat_map(|x| (0..14).map(move |y| (x as f32 * 40.0 + 5.0, y as f32 * 40.0 + 5.0))) {
+            e.point((x, y), SIZE);
+            e.press();
+            assert!(e.chosen.is_none_or(|i| i < things) && !e.release() && e.json() == json, "{x} {y}");
+        }
+        let car = (0..things).find(|i| e.game.kinds[e.thing(*i).kind].name == "car").unwrap();
+        e.select(Some(car));
+        assert!(e.key("Right", true) && e.json() != json);
+        assert!(e.key("C", true) && e.written().len() == things + 1);
+        assert!(e.key("X", true) && e.written().len() == things);
+        (0..3).for_each(|_| assert!(e.key("Z", true)));
+        assert_eq!(e.json(), json);
+    }
+
     const SIZE: (u32, u32) = (960, 540);
     const GAME: &str = r##"{ "smolengine": 1, "name": "T", "look": { "camera": [0, 6, 10] }, "kinds": {
         "floor": { "shape": "box 20 1 20", "body": "fixed" }, "hat": { "shape": "box 1 1 1", "body": "none" }, "me": { "shape": "capsule .4 1.6", "body": "character" } },

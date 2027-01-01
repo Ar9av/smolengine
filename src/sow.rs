@@ -26,6 +26,8 @@ pub struct Sown {
     /// What it looks like if it does not say so itself.
     pub paint: Paint,
     pub seed: u32,
+    /// How high the hills were put. Rules may move them, but what grows must always be the same.
+    pub up: f32,
     /// From x and z to x and z.
     pub area: [f32; 4],
     pub apart: f32,
@@ -63,8 +65,8 @@ pub fn nearby(many: f32, area: f32) -> f32 {
 }
 
 impl Sown {
-    /// All that grows in a square. `up` is how high the hills were put.
-    fn square(&self, land: &Land, up: f32, square: [i32; 2]) -> Vec<Place> {
+    /// All that grows in a square.
+    fn square(&self, land: &Land, square: [i32; 2]) -> Vec<Place> {
         let [from_x, from_z, to_x, to_z] = self.area;
         let low = square.map(|n| n as f32 * SQUARE);
         let inside = |x: f32, z: f32| [(x, low[0]), (z, low[1])].iter().all(|(n, low)| (*low..low + SQUARE).contains(n));
@@ -92,13 +94,13 @@ impl Sown {
                 (number(2, c + i, r + k), c + i, r + k) > first && (a - x).powi(2) + (b - z).powi(2) < self.apart.powi(2)
             };
             let free = |t: &&[f32; 3]| (t[0] - x).powi(2) + (t[1] - z).powi(2) > (t[2] + self.apart).powi(2);
-            let high = land.at(x, z).is_some_and(|h| (self.high[0]..=self.high[1]).contains(&(h + up)));
+            let high = land.at(x, z).is_some_and(|h| (self.high[0]..=self.high[1]).contains(&(h + self.up)));
             let around = (-1..=1).flat_map(|i| (-1..=1).map(move |k| (i, k)));
             if !high || !taken.iter().all(free) || around.into_iter().any(loses) || !land.grows(x, z) {
                 continue;
             }
             let size = self.sizes[0] + (self.sizes[1] - self.sizes[0]) * number(4, c, r);
-            let Some(y) = stand(self.feet, true, size, x, z, |x, z| Some(land.at(x, z)? + up)) else { continue };
+            let Some(y) = stand(self.feet, true, size, x, z, |x, z| Some(land.at(x, z)? + self.up)) else { continue };
             let mut new = Place { at: [x, y, z], turn: number(3, c, r) * 360.0, scattered: true, ..self.like.clone() };
             if size != 1.0 {
                 new.paint.get_or_insert(self.paint).looks[3] = size;
@@ -144,8 +146,7 @@ impl World {
     /// Lets what grows come and go as the players move.
     pub(crate) fn grow(&mut self, game: &Game, shapes: &Shapes) -> Result<(), String> {
         let sown = &game.sown[self.level];
-        let Some((i, land)) = self.wide_land(game).filter(|_| !sown.is_empty()) else { return Ok(()) };
-        let up = self.things[i].at[1];
+        let Some((_, land)) = self.wide_land(game).filter(|_| !sown.is_empty()) else { return Ok(()) };
         let square = |at: [f32; 3]| [at[0], at[2]].map(|n| (n / SQUARE).floor() as i32);
         let mut eyes: Vec<[i32; 2]> = (0..2).filter_map(|p| Some(square(self.followed(game, p)?.at))).collect();
         eyes.dedup();
@@ -156,7 +157,7 @@ impl World {
             return Ok(());
         }
         let far = |s: &[i32; 2]| eyes.iter().map(|e| (e[0] - s[0]).pow(2) + (e[1] - s[1]).pow(2)).min().unwrap_or(0);
-        let all = |s: [i32; 2]| sown.iter().flat_map(move |w| w.square(land, up, s));
+        let all = |s: [i32; 2]| sown.iter().flat_map(move |w| w.square(land, s));
         if self.grown.eyes != eyes {
             let gone: Vec<[i32; 2]> = self.grown.squares.keys().filter(|s| far(s) > STAYS * STAYS).copied().collect();
             for s in gone {
@@ -212,7 +213,7 @@ mod tests {
         let like = Place { kind: 0, at: [0.0; 3], turn: 0.0, fields: Vec::new(), paint: None, scattered: true };
         let (area, cell) = ([-9000.0, -9000.0, 9000.0, 9000.0], cell(many, apart).unwrap());
         let (high, sizes) = ([-1e4, 1e4], [1.0, 2.0]);
-        Sown { like, paint, seed: 7, area, apart, cell, high, sizes, feet: [1.0, 0.2, 0.2], taken: Arc::default() }
+        Sown { like, paint, seed: 7, up: 0.0, area, apart, cell, high, sizes, feet: [1.0, 0.2, 0.2], taken: Arc::default() }
     }
 
     #[test]
@@ -222,7 +223,7 @@ mod tests {
         for (many, apart) in [(1.0 / 150.0, 6.0), (1.0 / 1500.0, 12.0), (1.0 / 450.0, 4.0), (0.02, 4.0), (0.0001, 1.0)] {
             let (s, mut all) = (sown(many, apart), Vec::new());
             for square in (-12..12).flat_map(|x| (100..124).map(move |z| [x, z])) {
-                all.extend(s.square(&land, 0.0, square).iter().map(|p| p.at));
+                all.extend(s.square(&land, square).iter().map(|p| p.at));
             }
             let want = many * (24.0 * SQUARE).powi(2);
             assert!((all.len() as f32 / want - 1.0).abs() < 0.06 + 3.0 / want.sqrt(), "{many} {apart}: {} of {want}", all.len());

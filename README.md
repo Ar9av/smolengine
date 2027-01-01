@@ -19,7 +19,7 @@ Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agent
 - **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. The winning plays of all games below but the starter, stroll, valley-run and moth-watch were found like this. The one of valley-run comes from a small script that drove the car; `find` was not tried there. The one of moth-watch says `aim moth` and holds the button. In stroll it did not find the running jump over the brook at the right moment within 90 seconds.
 - **Questions have tools.** `--why score` names the rule that changed a number, `--vary player.jump=1.2,1.6` compares values, and `--feel` tells which keys answer late and what happens without a sound.
 - **Small is tested.** Package count and guide length have limits that fail `cargo test`. Program size, memory and speed have limits that fail [tests/limits.sh](tests/limits.sh).
-- **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one file of 5.7 MB to copy, and a play ends in exactly the same world there as on a Mac or on the web.
+- **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one file of 5.9 MB to copy, and a play ends in exactly the same world there as on a Mac or on the web.
 
 ## Try it
 
@@ -112,7 +112,7 @@ Unreal was not installed or run for this table: its numbers come from the linked
 | Download before you play | **1.5 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
 | Making the web page | 53 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
 | Where the page can live | Any web host, and a small game fits into the link | A host with HTTPS that sends [three special headers](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) |
-| Program without a browser | **5.7 MB** | For an empty project, reports go from [under 80 MB to over 321 MB](https://www.strayspark.studio/blog/ue5-packaging-shipping-build-size-optimization), by version and settings; [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for one user of 5.6 |
+| Program without a browser | **5.9 MB** | For an empty project, reports go from [under 80 MB to over 321 MB](https://www.strayspark.studio/blog/ue5-packaging-shipping-build-size-optimization), by version and settings; [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for one user of 5.6 |
 | Computer to make games with | `check` and `play` need no graphics card, and 13 MB of memory for 500 busy things | [32 GB of memory and 8 GB of graphics memory](https://dev.epicgames.com/documentation/en-us/unreal-engine/hardware-and-software-specifications-for-unreal-engine) are recommended |
 | Agents | Made for them: three tools, games are text, and a play is a test that ends the same everywhere | [Tools for agents](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) in the editor, experimental |
 | Price | Free, MIT or Apache-2.0 | Usually 5% of what a game earns above $1 million, [as GamingOnLinux reports](https://www.gamingonlinux.com/2026/12/epic-games-get-more-generous-with-the-new-unreal-engine-5-9-eula/page=1/). There are exceptions, and only [Epic's license](https://www.unrealengine.com/eula/unrealengine) counts, which was not read for this table |
@@ -142,10 +142,10 @@ A game has 16.7 ms for each tick and its picture.
 |---|---|---|---|---|---|---|
 | Travels over the network | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 3.2 MB |
 | First picture at 10 Mbit/s | 1.6 s | 1.7 s | 1.9 s | 1.7 s | 2.2 s | 3.2 s |
-| A tick and its picture at 1920 x 1080 | 2.8 ms | 9.6 ms | 8.3 ms | 6.3 ms | 9.0 ms | 8.4 ms |
+| A tick and its picture at 1920 x 1080 | 2.8 ms | 9.6 ms | 8.3 ms | 6.3 ms | 9.9 ms | 8.4 ms |
 | Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 49 MB | 12 MB | 93 MB | 42 MB |
 
-The last column is from the day before, when the player was 0.3 MB smaller. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time.
+The last column is from the day before, when the player was 0.3 MB smaller. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time: those within about a kilometer, drawn up to 900 units away.
 
 A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 70 KB.
 
@@ -202,9 +202,9 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 5.74 MB | 6 MB |
-| Linux program, one file | 5.69 MB | 6 MB |
-| Web build, gzipped | 1.75 MB | 2 MB |
+| Mac program, stripped | 5.87 MB | 6 MB |
+| Linux program, one file | 5.85 MB | 6 MB |
+| Web build, gzipped | 1.88 MB | 2 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 0.7 ms | 4 ms |
