@@ -1,6 +1,7 @@
 //! Works out what to draw: numbers for a graphics card, without one. The window and the browser draw the same numbers.
 //! It only reads the world, so looking at a game cannot change how it goes.
 
+use crate::bounce::Bounce;
 use crate::mesh;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
 use crate::text::{Flat, HIGH, wrap};
@@ -130,15 +131,22 @@ pub struct Shapes {
     pub indices: Vec<u32>,
     /// The part of `indices` for each kind, and then that of a spark.
     pub meshes: Vec<Range<u32>>,
-    /// Half the height of each kind.
-    half: Vec<f32>,
+    /// Half the width, height and depth of each kind.
+    pub half: Vec<Vec3>,
     pub layers: Layers,
+    /// The color of each texture, seen from far away.
+    pub means: Vec<Vec3>,
+    /// The light that bounces in the level that was drawn last.
+    pub bounce: Option<Bounce>,
 }
 
 impl Shapes {
     pub fn new(game: &Game) -> Self {
-        let mut s =
-            Self { half: sizes(game).iter().map(|s| s.y).collect(), layers: Layers::new(&game.textures), ..Self::default() };
+        let layers = Layers::new(&game.textures);
+        // The last and smallest pictures have one pixel each.
+        let last = &layers.color[layers.color.len() - layers.count * 4..];
+        let mean = |c: &[u8]| Vec3::from(linear(u32::from_be_bytes([0, c[0], c[1], c[2]])));
+        let mut s = Self { half: sizes(game), means: last.chunks(4).map(mean).collect(), layers, ..Self::default() };
         for m in game.kinds.iter().map(|k| k.mesh()).chain(mesh::shape("box 1 1 1").map(Cow::Owned)) {
             let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 16);
             s.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
@@ -163,7 +171,10 @@ pub struct Picture {
 }
 
 impl Picture {
-    pub fn new(game: &Game, shapes: &Shapes, w: &World, size: (u32, u32), extra: &Extra) -> Self {
+    pub fn new(game: &Game, shapes: &mut Shapes, w: &World, size: (u32, u32), extra: &Extra) -> Self {
+        if game.look.real && shapes.bounce.as_ref().is_none_or(|b| b.level != w.level) {
+            shapes.bounce = Some(Bounce::new(game, shapes, w.level));
+        }
         let size = (size.0.max(1), size.1.max(1));
         let now = w.tick + extra.after;
         let (eye, target) = camera(game, w);
@@ -180,7 +191,7 @@ impl Picture {
             let flash = t.flash.filter(|f| now < f + FLASH).map_or(0.0, |f| 1.0 - (now - f) as f32 / FLASH as f32);
             let [r, g, b] = linear(p.color);
             // Squashed toward its feet.
-            let ([x, y, z], low) = (t.at, shapes.half[t.kind] * (1.0 - high) * size);
+            let ([x, y, z], low) = (t.at, shapes.half[t.kind].y * (1.0 - high) * size);
             things.extend([x, y - low, z, arc]);
             things.extend(t.pose().rotation.to_array());
             things.extend([r, g, b, glow, opacity, flash, wide * size, high * size]);
@@ -236,7 +247,7 @@ impl Picture {
             (t.kind, things.len() as u32 / 16 - 1, paint(game, t).looks[0].min(1.0))
         });
         let clear = clear.collect();
-        let globals = globals(game, w, now, eye, target, view);
+        let globals = globals(game, w, now, eye, target, view, shapes.bounce.as_ref());
         let flat = over(game, w, target, view, size, extra);
         // From pixels to the graphics card's -1 to 1.
         let (x, y) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
@@ -269,9 +280,12 @@ pub struct Globals {
     pub look: [f32; 4],
     /// How wide each texture is in the world.
     pub tiles: [f32; MOST],
+    /// The first of the points that saw the light bounce, and how many of them there are on one unit. 0 is none.
+    pub low: [f32; 4],
+    pub points: [f32; 4],
 }
 
-fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4) -> Globals {
+fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4, bounce: Option<&Bounce>) -> Globals {
     let four = |v: Vec3, last: f32| [v.x, v.y, v.z, last];
     let sun = Vec3::from(game.look.sun).normalize();
     // Shadows cover what is around the camera's target. Further away there are none, or all of them would be coarse.
@@ -312,6 +326,8 @@ fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4
         lights,
         look: [f32::from(u8::from(game.look.real)), (eye - target).length() * 0.1, 0.0, 0.0],
         tiles: std::array::from_fn(|i| game.textures.get(i).map_or(1.0, |t| t.size)),
+        low: bounce.map_or([0.0; 4], |b| four(b.low, 1.0 / b.step)),
+        points: bounce.map_or([1.0; 4], |b| four(Vec3::from(b.points.map(|n| n as f32)), 0.0)),
     }
 }
 

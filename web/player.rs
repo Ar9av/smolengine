@@ -203,6 +203,16 @@ pub extern "C" fn shapes() -> *const usize {
     }))
 }
 
+/// The light that bounces in the level that was drawn last: 1 more than its number, how many points there are each way, and where
+/// they are.
+#[unsafe(no_mangle)]
+pub extern "C" fn bounces() -> *const usize {
+    list(with(|p| {
+        let all = p.shapes.bounce.as_ref();
+        all.map_or(vec![0], |b| [&[b.level + 1][..], &b.points, &at(&b.texels)[..1]].concat())
+    }))
+}
+
 /// The samples of a sound.
 #[unsafe(no_mangle)]
 pub extern "C" fn sound(which: usize) -> *const usize {
@@ -235,7 +245,7 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
             note: l.note.clone(),
             ..Extra::default()
         };
-        let new = Picture::new(&l.game, &p.shapes, &l.sim.world(), (wide, high), &extra);
+        let new = Picture::new(&l.game, &mut p.shapes, &l.sim.world(), (wide, high), &extra);
         let picture = p.picture.insert(new);
         let globals = [&raw const picture.globals as usize, size_of::<Globals>() / 4];
         let mut out = [globals, at(&picture.things), at(&picture.rects)].concat();

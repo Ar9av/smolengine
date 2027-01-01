@@ -13,6 +13,8 @@ struct Globals {
   lights: array<Light, 16>,
   look: vec4f,         // 1 for the real style, how far a corner darkens
   tiles: array<vec4f, 4>, // how wide each texture is in the world, 0 where the model says what goes where
+  low: vec4f,         // the first point that saw light bounce; w: how many there are on one unit, 0 for none
+  points: vec4f,      // how many there are each way
 }
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -23,6 +25,7 @@ struct Globals {
 @group(0) @binding(5) var paints: texture_2d_array<f32>;  // color, and how rough
 @group(0) @binding(6) var reliefs: texture_2d_array<f32>; // the way it faces, and how metal
 @group(0) @binding(7) var tile_sampler: sampler;
+@group(0) @binding(8) var bounces: texture_3d<f32>; // from src/bounce.rs
 
 const PI = 3.14159265;
 
@@ -308,6 +311,21 @@ fn open(pixel: vec2f, far: f32) -> f32 {
   return sum.x / sum.y;
 }
 
+// What comes to a place from the side that n shows: sunlight that bounced, for a sun of 1, and how much of the sky is open.
+fn bounced(at: vec3f, n: vec3f) -> vec4f {
+  let p = (at - g.low.xyz) * g.low.w;
+  let inside = clamp(p, vec3f(0.0), g.points.xyz - 1.0);
+  let out = abs(p - inside);
+  var sum = vec4f(0.0);
+  for (var i = 0; i < 3; i++) {
+    // Six boxes lie on top of each other, one for each side.
+    let box = f32(i * 2 + select(0, 1, n[i] < 0.0));
+    let place = vec3f(inside.xy, inside.z + box * g.points.z) + 0.5;
+    sum += n[i] * n[i] * textureSampleLevel(bounces, tile_sampler, place / (g.points.xyz * vec3f(1.0, 1.0, 6.0)), 0.0);
+  }
+  return mix(sum * sum, vec4f(0.0, 0.0, 0.0, 1.0), min(max(out.x, max(out.y, out.z)) / 12.0, 1.0));
+}
+
 @fragment fn thing_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let across = abs(in.local_normal);
   var uv = in.local.xy;
@@ -357,6 +375,7 @@ fn open(pixel: vec2f, far: f32) -> f32 {
   var light = shine(n, v, g.sun.xyz, color, metal, rough) * g.sunlight.rgb * mix(3.0, 5.5, g.look.x) * sunlit(in.world, plain, in.screen.xy)
     // Where the light only grazes a surface, the shadow map leaves specks.
     * mix(1.0, smoothstep(0.0, 0.15, dot(plain, g.sun.xyz)), g.look.x);
+  var lamps = vec3f(0.0);
   for (var i = 0; i < i32(g.sky.w); i++) {
     let to = g.lights[i].at - in.world;
     let far = length(to);
@@ -364,17 +383,32 @@ fn open(pixel: vec2f, far: f32) -> f32 {
     let fade = clamp(1.0 - far / reach, 0.0, 1.0);
     // Bright in a wide pool, then softer, and exactly 0 at the end of its reach.
     let near = far / (reach * 0.35);
-    light += shine(n, v, to / max(far, 0.001), color, metal, rough) * g.lights[i].color * fade * fade * 20.0 / (1.0 + near * near);
+    let here = g.lights[i].color * fade * fade * 20.0 / (1.0 + near * near);
+    light += shine(n, v, to / max(far, 0.001), color, metal, rough) * here;
+    lamps += here;
   }
   // The sky lights everything a little, more from above, and mirrors in smooth surfaces.
   let day = max(g.sunlight.r, max(g.sunlight.g, g.sunlight.b));
-  let around = mix(g.sky.rgb * 0.25 + 0.04 * day, g.sky.rgb * 0.45 + 0.14 * day, n.y * 0.5 + 0.5);
+  var around = mix(g.sky.rgb * 0.25 + 0.04 * day, g.sky.rgb * 0.45 + 0.14 * day, n.y * 0.5 + 0.5);
   let base = mix(vec3f(0.04), color, metal);
   let mirror = base + (max(vec3f(1.0 - rough), base) - base) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
   // Only the real style has the picture of the corners, and what one can see through is not in it.
   var free = 1.0;
   if (g.look.x > 0.5 && in.surface.w >= 1.0) { free = open(in.screen.xy, length(to_eye)); }
-  light += free * (color * (1.0 - metal) * around + mirror * mix(sky(reflect(-v, n)) + 0.1 * day, around, rough));
+  var back = reflect(-v, n);
+  var mirrored = sky(back) + 0.1 * day;
+  if (g.low.w > 0.0) {
+    // A little away from the surface and toward the eye, where nothing can be in between, or points behind walls would count.
+    let at = in.world + (plain * 0.4 + v * 0.5) / g.low.w;
+    let sun = g.sunlight.rgb * 5.5 / PI;
+    let here = bounced(at, n);
+    // The light of lamps comes back too, where walls are near and not open sky.
+    around = around * max(here.a, 0.12) + here.rgb * sun + lamps * 0.08 * (1.0 - here.a);
+    // What goes into the surface comes out again.
+    let there = bounced(at, back - 2.0 * min(dot(back, plain), 0.0) * plain);
+    mirrored = mirrored * max(there.a, 0.05) + there.rgb * sun;
+  }
+  light += free * (color * (1.0 - metal) * around + mirror * mix(mirrored, around, rough));
   var air = sky(-v);
   if (g.look.x > 0.5) {
     light = film(light);

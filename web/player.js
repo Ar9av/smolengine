@@ -127,9 +127,11 @@ function prepare() {
   gl.bindBuffer(gl.ARRAY_BUFFER, buffers.rects);
   [0, 1, 2].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 48, place * 16); });
   buffers.none = gl.createVertexArray();
+  bounces = gl.createTexture();
+  bounced = -1;
 }
 
-let layers, many, light, bright, bloom, picture, deep, noisy, corners;
+let layers, bounces, bounced, many, light, bright, bloom, picture, deep, noisy, corners;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
@@ -179,6 +181,15 @@ function draw() {
   const [wide, high] = [box.width, box.height].map((n) => Math.max(1, Math.round(n * dots)));
   resize(wide, high);
   const [globals, globalCount, things, thingCount, rects, rectCount, clear, ...rest] = list(engine.draw(wide, high));
+  // The light that bounces changes only with the level. Styles without it get one dark point.
+  const [level, x, y, z, at] = list(engine.bounces());
+  gl.activeTexture(gl.TEXTURE8);
+  gl.bindTexture(gl.TEXTURE_3D, bounces);
+  if (bounced !== level) {
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, x ?? 1, y ?? 1, 6 * (z ?? 1), 0, gl.RGBA, gl.UNSIGNED_BYTE, level ? new Uint8Array(engine.memory.buffer, at, x * y * z * 24) : null);
+    for (const side of ['MIN', 'MAG']) gl.texParameteri(gl.TEXTURE_3D, gl[`TEXTURE_${side}_FILTER`], gl.LINEAR);
+    bounced = level;
+  }
   fill(gl.UNIFORM_BUFFER, 'globals', globals, globalCount);
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffers.globals);
   fill(gl.ARRAY_BUFFER, 'rects', rects, rectCount * 12);

@@ -1,6 +1,7 @@
 //! Draws a world. It only reads the world, so looking at a game cannot change how it goes.
 //! Everything is drawn into a picture first, and the window shows that same picture: an agent sees what a player sees.
 
+use crate::bounce::Bounce;
 pub use crate::picture::{Extra, button_at, camera};
 use crate::picture::{Globals, Picture, SHADOW_SIZE, Shapes};
 use crate::sim::World;
@@ -52,6 +53,8 @@ pub struct Renderer {
     tile_sampler: Sampler,
     /// The textures of the game: their colors, and their reliefs.
     layers: [TextureView; 2],
+    /// The light that bounces, and in which level.
+    bounces: (Option<usize>, TextureView),
     shadow_pipe: RenderPipeline,
     deep_pipe: RenderPipeline,
     corner_pipe: RenderPipeline,
@@ -135,6 +138,28 @@ fn layers(d: &Device, queue: &Queue, all: &Layers) -> [TextureView; 2] {
         }
         t.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
     })
+}
+
+/// Puts the light that bounces on the graphics card.
+fn bounces(d: &Device, queue: &Queue, all: Option<&Bounce>) -> TextureView {
+    let [width, height, deep] = all.map_or([1; 3], |b| b.points.map(|n| n as u32));
+    let size = Extent3d { width, height, depth_or_array_layers: deep * 6 };
+    let t = d.create_texture(&TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D3,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    if let Some(b) = all {
+        let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) };
+        queue.write_texture(t.as_image_copy(), &b.texels, layout, size);
+    }
+    t.create_view(&Default::default())
 }
 
 fn buffer(d: &Device, size: usize, usage: BufferUsages) -> Buffer {
@@ -260,6 +285,7 @@ impl Renderer {
         let deep_group = group(&device, &deep_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
+        let no_bounces = bounces(&device, &queue, None);
         let mut r = Self {
             corners: empty(BufferUsages::VERTEX),
             indices: empty(BufferUsages::INDEX),
@@ -277,6 +303,7 @@ impl Renderer {
             compare,
             tile_sampler,
             layers: empty_layers,
+            bounces: (None, no_bounces),
             shadow_pipe,
             deep_pipe,
             corner_pipe,
@@ -310,6 +337,8 @@ impl Renderer {
         // They are on the graphics card then, and need no more room here.
         self.layers = layers(&self.device, &self.queue, &std::mem::take(&mut self.shapes.layers));
         self.canvas = None;
+        // The same level can look different now.
+        self.bounces.0 = None;
         let (corners, indices) = (&self.shapes.corners, &self.shapes.indices);
         self.corners = buffer(&self.device, corners.len() * 4, BufferUsages::VERTEX);
         self.indices = buffer(&self.device, indices.len() * 4, BufferUsages::INDEX);
@@ -351,7 +380,9 @@ impl Renderer {
                 let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
                 let tiles = BindingResource::Sampler(&self.tile_sampler);
                 let globals = self.globals.as_entire_binding();
-                group(d, pipe, &[(0, globals), (1, map), (2, compare), (3, corners), (5, color), (6, relief), (7, tiles)])
+                let bounces = BindingResource::TextureView(&self.bounces.1);
+                let pictures = [(3, corners), (5, color), (6, relief), (7, tiles), (8, bounces)];
+                group(d, pipe, &[&[(0, globals), (1, map), (2, compare)][..], &pictures].concat())
             }),
             to_bright: from(&self.bright_pipe, &light),
             to_bloom: from(&self.blur_pipe, &bright),
@@ -378,8 +409,13 @@ impl Renderer {
     /// Draws the world into the picture, which `pixels` reads and `show` copies to a window.
     pub fn draw(&mut self, game: &Game, w: &World, size: (u32, u32), extra: &Extra) {
         let size = (size.0.max(1), size.1.max(1));
+        let p = Picture::new(game, &mut self.shapes, w, size, extra);
+        let level = self.shapes.bounce.as_ref().map(|b| b.level);
+        if self.bounces.0 != level {
+            self.bounces = (level, bounces(&self.device, &self.queue, self.shapes.bounce.as_ref()));
+            self.canvas = None;
+        }
         self.resize(size);
-        let p = Picture::new(game, &self.shapes, w, size, extra);
         // The last one is for the sparks. They are always the same few triangles, so they do not count for the budget.
         let kinds = &p.draws[..p.draws.len() - 1];
         let clear = p.clear.iter().map(|c| (c.0, 1));
