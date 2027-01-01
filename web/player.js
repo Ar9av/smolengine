@@ -91,7 +91,7 @@ function prepare() {
   half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? gl.RGBA16F : gl.RGBA8;
   pipes = Object.fromEntries(Object.entries({
     shadow: ['shadow_vs'], further: ['shadow_far_vs'], lamp: ['shadow_lamp_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], puff: ['puff_vs', 'puff_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
-    blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], rect: ['rect_vs', 'rect_fs'],
+    blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], film: ['screen_vs', 'film_fs'], rect: ['rect_vs', 'rect_fs'],
   }).map(([name, parts]) => [name, program(...parts)]));
   buffers = Object.fromEntries(['corners', 'holds', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
   shade(1, 0);
@@ -158,16 +158,17 @@ function shade(maps, lamps) {
   shadows = [maps, lamps];
 }
 
-let layers, ground, bones, bounces, bounced, many, light, bright, bloom, picture, deep, noisy, corners;
+let layers, ground, bones, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
   size = [canvas.width, canvas.height] = [wide, high];
-  for (const f of [light, bright, bloom, picture, deep, noisy, corners]) if (f) { gl.deleteTexture(f.texture); gl.deleteTexture(f.seen ?? null); gl.deleteFramebuffer(f.frame); }
+  for (const f of [light, bright, bloom, wider, widest, picture, deep, noisy, corners]) if (f) { gl.deleteTexture(f.texture); gl.deleteTexture(f.seen ?? null); gl.deleteFramebuffer(f.frame); }
   if (many) { gl.deleteFramebuffer(many.frame); many.parts.forEach((p) => gl.deleteRenderbuffer(p)); }
   const make = (format, w, h) => { const t = texture(format, w, h, gl.LINEAR); return { texture: t, frame: frame(t), w, h }; };
   const small = Math.max(1, Math.floor(BLOOM * wide / high));
   [light, bright, bloom, picture] = [make(half, wide, high), make(half, small, BLOOM), make(half, small, BLOOM), make(gl.RGBA8, wide, high)];
+  [wider, widest] = [1, 2].map(() => make(half, Math.max(1, small >> 2), BLOOM >> 2));
   // Corners are soft, so half as many pixels do.
   const less = [wide, high].map((n) => Math.max(1, n >> 1));
   [noisy, corners] = [make(half, ...less), make(half, ...less)];
@@ -346,7 +347,11 @@ function draw() {
 
   full(pipes.bright, bright, light);
   full(pipes.blur, bloom, bright);
-  full(pipes.final, picture, light, bloom);
+  if (real) {
+    full(pipes.bright, wider, bloom);
+    full(pipes.blur, widest, wider);
+    full(pipes.film, picture, light, bloom, widest);
+  } else full(pipes.final, picture, light, bloom);
   if (rectCount) {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

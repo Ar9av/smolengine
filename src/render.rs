@@ -37,6 +37,10 @@ struct Canvas {
     to_seen: BindGroup,
     bright: TextureView,
     bloom: TextureView,
+    /// Two more, much smaller, for the wide halo of the real style.
+    wide: [TextureView; 2],
+    to_wide: [BindGroup; 2],
+    to_film: BindGroup,
     picture: Texture,
     to_bright: BindGroup,
     to_bloom: BindGroup,
@@ -74,6 +78,7 @@ pub struct Renderer {
     bright_pipe: RenderPipeline,
     blur_pipe: RenderPipeline,
     final_pipe: RenderPipeline,
+    film_pipe: RenderPipeline,
     rect_pipe: RenderPipeline,
     copy_pipe: RenderPipeline,
     shadow_groups: [BindGroup; 3],
@@ -364,6 +369,7 @@ impl Renderer {
         let bright_pipe = make("screen_vs", Some("bright_fs"), LIGHT, &[], None, None);
         let blur_pipe = make("screen_vs", Some("blur_fs"), LIGHT, &[], None, None);
         let final_pipe = make("screen_vs", Some("final_fs"), PICTURE, &[], None, None);
+        let film_pipe = make("screen_vs", Some("film_fs"), PICTURE, &[], None, None);
         let rect_pipe = make("rect_vs", Some("rect_fs"), PICTURE, &flat, None, Some(BlendState::ALPHA_BLENDING));
         let copy_pipe = make("screen_vs", Some("copy_fs"), screen, &[], None, None);
 
@@ -425,6 +431,7 @@ impl Renderer {
             bright_pipe,
             blur_pipe,
             final_pipe,
+            film_pipe,
             rect_pipe,
             copy_pipe,
             shadow_groups,
@@ -484,11 +491,18 @@ impl Renderer {
         let [seen, noisy, corners] = [(); 3].map(|_| make(less, LIGHT, 1, read));
         let bright = make(small, LIGHT, 1, read);
         let bloom = make(small, LIGHT, 1, read);
+        let wide = [(); 2].map(|_| make(((small.0 / 4).max(1), small.1 / 4), LIGHT, 1, read));
         let picture = texture(d, size, PICTURE, 1, read | TextureUsages::COPY_SRC);
         let view = picture.create_view(&Default::default());
         let from = |pipe, source| {
             group(d, pipe, &[(0, BindingResource::TextureView(source)), (1, BindingResource::Sampler(&self.sampler))])
         };
+        let last = [
+            (0, BindingResource::TextureView(&light)),
+            (1, BindingResource::Sampler(&self.sampler)),
+            (2, BindingResource::TextureView(&bloom)),
+            (4, BindingResource::TextureView(&wide[1])),
+        ];
         // What all surfaces need for their light.
         let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
         let bones = self.bones.create_view(&Default::default());
@@ -534,15 +548,9 @@ impl Renderer {
             to_bright: from(&self.bright_pipe, &light),
             to_bloom: from(&self.blur_pipe, &bright),
             to_copy: from(&self.copy_pipe, &view),
-            to_final: group(
-                d,
-                &self.final_pipe,
-                &[
-                    (0, BindingResource::TextureView(&light)),
-                    (1, BindingResource::Sampler(&self.sampler)),
-                    (2, BindingResource::TextureView(&bloom)),
-                ],
-            ),
+            to_final: group(d, &self.final_pipe, &last[..3]),
+            to_film: group(d, &self.film_pipe, &last),
+            to_wide: [from(&self.bright_pipe, &bloom), from(&self.blur_pipe, &wide[0])],
             light,
             deep,
             seen,
@@ -550,6 +558,7 @@ impl Renderer {
             corners,
             bright,
             bloom,
+            wide,
             picture,
         });
     }
@@ -673,12 +682,14 @@ impl Renderer {
             }
         }
         let picture = c.picture.create_view(&Default::default());
-        for (pipe, from, to) in [
-            (&self.bright_pipe, &c.to_bright, &c.bright),
-            (&self.blur_pipe, &c.to_bloom, &c.bloom),
-            (&self.final_pipe, &c.to_final, &picture),
-        ] {
-            full(&mut work, pipe, from, to);
+        full(&mut work, &self.bright_pipe, &c.to_bright, &c.bright);
+        full(&mut work, &self.blur_pipe, &c.to_bloom, &c.bloom);
+        if game.look.real {
+            full(&mut work, &self.bright_pipe, &c.to_wide[0], &c.wide[0]);
+            full(&mut work, &self.blur_pipe, &c.to_wide[1], &c.wide[1]);
+            full(&mut work, &self.film_pipe, &c.to_film, &picture);
+        } else {
+            full(&mut work, &self.final_pipe, &c.to_final, &picture);
         }
         if !p.rects.is_empty() {
             let mut pass = work.begin_render_pass(&RenderPassDescriptor {

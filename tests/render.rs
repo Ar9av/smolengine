@@ -458,3 +458,22 @@ fn the_long_view_has_forests_valley_fog_and_stars() {
     };
     assert!(sky("#040814") > 20 && sky("#6fa3d8") == 0, "{} {}", sky("#040814"), sky("#6fa3d8"));
 }
+
+#[test]
+fn the_real_style_looks_like_a_film() {
+    let wall = |glow: f32| {
+        format!(
+            r##""red": {{ "shape": "box 1 1 1", "color": "#ffffff", "glow": {glow}, "body": "none" }}, "back": {{ "shape": "box 40 40 1", "color": "#606060", "body": "none" }}"##
+        )
+    };
+    let things = r#"{ "kind": "red", "at": [0, 0, 0] }, { "kind": "back", "at": [0, 0, -1.5] }"#;
+    let see = |look_: &str, glow| look(&game(look_, &wall(glow), things, ""), &Extra::default());
+    let (Some(toy), Some(dull), Some(bright)) =
+        (see("", 0.0), see(r#", "style": "real""#, 0.0), see(r#", "style": "real""#, 5.0))
+    else {
+        return;
+    };
+    let fades = |p: &Picture| (p.light(0.5, 0.1) - p.light(0.02, 0.03)).abs();
+    assert!(fades(&dull) > 2 * fades(&toy) + 8, "its corners are darker: {} {}", fades(&toy), fades(&dull));
+    assert!(bright.light(0.6, 0.5) > dull.light(0.6, 0.5) + 30, "what glows has a wide halo");
+}

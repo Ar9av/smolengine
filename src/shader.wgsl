@@ -1051,6 +1051,7 @@ fn shafts(to: vec3f, pixel: vec2f) -> f32 {
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var smooth_sampler: sampler;
 @group(0) @binding(2) var bloom: texture_2d<f32>;
+@group(0) @binding(4) var wide_bloom: texture_2d<f32>; // the same again, four times as wide
 
 const WEIGHTS = array(0.1996, 0.1761, 0.1210, 0.0648, 0.0270, 0.0088);
 
@@ -1099,26 +1100,46 @@ fn bright(uv: vec2f, halo: vec3f) -> f32 {
   return sqrt(min(dot(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb + halo, vec3f(0.3, 0.6, 0.1)), 1.0));
 }
 
-@fragment fn final_fs(in: Screen) -> @location(0) vec4f {
-  let halo = textureSampleLevel(bloom, smooth_sampler, in.uv, 0.0).rgb * 0.6;
+fn finished(uv: vec2f, halo: vec3f) -> vec3f {
   let pixel = 1.0 / vec2f(textureDimensions(source));
-  let here = shade(in.uv, halo);
+  let here = shade(uv, halo);
   var c = here.rgb;
   // Where leaves have holes the samples of a pixel are all the same, so steps remain: blur along them (after FXAA, Lottes 2009).
-  let a = bright(in.uv + pixel * vec2f(-0.5, -0.5), halo);
-  let b = bright(in.uv + pixel * vec2f(0.5, -0.5), halo);
-  let d = bright(in.uv + pixel * vec2f(-0.5, 0.5), halo);
-  let e = bright(in.uv + pixel * vec2f(0.5, 0.5), halo);
+  let a = bright(uv + pixel * vec2f(-0.5, -0.5), halo);
+  let b = bright(uv + pixel * vec2f(0.5, -0.5), halo);
+  let d = bright(uv + pixel * vec2f(-0.5, 0.5), halo);
+  let e = bright(uv + pixel * vec2f(0.5, 0.5), halo);
   let low = min(min(a, b), min(d, e));
   let high = max(max(a, b), max(d, e));
   if (high - low > max(0.04, high * 0.12)) {
     let way = vec2f((d + e) - (a + b), (a + d) - (b + e));
     let along = clamp(way / (min(abs(way.x), abs(way.y)) + 0.03 * (a + b + d + e) + 0.01), vec2f(-6.0), vec2f(6.0)) * pixel;
-    let near = (shade(in.uv - along / 6.0, halo) + shade(in.uv + along / 6.0, halo)) * 0.5;
-    let wide = near * 0.5 + (shade(in.uv - along * 0.5, halo) + shade(in.uv + along * 0.5, halo)) * 0.25;
+    let near = (shade(uv - along / 6.0, halo) + shade(uv + along / 6.0, halo)) * 0.5;
+    let wide = near * 0.5 + (shade(uv - along * 0.5, halo) + shade(uv + along * 0.5, halo)) * 0.25;
     c = select(wide.rgb, near.rgb, wide.w < low || wide.w > high);
   }
-  return vec4f(select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)), 1.0);
+  return c;
+}
+
+// As a screen wants it.
+fn coded(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)); }
+
+@fragment fn final_fs(in: Screen) -> @location(0) vec4f {
+  return vec4f(coded(finished(in.uv, textureSampleLevel(bloom, smooth_sampler, in.uv, 0.0).rgb * 0.6)), 1.0);
+}
+
+// The same in the real style, as a film would show it.
+@fragment fn film_fs(in: Screen) -> @location(0) vec4f {
+  let halo = textureSampleLevel(bloom, smooth_sampler, in.uv, 0.0).rgb * 0.6 + textureSampleLevel(wide_bloom, smooth_sampler, in.uv, 0.0).rgb * 0.9;
+  var c = finished(in.uv, halo);
+  // Cool shadows and warm light, and darker toward the corners.
+  let side = in.uv - 0.5;
+  let light = dot(c, vec3f(0.3, 0.6, 0.1));
+  c = max(mix(vec3f(light), c, 1.1), vec3f(0.0)) * mix(vec3f(0.9, 0.98, 1.12), vec3f(1.03, 1.0, 0.97), smoothstep(0.0, 0.35, light));
+  c = coded(min(c * (1.0 - 1.1 * dot(side, side) * dot(side, side)), vec3f(1.0)));
+  // A little more contrast, and less than one step of noise, so that the sky has no bands.
+  c = mix(c, c * c * (3.0 - 2.0 * c), 0.16);
+  return vec4f(c + (scatter(in.at.xy) - 0.5) / 255.0, 1.0);
 }
 
 @fragment fn copy_fs(in: Screen) -> @location(0) vec4f {

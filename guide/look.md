@@ -56,6 +56,7 @@ For a scene that looks close to real, `"style": "real"` in `look` gives a sky wi
 - A closed room is dark, as it should be: give it a lamp (`light`), or leave a side open. Walls thinner than 0.5 can let a little light through.
 - `rough` below 0.3 mirrors what is on the screen: water, tiles, metal. What is outside of the picture is mirrored only as a soft color.
 - With `fog` and a low sun, light falls in stripes between trees and walls, best seen toward the sun.
+- It ends like a film: a wide halo around what glows, darker corners, cool shadows and warm light. So choose colors without that, and judge them in a film.
 - Textures (below) on what is close to the camera. They do more than anything else.
 
 What makes the difference:
