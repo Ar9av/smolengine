@@ -16,10 +16,10 @@ Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agent
 - **Say the result, not the numbers.** `jump(me, "jump", 1.6)` rises exactly 1.6 units and forgives a press that is 0.1 s early or late. Then `play` measures what really happened: `player jumped at tick 50 from (2.17, 0.81, 0): rose 1.6, crossed 3.25, landed on floor at tick 88, 1 higher`.
 - **Mistakes are loud.** A misspelled field, action or rule is an error that says what you probably meant.
 - **Few calls, small guide.** An agent gets three tools: `guide`, `check` and `play`. It edits files the way it already does.
-- **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. The winning plays of all games below but the starter, stroll and valley-run were found like this. The one of valley-run comes from a small script that drove the car; `find` was not tried there. In stroll it did not find the running jump over the brook at the right moment within 90 seconds.
+- **The engine finds the way.** `find` searches for the keys that win, or that lose, and keeps them as a play. A play is a test: when a later change breaks the game, it fails. The winning plays of all games below but the starter, stroll, valley-run and moth-watch were found like this. The one of valley-run comes from a small script that drove the car; `find` was not tried there. The one of moth-watch says `aim moth` and holds the button. In stroll it did not find the running jump over the brook at the right moment within 90 seconds.
 - **Questions have tools.** `--why score` names the rule that changed a number, `--vary player.jump=1.2,1.6` compares values, and `--feel` tells which keys answer late and what happens without a sound.
 - **Small is tested.** Package count and guide length have limits that fail `cargo test`. Program size, memory and speed have limits that fail [tests/limits.sh](tests/limits.sh).
-- **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one 5 MB file to copy, and a play ends in exactly the same world there as on a Mac or on the web.
+- **Small servers are first class.** `check` and `play` need no graphics card, no window and no system libraries. The Linux file for them has no graphics at all. On Linux it is one file of 5.7 MB to copy, and a play ends in exactly the same world there as on a Mac or on the web.
 
 ## Try it
 
@@ -57,7 +57,7 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --t
 
 ## Give a game to people
 
-**As a link.** The first two lines build the player once. The third makes a folder of 1.5 MB for any web host, and that page plays every game:
+**As a link.** The first two lines build the player once. The third makes a folder of 1.7 MB for any web host, and that page plays every game:
 
 ```
 rustup target add wasm32-unknown-unknown
@@ -66,7 +66,7 @@ smolengine export games/last-light page --web
 smolengine share games/last-light --at https://example.com/page/
 ```
 
-The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 3,000 characters, and [stroll](games/stroll) with a figure that walks 25,000. The large world of [valley-run](games/valley-run) takes 4,200. A game with photographed surfaces is too large for that, but not for the folder: `export --web` makes its pictures smaller by itself, and leaves out movements of models that the game does not use. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
+The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 4,000 characters, and [stroll](games/stroll) with a figure that walks 25,000. The large world of [valley-run](games/valley-run) takes 4,200. A game with photographed surfaces is too large for that, but not for the folder: `export --web` makes its pictures smaller by itself, and leaves out movements of models that the game does not use. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
 
 A link can come from a stranger: a game cannot reach the page, your files or the network, and has limits for memory. One that computes without end can still make its tab hang until you close it.
 
@@ -109,10 +109,10 @@ Unreal was not installed or run for this table: its numbers come from the linked
 | Looks | One sun and up to four lamps with shadows, patterns and PNG pictures, smoke, fire, rain, snow and grass. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light, also from things that move, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
 | What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump and act. Hills with thousands of trees, cars, joints with motors, water to swim in, walls that break, cloth, jelly, aiming with the mouse, saved progress, and chasers that find a way around walls. A simple editor for levels | **Far more**: a full editor for everything, characters whose feet find the ground and whose faces move, far larger worlds, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
-| Download before you play | **1.2 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
-| Making the web page | 34 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
+| Download before you play | **1.5 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
+| Making the web page | 53 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
 | Where the page can live | Any web host, and a small game fits into the link | A host with HTTPS that sends [three special headers](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) |
-| Program without a browser | **5 MB** | For an empty project, reports go from [under 80 MB to over 321 MB](https://www.strayspark.studio/blog/ue5-packaging-shipping-build-size-optimization), by version and settings; [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for one user of 5.6 |
+| Program without a browser | **5.7 MB** | For an empty project, reports go from [under 80 MB to over 321 MB](https://www.strayspark.studio/blog/ue5-packaging-shipping-build-size-optimization), by version and settings; [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for one user of 5.6 |
 | Computer to make games with | `check` and `play` need no graphics card, and 13 MB of memory for 500 busy things | [32 GB of memory and 8 GB of graphics memory](https://dev.epicgames.com/documentation/en-us/unreal-engine/hardware-and-software-specifications-for-unreal-engine) are recommended |
 | Agents | Made for them: three tools, games are text, and a play is a test that ends the same everywhere | [Tools for agents](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) in the editor, experimental |
 | Price | Free, MIT or Apache-2.0 | Usually 5% of what a game earns above $1 million, [as GamingOnLinux reports](https://www.gamingonlinux.com/2026/12/epic-games-get-more-generous-with-the-new-unreal-engine-5-9-eula/page=1/). There are exceptions, and only [Epic's license](https://www.unrealengine.com/eula/unrealengine) counts, which was not read for this table |
@@ -121,31 +121,31 @@ Unreal was not installed or run for this table: its numbers come from the linked
 
 ## Measured
 
-On an Apple M4 Pro with 24 GB, on 2026-12-31, with [tests/bench.mjs](tests/bench.mjs), where each number is the middle one of several runs. Compiling was timed by hand, once. Phones and weak graphics cards were not measured.
+On an Apple M4 Pro with 24 GB, on 2027-01-01, with [tests/bench.mjs](tests/bench.mjs), where each number is the middle one of several runs. Compiling was timed by hand, once. Phones and weak graphics cards were not measured.
 
 | Without pictures | |
 |---|---|
-| `check` of a game | 6 to 11 ms |
-| Playing a game through | 170 to 500 times as fast as a person: the 21 s of last-light take 46 ms. The large world of valley-run is 55 times as fast |
-| Compiling the engine from source, with its packages already downloaded | 58 s |
+| `check` of a game | 5 to 11 ms. 49 ms with the cloth of moth-watch, 141 ms in the large world of valley-run |
+| Playing a game through | 270 to 580 times as fast as a person: the 21 s of last-light take 38 ms. valley-run is 58 times as fast, and moth-watch with its four cloths 25 times |
+| Compiling the engine from source, with its packages already downloaded | 74 s |
 
 | Things that all think, move and bump | One tick on the Mac | One tick as WebAssembly |
 |---|---|---|
 | 100 | 0.15 ms | 0.29 ms |
-| 500 | 1.0 ms | 1.6 ms |
-| 1,000 | 2.5 ms | 3.4 ms |
-| 2,000 | 6.7 ms | 8.0 ms |
+| 500 | 0.7 ms | 1.3 ms |
+| 1,000 | 1.5 ms | 2.6 ms |
+| 2,000 | 3.2 ms | 5.4 ms |
 
 A game has 16.7 ms for each tick and its picture.
 
-| In a browser (Chromium without a window) | last-light | [pier](games/pier), style close to real | [valley-run](games/valley-run), a large world in the same style | pier with photographed wood and stone |
-|---|---|---|---|---|
-| Travels over the network | 1.2 MB | 1.2 MB | 1.2 MB | 3.2 MB |
-| First picture at 10 Mbit/s | 1.3 s | 1.4 s | 1.6 s | 3.2 s |
-| A tick and its picture at 1920 x 1080 | 3.0 ms | 9.0 ms | 8.2 ms | 8.4 ms |
-| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 65 MB | 42 MB |
+| In a browser (Chromium without a window) | last-light | [pier](games/pier), style close to real | [valley-run](games/valley-run), a large world in the same style | [moth-watch](games/moth-watch), cloth and lamps with shadows | pier with photographed wood and stone |
+|---|---|---|---|---|---|
+| Travels over the network | 1.5 MB | 1.5 MB | 1.5 MB | 1.5 MB | 3.2 MB |
+| First picture at 10 Mbit/s | 1.5 s | 1.6 s | 1.8 s | 1.6 s | 3.2 s |
+| A tick and its picture at 1920 x 1080 | 3.0 ms | 9.3 ms | 8.4 ms | 6.3 ms | 8.4 ms |
+| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 65 MB | 12 MB | 42 MB |
 
-The first three columns are from 2027-01-01, the last one from the day before. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass.
+The last column is from the day before, when the player was 0.3 MB smaller. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass.
 
 A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 70 KB.
 
@@ -202,12 +202,12 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 5.18 MB | 6 MB |
-| Linux program, one file | 5.02 MB | 6 MB |
-| Web build, gzipped | 1.46 MB | 2 MB |
+| Mac program, stripped | 5.74 MB | 6 MB |
+| Linux program, one file | 5.69 MB | 6 MB |
+| Web build, gzipped | 1.75 MB | 2 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
-| Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |
+| Time per tick, 500 busy things, Apple M4 Pro | 0.7 ms | 4 ms |
 | Guide | 1,000 words | 1,000 words |
 
 [The gate](gate/README.md) records why the rules are written in Rhai and where the limits come from.
