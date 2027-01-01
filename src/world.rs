@@ -115,6 +115,8 @@ pub struct Kind {
     skin: [f32; 4],
     /// What is drawn of its parts when it is far away.
     pub far: Option<Mesh>,
+    /// The same as it is drawn near the camera, when that is finer than what rules and physics know.
+    pub fine: Option<Mesh>,
     /// What lies under everything, if its shape is hills.
     pub land: Option<Arc<Land>>,
     /// How heavy it is, if that is not its size: a cube of 1 unit has 1.
@@ -155,9 +157,17 @@ impl Kind {
         self.model.as_ref().map_or_else(|| Cow::Owned(shape()), Cow::Borrowed)
     }
 
+    /// The same, but rocks are finer. Only for pictures: how high a thing stands comes from `mesh`.
+    pub fn drawn(&self) -> Cow<'_, Mesh> {
+        let plain = self.model.is_none() && self.soft.is_none() && self.skin[1] != crate::picture::LEAVES;
+        let rock = || mesh::fine(self.shape.as_ref().filter(|_| plain)?).map(|m| m.skin(self.skin));
+        self.fine.as_ref().map(Cow::Borrowed).or_else(|| rock().map(Cow::Owned)).unwrap_or_else(|| self.mesh())
+    }
+
     /// The same with fewer corners, for a thing that is far away. None: it has no simpler look.
     pub fn rough(&self) -> Option<Mesh> {
-        let round = |s: &&String| ["sphere", "capsule", "cylinder", "cone", "dome"].iter().any(|r| s.starts_with(r));
+        let round =
+            |s: &&String| ["sphere", "capsule", "cylinder", "cone", "dome", "rock", "turned"].iter().any(|r| s.starts_with(r));
         let shape = || Some(mesh::rough(self.shape.as_ref().filter(round)?).ok()?.skin(self.skin));
         if self.model.is_some() { self.far.clone() } else { shape().filter(|_| self.soft.is_none()) }
     }
@@ -759,10 +769,10 @@ impl Reader {
     }
 
     /// Many shapes as one, and where its light is: in the first part that glows, and then in the copies of it.
-    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> (Mesh, Mesh, Vec<[[f32; 3]; 2]>) {
+    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> ([Mesh; 3], Vec<[[f32; 3]; 2]>) {
         const KNOWN: [&str; 11] =
             ["shape", "at", "turn", "color", "glow", "pattern", "texture", "rough", "metal", "copies", "step"];
-        let (mut all, mut far, mut lamps) = (Mesh::default(), Mesh::default(), Vec::new());
+        let ([mut all, mut far, mut near], mut lamps) = <([Mesh; 3], Vec<_>)>::default();
         let list = self.list(at, Some(v));
         let dark = list.iter().any(|v| v.get("glow").is_some_and(|g| g.as_f64() == Some(0.0)));
         for (i, v) in list.iter().enumerate() {
@@ -786,6 +796,9 @@ impl Reader {
                 }
                 Ok(mesh) => {
                     let (mesh, rough) = (mesh.skin(skin), mesh::rough(text).unwrap_or_default().skin(skin));
+                    let fine = mesh::fine(text)
+                        .filter(|_| skin[1] != crate::picture::LEAVES)
+                        .map_or_else(|| mesh.clone(), |m| m.skin(skin));
                     let shines = lamps.is_empty() && (glow > 0.0 || (glow < 0.0 && dark));
                     for n in 0..copies {
                         let place = [0, 1, 2].map(|a| place[a] + step[a] * n as f32);
@@ -793,6 +806,11 @@ impl Reader {
                         let pose = Pose::from_parts(place.into(), turn);
                         all.add(&mesh, &pose, color);
                         far.add(&rough, &pose, color);
+                        near.add(&fine, &pose, color);
+                        // It is said where these are counted. More would only fill the memory.
+                        if self.corners + near.vertices.len() > MOST_CORNERS {
+                            return ([all, far, near], lamps);
+                        }
                     }
                 }
             }
@@ -800,7 +818,7 @@ impl Reader {
         if list.is_empty() {
             self.say(at, "needs at least one part, like { \"shape\": \"box 1 1 1\", \"at\": [0, 1, 0] }");
         }
-        (all, far, lamps)
+        ([all, far, near], lamps)
     }
 
     fn one_of(&mut self, at: &str, what: &str, v: Option<&Json>, known: &[&str]) {
@@ -1186,7 +1204,7 @@ impl Reader {
         let hills = shape.as_ref().filter(|s| s.starts_with("hills")).and_then(|s| land::parse(s).ok());
         let usual = if hills.is_some() { LAND } else { 0.0 };
         let skin = self.skin(&at, v, [-1.0, usual, 0.7, 0.0], load);
-        let (mut model, mut far, mut figure, mut note, mut lamps) = (None, None, None, None, Vec::new());
+        let (mut model, mut far, mut fine, mut figure, mut note, mut lamps) = (None, None, None, None, None, Vec::new());
         self.lands += usize::from(hills.is_some());
         let land = hills.filter(|_| self.lands <= MOST_LANDS).map(|n| Arc::new(Land::new(&n)));
         if self.lands > MOST_LANDS {
@@ -1211,7 +1229,8 @@ impl Reader {
             }
         }
         if let Some(parts) = v.get("parts") {
-            let (mesh, rough, at_lamps) = self.parts(&format!("{at}.parts"), parts, skin, load);
+            let ([mesh, rough, near], at_lamps) = self.parts(&format!("{at}.parts"), parts, skin, load);
+            fine = Some(near).filter(|m| *m != mesh);
             (model, far, lamps) = (Some(mesh), Some(rough), at_lamps);
             if v.get("model").is_some() {
                 self.say(&at, "has parts and a model, and only one can be drawn");
@@ -1263,9 +1282,9 @@ impl Reader {
         if v.get("moves").is_some() && (v.get("model").is_none() || model.is_some() && figure.is_none()) {
             self.say(&format!("{at}.moves"), "needs a \"model\" with movements, as a .glb file can have them");
         }
-        self.corners += model.as_ref().map_or(0, |m| m.vertices.len());
+        self.corners += fine.as_ref().or(model.as_ref()).map_or(0, |m| m.vertices.len());
         if self.corners > MOST_CORNERS {
-            (model, figure) = (None, None);
+            (model, fine, figure) = (None, None, None);
             self.say(&at, format!("the models and parts of all kinds together can have up to {MOST_CORNERS} corners"));
         }
         let usual = Paint {
@@ -1362,6 +1381,7 @@ impl Reader {
             shape,
             model,
             far,
+            fine,
             land,
             figure,
             note,

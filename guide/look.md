@@ -126,6 +126,10 @@ A car with two headlights, and red lights that only glow (only the first part th
 }
 ```
 
+`turned` is a shape for what a potter or a wood turner makes: vases, columns, bells, barrels, bottles, chess pieces, lamp posts. After the word come 2 to 16 places along its side, each a radius and a height, from the bottom up: `"shape": "turned .3 0 .5 .4 .2 1.2"` is a vase, 0.3 wide at its foot, 0.5 at its belly and 0.2 at the top, 1.2 high. Only the differences of the heights count: `at` is its middle, as with every shape. Where the side bends by less than some 60 degrees it is round, otherwise it has an edge. Both ends are closed by a flat side, unless the radius there is 0. Up the outside and down the inside makes a bowl: `turned 0 0 .4 0 .8 .4 .74 .4 .36 .07 0 .05`. Others touch what a cloth around it would touch, so nothing lies in the bowl.
+
+A `rock` looks worn and uneven, and each size is another one. Others touch its simple form, which is as large.
+
 Rules cannot change a pattern. When ice breaks, put another kind in its place: `create("cracked", me.x, me.y, me.z); remove(me);`
 
 ## Smoke, fire, grass

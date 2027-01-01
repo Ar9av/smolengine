@@ -795,7 +795,12 @@ fn leaf(in: Lit) -> vec2f {
   let hills = in.surface.z > 11.5 && !bare && !blades && !leaves;
   var plain = select(normalize(in.normal) * select(-1.0, 1.0, front || blades || sprigs), land.n, is_land);
   let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - plain.y + 0.14 * (again(in.world.xz, 1638.0) - 0.5)), hills);
-  let blur = max(fwidth(uv), vec2f(0.0001));
+  let steps = fwidth(in.local);
+  let most = max(steps.x, max(steps.y, steps.z));
+  let whole = fwidth(uv);
+  // Where a round thing takes its pattern from another side, the next pixel has another part of it, and says nothing about a slope.
+  let seam = max(whole.x, whole.y) > most;
+  let blur = max(min(whole, vec2f(most)), vec2f(0.0001));
   var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare || blades || leaves), uv, blur);
   if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
   let to_eye = g.eye.xyz - in.world;
@@ -842,7 +847,7 @@ fn leaf(in: Lit) -> vec2f {
     let up = (rx * du.y + ry * dv.y) * sign(size);
     plain = normalize(plain + 0.8 * (out.x * right / max(length(right), 1e-20) + out.y * up / max(length(up), 1e-20)));
   }
-  let slope = (rx * dpdx(look.y) + ry * dpdy(look.y)) * sign(size);
+  let slope = (rx * dpdx(look.y) + ry * dpdy(look.y)) * select(sign(size), 0.0, seam);
   var n = normalize(max(abs(size), 1e-9) * plain - slope);
 
   var metal = in.surface.x;

@@ -227,3 +227,19 @@ fn lamps_from_strangers_cannot_break_a_picture() {
     }
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
+
+/// Parts are made before anybody sees how many there are.
+#[test]
+fn a_million_parts_do_not_fill_the_memory() {
+    let start = std::time::Instant::now();
+    for shape in ["turned 1 1 1 2 1 3 1 4 1 5 1 6 1 7 1 8 1 9 1 10 1 11 1 12 1 13 1 14 1 15 1 16", "rock 1 2 3", "sphere 1"] {
+        let part = format!(r#"{{ "shape": "{shape}", "copies": 100, "step": [1, 0, 0] }}"#);
+        let kind = format!(r#"{{ "body": "none", "parts": [{}] }}"#, vec![part; 3000].join(","));
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "a": {kind}, "b": {kind} }}, "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
+        );
+        let said = Game::parse(&json, "").unwrap_err().join("\n");
+        assert!(said.contains("up to 1000000 corners"), "{said}");
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

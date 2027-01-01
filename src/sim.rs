@@ -192,6 +192,15 @@ pub(crate) fn shape(text: &str) -> Option<SharedShape> {
         "cloth" => Some(SharedShape::cuboid(n[0] / 2.0, n[1] / 2.0, 0.02)),
         "sheet" => Some(SharedShape::cuboid(n[0] / 2.0, 0.02, n[1] / 2.0)),
         "ring" => Some(SharedShape::cylinder(0.1, n[0] + n[1] / 2.0)),
+        // Everything inside the cloth that one could wrap around it. Something too thin for that is a cylinder.
+        "turned" => {
+            let (high, wide) = n.as_chunks::<2>().0.iter().fold((0.0_f32, 0.0_f32), |(h, w), p| (h.max(p[1]), w.max(p[0])));
+            let whole = |s: &SharedShape| {
+                let half = s.compute_local_aabb().half_extents();
+                half.x > wide * 0.9 && half.y > high * 0.9 && half.z > wide * 0.9
+            };
+            points(&mesh::turned_body(&n)).filter(whole).or_else(|| Some(SharedShape::cylinder(high, wide)))
+        }
         _ => points(&mesh::shape(text).ok()?.vertices.iter().map(|v| v.at).collect::<Vec<_>>()),
     }
 }
@@ -1327,6 +1336,17 @@ mod tests {
         for i in 1..60 {
             let (x, y, z) = (0.3 * i as f32, 0.02 + i as f32 % 7.0, 1.0 + i as f32 % 5.0);
             assert!(shape(&format!("rock {x} {y} {z}")).is_some(), "rock {x} {y} {z}");
+        }
+        for turned in [
+            ".3 0 .5 .4 .2 1.2",
+            "0 0 .001 .0005 0 .001",
+            "500 0 500 .001",
+            "0 -250 .001 0 0 250",
+            "500 0 0 500",
+            "0 0 .5 0 .6 .4 .55 .4 .4 .05 0 .05",
+        ] {
+            let body = shape(&format!("turned {turned}")).expect(turned).compute_local_aabb();
+            assert!(body.half_extents().is_finite() && body.half_extents().min_element() > 0.0, "{turned}");
         }
         for sides in 3..=24 {
             for size in ["1 .02", "1 .5", ".1 6", "40 1"] {

@@ -52,7 +52,7 @@ const SMALL: f32 = 0.03;
 /// Up to here trees have sprigs. In shader.wgsl they have shrunk to nothing a little before.
 const LEAFY: f32 = 95.0;
 /// The number of their pattern, there and in `PATTERNS`.
-const LEAVES: f32 = 13.0;
+pub const LEAVES: f32 = 13.0;
 const TINY: f32 = 0.0008;
 /// How much further the second shadow map reaches than the first.
 const FURTHER: f32 = 8.0;
@@ -278,7 +278,7 @@ impl Shapes {
         let soft = game.kinds.iter().filter_map(|k| Some(k.soft.as_ref()?.points()));
         s.bones = figures().map(|f| f.bones()).chain(soft).max().map_or([0; 2], |wide| [wide, MOST_FIGURES + MOST_KINDS]);
         let holds = |k: &'_ Kind| k.figure.as_ref().map(|f| f.holds.to_vec()).or_else(|| Some(k.soft.as_ref()?.holds.clone()));
-        let all = game.kinds.iter().map(|k| (k.mesh(), holds(k)));
+        let all = game.kinds.iter().map(|k| (k.drawn(), holds(k)));
         let small = [mesh::shape("box 1 1 1"), mesh::shape("plane 1 1"), Ok(puffs::tuft(false)), Ok(puffs::tuft(true))];
         for (m, holds) in all.chain(small.into_iter().flatten().map(|m| (Cow::Owned(m), None))) {
             s.holds.extend(holds.into_iter().flatten());
