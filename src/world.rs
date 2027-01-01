@@ -658,7 +658,7 @@ impl Reader {
         wanted.sort_by_key(|w| plain.iter().position(|p| *p == w.0).unwrap_or(plain.len()));
         let mut moves = Vec::new();
         for (name, i) in &wanted {
-            let key = (path.to_string(), *i, ["walk", "run"].contains(name));
+            let key = (path.to_string(), *i, figure::steps(name));
             if !self.clips.contains_key(&key) {
                 let new = bones.clip(*i, key.2, &mut self.room);
                 let new = new.map_err(|e| self.say(&at, format!("{path}: the movement \"{}\": {e}", names[*i])));

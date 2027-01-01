@@ -275,7 +275,7 @@ fn stands(g: &Game, ticks: u32, act: bool) -> Vec<[f32; 3]> {
     if act {
         m.act(figure, figure.moves.len() - 1, true);
     }
-    (1..=ticks).for_each(|_| m.step(figure, 0.0, 0.0, None));
+    (1..=ticks).for_each(|_| m.step(figure, 0.0, [0.0; 2], None));
     figure.pose(&m, 0, None, &mut rows);
     let row = |v: [f32; 3], r: &[f32]| v[0] * r[0] + v[1] * r[1] + v[2] * r[2] + r[3];
     let part = |v, hold: &[u8; 8], n: usize, side: usize| {
@@ -350,7 +350,7 @@ fn a_short_press_does_not_make_a_figure_twitch() {
     let (figure, mut m, mut last) = (kind.figure.as_ref().unwrap(), Motion::new(0, 0.0, kind.figure.as_ref()), Vec::new());
     for tick in 1..60 {
         // Walks for 6 ticks, stands for 3, walks again for 2.
-        m.step(figure, 0.0, if (31..37).contains(&tick) || (40..42).contains(&tick) { 1.0 } else { 0.0 }, None);
+        m.step(figure, 0.0, [0.0, if (31..37).contains(&tick) || (40..42).contains(&tick) { 1.0 } else { 0.0 }], None);
         let mut now = Vec::new();
         figure.pose(&m, 0, None, &mut now);
         let far = now.iter().zip(&last).map(|(a, b): (&f32, &f32)| (a - b).abs()).fold(0.0, f32::max);
@@ -368,7 +368,7 @@ fn a_figure_walks_only_as_far_as_it_gets() {
     let sim = Sim::new(&game, 1, 0).unwrap();
     let speed = |ticks: u32| {
         (0..ticks).for_each(|_| sim.step(Keys::default()).unwrap());
-        sim.world().things.iter().map(|t| t.motion.speed).fold(0.0, f32::max)
+        sim.world().things.iter().map(|t| t.motion.went[0].hypot(t.motion.went[1])).fold(0.0, f32::max)
     };
     assert!((speed(10) - 2.0).abs() < 0.01);
     assert!(speed(60) < 0.01, "a wall is in the way");

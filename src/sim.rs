@@ -656,8 +656,8 @@ impl World {
                 let size = t.paint.unwrap_or(kind.paint).looks[3].max(0.01);
                 let flies = kind.body == Body::Character && !t.grounded;
                 let flies = flies.then_some(t.vel[1].abs() > game.gravity * 0.1);
-                let speed = if kind.body == Body::Character { t.motion.speed } else { libm::hypotf(t.vel[0], t.vel[2]) };
-                t.motion.step(figure, t.turn, speed / size, flies);
+                let went = if kind.body == Body::Character { t.motion.went } else { [t.vel[0], t.vel[2]] };
+                t.motion.step(figure, t.turn, went.map(|v| v / size), flies);
             }
         }
         self.look_around(game);
@@ -904,7 +904,7 @@ impl World {
         t.at = pose.translation.into();
         // Its own steps, not those of a lift, and none at a wall.
         let own = (pose.translation - from.translation) / DT - ride;
-        t.motion.speed = libm::hypotf(own.x, own.z);
+        t.motion.went = [own.x, own.z];
         let id = ground.map(|c| physics.colliders[c].user_data as u32);
         let lift = id.and_then(|id| self.find(id)).map_or(0.0, |n| self.things[n].vel[1].max(0.0));
         let mut presses = None;

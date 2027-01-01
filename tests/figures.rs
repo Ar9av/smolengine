@@ -67,8 +67,8 @@ fn who_waves_while_walking_walks_on() {
             if tick == 60 {
                 both.act(figure, which(name), false);
             }
-            plain.step(figure, 0.0, speed, None);
-            both.step(figure, 0.0, speed, None);
+            plain.step(figure, 0.0, [0.0, speed], None);
+            both.step(figure, 0.0, [0.0, speed], None);
             let now = bones(figure, &both);
             let far = now.iter().zip(&last).map(|(a, b)| apart(*a, *b)).fold(0.0, f32::max);
             assert!(far < 0.2, "{name}: something moves {far} in tick {tick}");
@@ -185,4 +185,56 @@ fn feet_find_steps_and_slopes() {
         assert!(tick > 160 || far < 0.1, "tick {tick}: the hips move {far}");
         last = Some(now);
     }
+}
+
+#[test]
+fn steps_fit_to_the_speed_and_the_direction() {
+    let open = |moves: &str| open(&format!(r#""wave": "Wave"{moves}"#), "", "").unwrap();
+    // How its bones stand in each tick when it goes like this.
+    let walk = |game: &Game, went: &dyn Fn(f32) -> [f32; 2]| {
+        let figure = game.kinds[game.kind("walker").unwrap()].figure.as_ref().unwrap();
+        let mut m = Motion::new(0, 0.0, Some(figure));
+        let one = |tick: u32| {
+            m.step(figure, 0.0, went(tick as f32 / 60.0), None);
+            bones(figure, &m)
+        };
+        (0..360).map(one).collect::<Vec<_>>()
+    };
+    let game = open("");
+    // Between walking and running there is no speed at which everything changes.
+    let all: Vec<_> = (10..50).map(|n| walk(&game, &|_| [0.0, n as f32 * 0.1])[90].clone()).collect();
+    let far = all.windows(2).map(|two| apart(two[0][HIPS], two[1][HIPS])).fold(0.0, f32::max);
+    assert!(far < 0.06, "{far}");
+    // Nothing jumps, also when it turns back at once.
+    for went in [
+        |t: f32| [0.0, t],
+        |t: f32| [(t * 2.0).sin() * 3.0, (t * 3.0).cos() * 3.0],
+        |t: f32| [0.0, if t < 2.0 { 2.0 } else { -2.0 }],
+    ] {
+        let all = walk(&game, &went);
+        for (tick, two) in all.windows(2).enumerate() {
+            let far =
+                [HIPS, CHEST, HEAD, HAND_R, FOOT_L, FOOT_R].map(|b| apart(two[0][b], two[1][b])).into_iter().fold(0.0, f32::max);
+            assert!(far < 0.25, "tick {tick}: {far}");
+        }
+    }
+    // The foot on the ground goes back as fast as the thing goes on, in any direction.
+    let slides = |game: &Game, went: [f32; 2]| {
+        let all = walk(game, &|_| went);
+        let low = all[120..].windows(2).filter_map(|two| {
+            let foot = if two[0][FOOT_L][1] < two[0][FOOT_R][1] { FOOT_L } else { FOOT_R };
+            let way = [0, 2].map(|i| (two[1][foot][i] - two[0][foot][i]) * 60.0);
+            ((two[1][foot][1] - two[0][foot][1]).abs() < 0.002).then_some((way[0] + went[0]).hypot(way[1] + went[1]))
+        });
+        let mut low: Vec<f32> = low.collect();
+        low.sort_by(f32::total_cmp);
+        low[low.len() / 2]
+    };
+    for went in [[0.0, 0.6], [0.0, 1.2], [0.0, 4.0], [1.0, 1.0], [1.2, 0.0], [-1.2, 0.0], [0.5, -1.0], [0.0, -1.2]] {
+        let (slides, speed) = (slides(&game, went), went[0].hypot(went[1]));
+        assert!(slides < speed * 0.35, "{went:?}: {slides}");
+    }
+    // Here somebody stands still while he goes to his left, so that one is used.
+    let own = open(r#", "back": "Walk", "left": "Idle", "right": "Walk""#);
+    assert!(slides(&own, [1.2, 0.0]) > 1.1 && slides(&own, [0.0, 1.2]) < 0.4);
 }
