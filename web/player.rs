@@ -261,7 +261,7 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
     }))
 }
 
-/// Works out the picture: where the globals, things, rectangles and bones are, then the first and the number of the
+/// Works out the picture: where the globals, things, rectangles, bones and lists of lights are, then the first and the number of the
 /// indices and things for each draw, three times the things: near shadows, far shadows, and in view. The last draws are
 /// see-through and have their things once: how many is said first, and how much they glow at the end.
 #[unsafe(no_mangle)]
@@ -282,7 +282,7 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
         let new = Picture::new(&l.game, &mut p.shapes, &l.sim.world(), (wide, high), &extra);
         let picture = p.picture.insert(new);
         let globals = [&raw const picture.globals as usize, size_of::<Globals>() / 4];
-        let mut out = [globals, at(&picture.things), at(&picture.rects), at(&picture.bones)].concat();
+        let mut out = [globals, at(&picture.things), at(&picture.rects), at(&picture.bones), at(&picture.cells)].concat();
         let clear = picture.clear.iter().map(|(mesh, which, _)| (mesh, *which..which + 1));
         // Smoke is drawn like what can be seen through, but all at once: 256 more tells them apart.
         let puffs =

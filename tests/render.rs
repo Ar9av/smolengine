@@ -496,3 +496,24 @@ fn smoke_is_soft_where_it_meets_a_wall() {
     let red = |p: &Picture| (40..60).map(|x| p.at(x as f32 / 100.0, 0.5)).map(|c| c[0] - c[1]).sum::<i32>() / 20;
     assert!(red(&real) + 5 < red(&toy), "{} {}", red(&toy), red(&real));
 }
+
+/// Each of them lights its own part of a wall, in its own color.
+#[test]
+fn many_lamps_shine_at_once() {
+    let kinds = r##""red": { "body": "none", "color": "#ff0000", "light": 1.6 }, "blue": { "body": "none", "color": "#0000ff", "light": 1.6 },
+        "back": { "shape": "box 40 40 1", "color": "#ffffff", "body": "none" }"##;
+    let lamp = |i: i32| {
+        let kind = if (i % 12 + i / 12) % 2 == 0 { "red" } else { "blue" };
+        format!(r#"{{ "kind": "{kind}", "at": [{}, {}, 0.6] }}, "#, f64::from(i % 12) * 1.2 - 6.6, f64::from(i / 12) * 1.2 - 3.0)
+    };
+    let things = (0..72).map(lamp).collect::<String>() + r#"{ "kind": "back", "at": [0, 0, -0.5] }"#;
+    for style in ["toy", "real"] {
+        let look_ = format!(r##", "sky": "#000000", "sunlight": "#000000", "style": "{style}""##);
+        let Some(p) = look(&game(&look_, kinds, &things, ""), &Extra::default()) else { return };
+        for (x, y, is_red) in [(0, 0, true), (11, 0, false), (0, 5, false), (11, 5, true), (5, 2, false)] {
+            let (x, y) = (x as f32 * 1.2 - 6.6, y as f32 * 1.2 - 3.0);
+            let [r, _, b] = p.at(0.5 + x / 14.72, 0.5 - y / 8.28);
+            assert!(r.max(b) > 120 && (r > b + 60) == is_red && (b > r + 60) != is_red, "{style}, at {x} {y}: {r} {b}");
+        }
+    }
+}

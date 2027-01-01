@@ -30,8 +30,12 @@ pub const SHADOW_SIZE: u32 = 2048;
 pub const LAMP_SIZE: u32 = 512;
 /// Lamps that throw shadows at the same time: as many lines as fit beside the map of the sun.
 const MOST_SHADY: usize = (SHADOW_SIZE / LAMP_SIZE) as usize;
-/// ponytail: only the lights nearest to the camera's target shine. More would need a list per part of the screen.
-const MOST_LIGHTS: usize = 16;
+/// Lights that shine at once: as many as fit into 16 KB with the rest of the globals, which is all that some browsers take.
+const MOST_LIGHTS: usize = 200;
+/// How many parts the world is cut into each way to know which lights reach each, before they come again. As in shader.wgsl.
+const CELL: [usize; 3] = [32, 8, 32];
+/// How large the picture is that holds them: first where the list of each part begins, then the lists.
+pub const CELLS: (u32, u32) = (256, 128);
 /// How close the feet of a figure must be to find steps and slopes.
 const WALKS: f32 = 30.0;
 /// Names on the screen at once. More could not be read, and would need a very large buffer.
@@ -407,6 +411,8 @@ pub struct Picture {
     pub things: Vec<f32>,
     /// Three times four numbers for each bone, in lines as wide as `Shapes::bones` says: one for each figure.
     pub bones: Vec<f32>,
+    /// Lines of `CELLS`: which lights reach each part of the world. Nothing when no light shines.
+    pub cells: Vec<[u8; 4]>,
     /// Which mesh to draw, and for which of the things.
     pub draws: Vec<(usize, Range<u32>)>,
     /// The parts of each that are in the shadows around the player, in those of far away things, and in view.
@@ -444,7 +450,7 @@ impl Picture {
         }
 
         let water = puffs::under(game, w, eye, &shapes.half);
-        let mut globals = globals(game, w, now, near_eye, near_target, near_view, middle, shapes);
+        let (mut globals, cells) = globals(game, w, now, near_eye, near_target, near_view, middle, shapes);
         if let Some([r, g, b]) = water {
             let day = w.show.scene(game, 1, now).into_iter().fold(0.0, f32::max);
             globals.sky[..3].copy_from_slice(&[r, g, b].map(|c| c * (0.25 + 0.6 * day)));
@@ -734,7 +740,19 @@ impl Picture {
         let place = |[left, top, a, b, c, d, e, f, g, h]: &[f32; 10]| {
             [left * x - 1.0, 1.0 - top * y, x, -y, *a, *b, *c, *d, *e, *f, *g, *h]
         };
-        Self { globals, things, bones, draws, parts, grass, lamps, clear, puffs, rects: flat.rects.iter().map(place).collect() }
+        Self {
+            globals,
+            things,
+            bones,
+            cells,
+            draws,
+            parts,
+            grass,
+            lamps,
+            clear,
+            puffs,
+            rects: flat.rects.iter().map(place).collect(),
+        }
     }
 }
 
@@ -772,7 +790,6 @@ pub struct Globals {
     /// The last number says how many of the lights shine.
     pub sky: [f32; 4],
     pub sunlight: [f32; 4],
-    pub lights: [[f32; 8]; MOST_LIGHTS],
     /// 1 for the real style, and how far from a corner it is darker.
     pub look: [f32; 4],
     /// How wide each texture is in the world.
@@ -783,13 +800,79 @@ pub struct Globals {
     /// The same as `sun_view`, for a much larger part of the world. Only where the third number of `look` is 1.
     pub sun_far: [f32; 16],
     /// How high the lowest ground is, and how fast the fog gets thinner above it. 0 is no more fog there than elsewhere.
+    /// Then how many of the parts of `cells` are on one unit.
     pub valley: [f32; 4],
     pub woods: [[f32; 12]; WOODS],
+    /// Last, as web/player.js knows where `look` is.
+    pub lights: [[f32; 8]; MOST_LIGHTS],
+}
+
+/// Which lights reach each part of the world, and how many of these parts are on one unit. Parts that are too far away from each
+/// other for the same light have the same place in the picture, so each light is in the list of every part that it reaches, and
+/// none has to be left out.
+fn cells(lights: &[[f32; 8]]) -> (f32, Vec<[u8; 4]>) {
+    if lights.is_empty() {
+        return Default::default();
+    }
+    // To look at a few everywhere is faster: then all of the world is one part.
+    let few = lights.len() <= 4;
+    let size = (lights.iter().map(|l| l[3]).sum::<f32>() / lights.len() as f32 / 3.0).max(0.5);
+    let mut lists = vec![Vec::new(); if few { 1 } else { CELL.iter().product() }];
+    for (n, l) in lights.iter().enumerate() {
+        if few {
+            lists[0].push(n as u8);
+            continue;
+        }
+        let reach = l[3] + 0.01;
+        // How far the nearest of all parts with each number is, squared.
+        let [x, y, z] = [0, 1, 2].map(|k| {
+            let mut far = [f32::MAX; 32];
+            for i in ((l[k] - reach) / size).floor() as i32..=((l[k] + reach) / size).floor() as i32 {
+                let out = (i as f32 * size - l[k]).max(l[k] - (i as f32 + 1.0) * size).max(0.0);
+                let far = &mut far[i.rem_euclid(CELL[k] as i32) as usize];
+                *far = far.min(out * out);
+            }
+            far
+        });
+        for (i, z) in z.iter().enumerate() {
+            for (k, y) in y[..CELL[1]].iter().enumerate().filter(|y| z + y.1 <= reach * reach) {
+                let row = lists[(i * CELL[1] + k) * CELL[0]..].iter_mut();
+                row.zip(&x).filter(|(_, x)| *x + y + z <= reach * reach).for_each(|(list, _)| list.push(n as u8));
+            }
+        }
+    }
+    let mut all = vec![[0; 4]; lists.len()];
+    let add = |all: &mut Vec<[u8; 4]>, list: &[u8]| {
+        all.extend(list.chunks(4).map(|c| [0, 1, 2, 3].map(|i| c.get(i).copied().unwrap_or(0))));
+        all.len() - list.len().div_ceil(4)
+    };
+    let every: Vec<u8> = (0..lights.len() as u8).collect();
+    let first = add(&mut all, &every);
+    let mut last = (&every, first);
+    for (i, list) in lists.iter().enumerate().filter(|l| !l.1.is_empty()) {
+        // Neighbors often have the same lights. When there is no more room, all lights are right too, but take longer.
+        if list != last.0 {
+            let room = all.len() + list.len().div_ceil(4) <= (CELLS.0 * CELLS.1) as usize;
+            last = if room { (list, add(&mut all, list)) } else { (&every, first) };
+        }
+        all[i] = [last.1 as u8, (last.1 >> 8) as u8, last.0.len() as u8, 0];
+    }
+    all.resize(all.len().next_multiple_of(CELLS.0 as usize), [0; 4]);
+    (if few { 0.0 } else { 1.0 / size }, all)
 }
 
 /// `eye` and `target` are seen from `middle`, as is everything in the globals.
 #[allow(clippy::too_many_arguments)]
-fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4, middle: Vec3, shapes: &Shapes) -> Globals {
+fn globals(
+    game: &Game,
+    w: &World,
+    now: u32,
+    eye: Vec3,
+    target: Vec3,
+    view: Mat4,
+    middle: Vec3,
+    shapes: &Shapes,
+) -> (Globals, Vec<[u8; 4]>) {
     let bounce = shapes.bounce.as_ref();
     let four = |v: Vec3, last: f32| [v.x, v.y, v.z, last];
     let sun = Vec3::from(game.look.sun).normalize();
@@ -826,38 +909,52 @@ fn globals(game: &Game, w: &World, now: u32, eye: Vec3, target: Vec3, view: Mat4
     let mut shining = w.of(game, |k| k.paint.looks[1] > 0.0);
     shining.extend(w.things.awake().map(|i| &w.things[i]).filter(|t| t.alive && game.kinds[t.kind].paint.looks[1] <= 0.0));
     shining.retain(|t| paint(game, t).looks[1] > 0.0);
-    shining.sort_by(|a, b| {
-        let far = |at: [f32; 3]| (Vec3::from(at) - middle - target).length_squared();
-        far(a.at).total_cmp(&far(b.at)).then(a.id.cmp(&b.id))
-    });
+    let far = |t: &Thing| (Vec3::from(t.at) - middle - target).length();
+    shining.sort_by(|a, b| far(a).total_cmp(&far(b)).then(a.id.cmp(&b.id)));
+    let shady: Vec<&Thing> = shining.iter().filter(|t| game.kinds[t.kind].shadows).take(MOST_SHADY + 1).copied().collect();
+    // What is left out must have faded before, or one would see it come and go. Those that are equally far away are not all dark:
+    // each counts as a little further away, by a number of its own.
+    let fades = |far: f32, end: f32, over: f32| ((end - far) / (end * over).max(1e-6)).clamp(0.0, 1.0);
+    let last = |t: &Thing| (far(t) + 1.0) * (1.0 + 0.25 * ((t.id % 1024) as f32 * 0.618_034).fract());
+    let mut end = f32::MAX;
+    if shining.len() > MOST_LIGHTS {
+        let sides = Seen::new(eye, view, [Mat4::IDENTITY; 2]).sides;
+        shining.retain(|t| sides.iter().all(|s| s.dot((lamp_at(game, t) - middle).extend(1.0)) > -paint(game, t).looks[1]));
+        let mut all: Vec<f32> = shining.iter().map(|t| last(t)).collect();
+        all.sort_by(f32::total_cmp);
+        end = all.get(MOST_LIGHTS).copied().unwrap_or(end);
+        shining.retain(|t| last(t) < end);
+    }
     let mut lights = [[0.0; 8]; MOST_LIGHTS];
-    let mut lines = 1..=MOST_SHADY;
     for (to, t) in lights.iter_mut().zip(&shining) {
         let p = paint(game, t);
         let [_, reach, bright, ..] = p.looks;
         let at = lamp_at(game, t) - middle;
-        let [r, g, b] = linear(p.color).map(|c| c * bright);
-        let line = Some(t).filter(|t| game.kinds[t.kind].shadows).and_then(|_| lines.next()).unwrap_or(0);
-        *to = [at.x, at.y, at.z, reach, r, g, b, line as f32];
+        let [r, g, b] = linear(p.color).map(|c| c * bright * fades(last(t), end, 0.2));
+        let whole = fades(far(t), shady.get(MOST_SHADY).map_or(f32::MAX, |t| far(t)), 0.1);
+        let line = shady[..shady.len().min(MOST_SHADY)].iter().position(|s| s.id == t.id).filter(|_| whole > 0.001);
+        *to = [at.x, at.y, at.z, reach, r, g, b, line.map_or(0.0, |l| l as f32 + 2.0 - whole)];
     }
-    Globals {
+    let (each, cells) = cells(&lights[..shining.len()]);
+    let all = Globals {
         view: view.to_cols_array(),
         back: view.inverse().to_cols_array(),
         sun_view: sun_view.to_cols_array(),
         eye: four(eye, w.show.scene(game, 2, now)[0]),
         sun: four(sun, texel),
-        sky: four(w.show.scene(game, 0, now).into(), shining.len().min(MOST_LIGHTS) as f32),
+        sky: four(w.show.scene(game, 0, now).into(), shining.len() as f32),
         // Starts again after some hours, before the steps between two seconds get too large.
         sunlight: four(w.show.scene(game, 1, now).into(), (now % 1_000_000) as f32 / 60.0),
-        lights,
         look: [f32::from(u8::from(game.look.real)), (eye - target).length() * 0.1, f32::from(u8::from(hills)), 0.0],
         tiles: std::array::from_fn(|i| game.textures.get(i).map_or(1.0, |t| t.size)),
         low: bounce.map_or([0.0; 4], |b| four(b.low - middle, 1.0 / b.step)),
         points: bounce.map_or([1.0; 4], |b| four(Vec3::from(b.points.map(|n| n as f32)), 0.0)),
         sun_far: if hills { around(reach * FURTHER).0 } else { sun_view }.to_cols_array(),
-        valley: [valley[0], valley[1], 0.0, 0.0],
+        valley: [valley[0], valley[1], each, 0.0],
         woods,
-    }
+        lights,
+    };
+    (all, cells)
 }
 
 /// How long a bar is, in dots.
@@ -1131,5 +1228,82 @@ fn labels(game: &Game, mut all: Vec<&Thing>, target: Vec3, view: Mat4, (wide, hi
         flat.frame([left, top, right - left, bottom - top], 0.0, color);
         let line = 11.0 * flat.dot;
         flat.plate(left.max(2.0 * flat.dot), (top - line).clamp(2.0 * flat.dot, high - line), &kind.name, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::play::Keys;
+    use crate::sim::Sim;
+    use std::rc::Rc;
+
+    /// As the shader finds them: the lights in the list for a place.
+    fn listed(each: f32, all: &[[u8; 4]], at: [f32; 3]) -> Vec<usize> {
+        let [x, y, z] = [0, 1, 2].map(|k| (at[k] * each).floor() as i32 as usize & (CELL[k] - 1));
+        let [low, high, many, _] = all[x + y * 32 + z * 256].map(usize::from);
+        (0..many).map(|n| all[low + high * 256 + n / 4][n % 4].into()).collect()
+    }
+
+    #[test]
+    fn every_place_knows_the_lights_that_reach_it() {
+        let dice = |n: u32| (hash(&n.to_le_bytes()) >> 20 & 0xffff) as f32 / 65536.0;
+        // A few, many small ones, large and small ones far apart, and so many large ones that not all lists fit.
+        for (many, wide, reach) in [(3, 20.0, 9.0), (200, 60.0, 6.0), (90, 900.0, 100.0), (200, 150.0, 60.0), (200, 1e7, 0.01)] {
+            let light = |n: u32| {
+                let [x, y, z, r] = [0, 1, 2, 3].map(|k| dice(n * 4 + k));
+                [(x - 0.5) * wide, (y - 0.5) * 20.0, (z - 0.5) * wide, r * reach, 1.0, 1.0, 1.0, 0.0]
+            };
+            let lights: Vec<[f32; 8]> = (0..many).map(light).collect();
+            let (each, all) = cells(&lights);
+            assert!(all.len() <= (CELLS.0 * CELLS.1) as usize && all.len().is_multiple_of(256), "{}", all.len());
+            for (n, l) in lights.iter().enumerate() {
+                for k in 0..40 {
+                    let [x, y, z] = [0, 1, 2].map(|i| dice(n as u32 * 200 + k * 3 + i + 9999) * 2.0 - 1.0);
+                    let at = Vec3::new(l[0], l[1], l[2]) + Vec3::new(x, y, z).normalize() * l[3] * 0.999;
+                    let mut found = listed(each, &all, at.into());
+                    assert!(found.contains(&n), "light {n} of {many} is missing at {at}");
+                    let all = found.len();
+                    found.dedup();
+                    assert!(found.len() == all, "none counts twice");
+                }
+            }
+        }
+        assert!(cells(&[]).1.is_empty());
+    }
+
+    /// Who walks past more lamps than can shine sees none of them, and no shadow, come or go at once.
+    #[test]
+    fn lamps_fade_before_they_are_left_out() {
+        let lamp = |i: i32| format!(r#", {{ "kind": "lamp", "at": [{}, 1, {}] }}"#, (i % 30 - 15) * 5, i / -30 * 5);
+        let json = format!(
+            r##"{{ "smolengine": 1, "name": "T", "look": {{ "camera": [0, 300, 200], "follow": "me" }},
+            "kinds": {{ "me": {{ "body": "none" }}, "lamp": {{ "body": "none", "color": "#ffffff", "light": 9, "shadows": true }} }},
+            "levels": {{ "a": [ {{ "kind": "me", "at": [0, 1, 0] }} {} ] }} }}"##,
+            (0..600).map(lamp).collect::<String>()
+        );
+        let game = Rc::new(Game::parse(&json, "fn me_tick(g, me) { me.vx = 3.0; me.vz = -2.0; }").unwrap());
+        let (sim, mut shapes) = (Sim::new(&game, 1, 0).unwrap(), Shapes::new(&game));
+        // How bright each lamp is, and how much of its shadow there is, by where it stands.
+        let mut see = || {
+            sim.step(Keys::default()).unwrap();
+            let g = Picture::new(&game, &mut shapes, &sim.world(), (320, 180), &Extra::default()).globals;
+            let shade = |l: &[f32; 8]| if l[7] == 0.0 { 0.0 } else { 1.0 - l[7].fract() };
+            let all = g.lights[..g.sky[3] as usize].iter().map(|l| ([l[0], l[2]].map(|n| n.round() as i32), [l[4], shade(l)]));
+            all.collect::<BTreeMap<_, _>>()
+        };
+        let mut before = see();
+        let (mut least, mut most) = (1.0f32, 0.0f32);
+        for tick in 0..240 {
+            let now = see();
+            assert!(now.len() == MOST_LIGHTS, "{}", now.len());
+            for at in now.keys().chain(before.keys()) {
+                let [a, b] = [&before, &now].map(|all| all.get(at).copied().unwrap_or_default());
+                assert!((a[0] - b[0]).abs() < 0.12 && (a[1] - b[1]).abs() < 0.25, "tick {tick}, {at:?}: {a:?} {b:?}");
+                (least, most) = (least.min(b[0]), most.max(b[0]));
+            }
+            before = now;
+        }
+        assert!(least < 0.1 && most == 1.0, "{least} {most}");
     }
 }

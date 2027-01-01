@@ -1,6 +1,7 @@
 // Every shader of the engine. The set is fixed and built before the first frame, so none can compile during play.
 
-struct Light { at: vec3f, reach: f32, color: vec3f, line: f32 } // the color holds how bright it is; line: 1 more than that of its shadows, or 0
+// The color holds how bright it is. line: 1 more than that of its shadows, or 0, and after the point how much these have faded.
+struct Light { at: vec3f, reach: f32, color: vec3f, line: f32 }
 
 struct Globals {
   view: mat4x4f,
@@ -10,14 +11,14 @@ struct Globals {
   sun: vec4f,         // toward the sun; w: size of a shadow texel in the world
   sky: vec4f,         // w: number of lights
   sunlight: vec4f,    // w: seconds, for what moves by itself
-  lights: array<Light, 16>,
   look: vec4f,         // 1 for the real style, how far a corner darkens, 1 with a second shadow map, 1 under water
   tiles: array<vec4f, 4>, // how wide each texture is in the world, 0 where the model says what goes where
   low: vec4f,         // the first point that saw light bounce; w: how many there are on one unit, 0 for none
   points: vec4f,      // how many there are each way
   sun_far: mat4x4f,   // the second shadow map, for what is further away
-  valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there
+  valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there; then how many cells of `cells` are on one unit
   woods: array<Wood, 4>,
+  lights: array<Light, 200>,
 }
 
 // Plants that are not drawn far away: their color, and how much of them one sees from the side on one unit of ground; from where
@@ -37,6 +38,7 @@ struct Wood { color: vec4f, area: vec4f, high: vec4f }
 @group(0) @binding(11) var heights: texture_2d_array<f32>; // from src/land.rs: one layer for each kind of hills
 @group(0) @binding(12) var slopes: texture_2d_array<f32>;  // which way a cell faces, how open to the sky it is, hollow or ridge
 @group(0) @binding(10) var bones: texture_2d<f32>;  // from src/figure.rs: three rows of numbers for each bone, one line for each figure
+@group(0) @binding(13) var cells: texture_2d<u32>;  // from `cells` in src/picture.rs: which lights reach each part of the world
 
 const PI = 3.14159265;
 const LEAVES = 13.0; // their number in PATTERNS of src/world.rs
@@ -346,7 +348,7 @@ fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
 
 // How much of the light of a lamp comes here. `many` places are asked, turned by `first`.
 fn lamplit(i: i32, world: vec3f, normal: vec3f, first: f32, many: i32) -> f32 {
-  let line = g.lights[i].line;
+  let line = floor(g.lights[i].line);
   if (line < 0.5) { return 1.0; }
   let far = length(world - g.lights[i].at);
   // Away from the surface by about a texel, which is wider further away.
@@ -366,7 +368,7 @@ fn lamplit(i: i32, world: vec3f, normal: vec3f, first: f32, many: i32) -> f32 {
     sum += textureSampleCompareLevel(shadow_map, shadow_sampler, (corner + spot) / size, near);
     turn = vec2f(turn.x * -0.737369 - turn.y * 0.675490, turn.x * 0.675490 - turn.y * 0.737369);
   }
-  return sum / f32(many);
+  return mix(sum / f32(many), 1.0, fract(g.lights[i].line));
 }
 
 // Light from one direction on a surface, by the usual GGX model.
@@ -633,6 +635,19 @@ fn soft(at: vec3f, n: vec3f) -> vec4f {
   return vec4f(around * max(here.a, 0.12) + here.rgb * g.sunlight.rgb * 5.5 / PI, here.a);
 }
 
+// The lights that reach a place: where their list begins in `cells`, and how many there are. The world is cut into cells that come
+// again after 32, and after 8 upward: no light is too far away for its list, as it is dark there.
+fn close_by(at: vec3f) -> vec2i {
+  if (g.sky.w == 0.0) { return vec2i(0); }
+  let cell = vec3i(floor(at * g.valley.z)) & vec3i(31, 7, 31);
+  let head = vec4i(textureLoad(cells, vec2i(cell.x + cell.y * 32, cell.z), 0));
+  return vec2i(head.x + head.y * 256, head.z);
+}
+fn listed(list: vec2i, n: i32) -> i32 {
+  let at = list.x + (n >> 2u);
+  return i32(textureLoad(cells, vec2i(at & 255, at >> 8u), 0)[n & 3]);
+}
+
 // How bright a lamp is at a place.
 fn lamp(i: i32, far: f32) -> vec3f {
   let fade = clamp(1.0 - far / g.lights[i].reach, 0.0, 1.0);
@@ -677,7 +692,9 @@ fn foggy(way: vec3f) -> f32 {
   let p = g.sun_view * vec4f(in.world + n * g.sun.w * 3.0, 1.0);
   let sun = textureSampleCompareLevel(shadow_map, shadow_sampler, vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * half_map(), p.z);
   var light = max(dot(n, g.sun.xyz), 0.0) * sun * g.sunlight.rgb * 5.5 / PI;
-  for (var i = 0; i < i32(g.sky.w); i++) {
+  let close = close_by(in.world);
+  for (var k = 0; k < close.y; k++) {
+    let i = listed(close, k);
     let to = g.lights[i].at - in.world;
     let far = length(to);
     let here = lamp(i, far);
@@ -876,7 +893,9 @@ fn leaf(in: Lit) -> vec2f {
   // Leaves let some of the light through that comes from behind them.
   if (leaves || (blades && g.look.x > 0.5)) { light += color * vec3f(1.1, 1.2, 0.5) * g.sunlight.rgb * 0.8 * pow(max(dot(-v, g.sun.xyz), 0.0), 3.0); }
   var lamps = vec3f(0.0);
-  for (var i = 0; i < i32(g.sky.w); i++) {
+  let close = close_by(in.world);
+  for (var k = 0; k < close.y; k++) {
+    let i = listed(close, k);
     let to = g.lights[i].at - in.world;
     let far = length(to);
     let here = lamp(i, far);
@@ -957,7 +976,11 @@ struct Puff {
   let turned = vec2f(uv.x * spin.x - uv.y * spin.y, uv.x * spin.y + uv.y * spin.x) * t.surface.zw;
   let world = t.place.xyz + right * turned.x + up * turned.y;
   var light = g.sky.rgb * 0.5 + g.sunlight.rgb * mix(0.55, 0.9, g.look.x);
-  for (var i = 0; i < i32(g.sky.w); i++) { light += lamp(i, length(g.lights[i].at - t.place.xyz)) * 0.3; }
+  let close = close_by(t.place.xyz);
+  for (var k = 0; k < close.y; k++) {
+    let i = listed(close, k);
+    light += lamp(i, length(g.lights[i].at - t.place.xyz)) * 0.3;
+  }
   var color = t.color.rgb * light;
   var air = sky(-to);
   if (g.look.x > 0.5) {

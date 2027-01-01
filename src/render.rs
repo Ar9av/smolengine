@@ -3,8 +3,8 @@
 
 use crate::bounce::Bounce;
 use crate::land::Maps;
+use crate::picture::{CELLS, Globals, LAMP_SIZE, Picture, SHADOW_SIZE, Shapes};
 pub use crate::picture::{Extra, button_at, camera};
-use crate::picture::{Globals, LAMP_SIZE, Picture, SHADOW_SIZE, Shapes};
 use crate::sim::World;
 use crate::texture::Layers;
 use crate::world::Game;
@@ -87,6 +87,8 @@ pub struct Renderer {
     holds: Buffer,
     /// How the bones of all figures stand in this picture.
     bones: Texture,
+    /// Which lights reach each part of the world.
+    cells: Texture,
     /// The heights and the slopes of all hills.
     ground: [TextureView; 2],
     indices: Buffer,
@@ -388,6 +390,8 @@ impl Renderer {
             ..linear
         });
         let bones = bones(&device, [0; 2]);
+        let cells =
+            texture(&device, CELLS, TextureFormat::Rgba8Uint, 1, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
         let ground = ground(&device, &queue, &Maps::default());
         let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe];
         let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &ground[0]);
@@ -398,6 +402,7 @@ impl Renderer {
             corners: empty(BufferUsages::VERTEX),
             holds: empty(BufferUsages::VERTEX),
             bones,
+            cells,
             ground,
             indices: empty(BufferUsages::INDEX),
             things: empty(BufferUsages::VERTEX),
@@ -504,10 +509,12 @@ impl Renderer {
         // What all surfaces need for their light.
         let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
         let bones = self.bones.create_view(&Default::default());
+        let cells = self.cells.create_view(&Default::default());
         let [heights, slopes] = self.ground.each_ref().map(BindingResource::TextureView);
         let lit = [
             (11, heights),
             (12, slopes),
+            (13, BindingResource::TextureView(&cells)),
             (0, self.globals.as_entire_binding()),
             (10, BindingResource::TextureView(&bones)),
             (1, BindingResource::TextureView(&self.shadow)),
@@ -517,7 +524,7 @@ impl Renderer {
             (8, BindingResource::TextureView(&self.bounces.1)),
             (6, relief),
         ];
-        let lit_simply = lit[..9].to_vec();
+        let lit_simply = lit[..10].to_vec();
         self.canvas = Some(Canvas {
             size,
             light_many: make(size, LIGHT, SAMPLES, TextureUsages::empty()),
@@ -540,7 +547,11 @@ impl Renderer {
             to_puffs: group(
                 d,
                 &self.puff_pipe,
-                &[(0, self.globals.as_entire_binding()), (4, BindingResource::TextureView(&deep))],
+                &[
+                    (0, self.globals.as_entire_binding()),
+                    (4, BindingResource::TextureView(&deep)),
+                    (13, BindingResource::TextureView(&cells)),
+                ],
             ),
             to_corners: group(d, &self.smooth_pipe, &[(3, BindingResource::TextureView(&noisy))]),
             thing_groups: [&self.thing_pipe, &self.hide_pipe, &self.clear_pipe].map(|pipe| {
@@ -600,6 +611,11 @@ impl Renderer {
             let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide * 48), rows_per_image: None };
             let size = Extent3d { width: wide * 3, height: p.bones.len() as u32 / (wide * 12), depth_or_array_layers: 1 };
             self.queue.write_texture(self.bones.as_image_copy(), bytemuck::cast_slice(&p.bones), layout, size);
+        }
+        if !p.cells.is_empty() {
+            let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(CELLS.0 * 4), rows_per_image: None };
+            let size = Extent3d { width: CELLS.0, height: p.cells.len() as u32 / CELLS.0, depth_or_array_layers: 1 };
+            self.queue.write_texture(self.cells.as_image_copy(), p.cells.as_flattened(), layout, size);
         }
         if self.rects.size() < p.rects.len() as u64 * 48 {
             self.rects = buffer(&self.device, p.rects.len() * 96, BufferUsages::VERTEX);
