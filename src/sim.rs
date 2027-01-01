@@ -1308,9 +1308,14 @@ impl Sim {
             }
             from = i + 1;
         }
+        let clock = || s.clock.get().map_or(0.0, |now| now());
+        let began = clock();
         let was = s.world.borrow_mut().advance(&s.game, &s.shapes);
+        let moved = clock();
         self.rules.look(|| "movement".into());
+        let touched = clock();
         let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, |kind| self.rules.has(kind, 2), false);
+        s.physics.set(s.physics.get() + moved - began + clock() - touched);
         for (a, b) in pairs {
             if alive(a) && alive(b) {
                 self.rules.call(2, a, Some(b))?;

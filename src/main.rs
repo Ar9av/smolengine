@@ -7,7 +7,7 @@ use smolengine::net;
 use smolengine::pack;
 use smolengine::run::{Play, Report, check_game, play};
 use smolengine::vary;
-use smolengine::why::why;
+use smolengine::why::{cost, why};
 use smolengine::world::{Game, plain, unknown};
 #[cfg(not(target_env = "musl"))]
 use smolengine::{
@@ -67,6 +67,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --labels               film with a box and a name around everything
       --feel                 how late each key is seen, and what happens without sound or effect
       --why score            which rule changed this, and when; also --why player.vy
+      --cost                 how many script steps each rule takes, and how many things there are
       --vary player.jump=1.2,1.6
                              play with each value and compare; more than one tries all combinations
 
@@ -78,8 +79,8 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --from \"hold up 2s\"   press this first; also --level and --seed
 
   smolengine run <folder>                 play it in a window; --level cave starts there, --fresh forgets what was saved
-      It reloads when you save. F1 shows names, F2 changes the level with the mouse, F5 starts again,
-      P pauses, M turns the sound off.
+      It reloads when you save. F1 shows names, F2 changes the level with the mouse, F3 shows where the time
+      goes, F5 starts again, P pauses, M turns the sound off.
 
   smolengine run <folder> --host          wait for a second player: a browser, a phone, or the next line
   smolengine join <address>               be the second player there; the game comes from the other computer
@@ -487,7 +488,7 @@ fn options<'a>(args: &'a [String], known: &[&str]) -> Result<Typed<'a>, Vec<Stri
         match a.strip_prefix("--") {
             None => words.push(a.as_str()),
             Some(name) if !known.contains(&name) => return Err(vec![unknown("option", name, known.iter().copied())]),
-            Some(name @ ("labels" | "feel")) => flags.push((name, String::new())),
+            Some(name @ ("labels" | "feel" | "cost")) => flags.push((name, String::new())),
             Some(name) => {
                 let value = args.next().filter(|v| !v.starts_with("--"));
                 flags.push((name, value.ok_or_else(|| vec![format!("--{name} needs a value")])?.clone()));
@@ -543,9 +544,11 @@ fn run_find(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
 }
 
 fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
-    let (words, flags) =
-        options(args, &["until", "while", "expect", "level", "seed", "ticks", "film", "at", "labels", "feel", "why", "vary"])?;
-    let (mut film, mut to, mut felt) = (Film::default(), None, false);
+    let (words, flags) = options(
+        args,
+        &["until", "while", "expect", "level", "seed", "ticks", "film", "at", "labels", "feel", "cost", "why", "vary"],
+    )?;
+    let (mut film, mut to, mut felt, mut costs) = (Film::default(), None, false, false);
     let (mut asked, mut changes) = (Vec::new(), Vec::new());
     let [folder, what @ ..] = &words[..] else { return Err(vec!["which folder? smolengine play <folder>".into()]) };
     let files = read(folder)?;
@@ -577,6 +580,7 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
         match name {
             "labels" => film.labels = true,
             "feel" => felt = true,
+            "cost" => costs = true,
             "why" => asked.push(value),
             "vary" => changes.push(vary::parse(&value).map_err(|e| vec![format!("--vary {e}")])?),
             "until" => one.until.push(value),
@@ -596,8 +600,8 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
         }
     }
     if !changes.is_empty() {
-        if felt || to.is_some() || !asked.is_empty() {
-            return Err(vec!["--vary only compares: ask for a film, --why or --feel with the values you choose".into()]);
+        if felt || costs || to.is_some() || !asked.is_empty() {
+            return Err(vec!["--vary only compares: ask for a film, --why, --cost or --feel with the values you choose".into()]);
         }
         let table = vary::vary(&files.game, &files.rules, &|path| asset(folder, path), &one, &changes)?;
         say!(out, "{table}");
@@ -615,6 +619,9 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
     }
     for text in &asked {
         r.story.extend(why(&game, &one, r.ticks, text)?);
+    }
+    if costs {
+        r.story.extend(cost(&game, &one, r.ticks)?);
     }
     match &to {
         Some(to) => match filmed(&game, &one, &r, &film) {

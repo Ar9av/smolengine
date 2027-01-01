@@ -87,3 +87,5 @@ Shots are only seen: rules cannot read them, and the game goes on meanwhile, so 
 `smolengine play <folder> win --vary "player.jump=1.2,1.6" --vary "gravity=15,20"` plays every combination at once and compares how each ends. It takes fields and settings of a kind (`player.speed`, `coin.glow`), `game` fields, `look.fog`, `gravity` and `seed`, and changes no file. Try several seeds when the rules use `random()`.
 
 `--why score` says which rule changed something, when, and with what: `tick 15: coin_touch with player at (-0.67, 0.81, 0): from 0 to 1`. It takes any question: `--why player.vy`, `--why "count(\"bat\")"`. `movement` means speed, gravity and walls.
+
+`--cost` says which rules are expensive: how often each ran, its script steps in all and in its worst tick, and how much of `budget.script` that is. Most often a loop over `all("bat")` in a rule that every bat has costs the most: do it in one rule of one thing, or only when `every(0.2)`. While a person plays, F3 shows the time that rules, physics and the picture take.

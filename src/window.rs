@@ -7,7 +7,8 @@ use crate::render::{Extra, Renderer, button_at, instance, open};
 use crate::sim::{Event, What, World};
 use crate::speaker;
 use crate::world::{Game, plain};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wgpu::CurrentSurfaceTexture::{Lost, Occluded, Outdated, Suboptimal, Success, Timeout, Validation};
 use winit::application::ApplicationHandler;
@@ -45,10 +46,50 @@ struct Screen {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
+    /// Seconds that the last picture took, without waiting for the screen.
+    took: f64,
 }
 
 /// The moment of the game, the size, whether there are labels, and how long the alarm is: it comes without a tick.
-type Drawn = (u32, (u32, u32), bool, usize);
+/// Last, where the time goes, if somebody wants to know.
+type Drawn = (u32, (u32, u32), bool, usize, String);
+
+/// Seconds since the first call.
+fn clock() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// Where the time of the last seconds went.
+#[derive(Default)]
+struct Times {
+    /// From one picture to the next, rules, physics, and the work for the picture, all in seconds.
+    frames: VecDeque<[f64; 4]>,
+    /// Seconds since `text` was new.
+    old: f64,
+    text: String,
+}
+
+impl Times {
+    fn add(&mut self, frame: [f64; 4]) {
+        self.frames.push_back(frame);
+        let all = |f: &VecDeque<[f64; 4]>| f.iter().map(|f| f[0]).sum::<f64>();
+        while self.frames.len() > 1 && all(&self.frames) > 3.0 {
+            self.frames.pop_front();
+        }
+        self.old += frame[0];
+        // Nobody can read numbers that change with every picture.
+        if self.text.is_empty() || self.old > 0.5 {
+            self.old = 0.0;
+            let part = |i: usize| {
+                let worst = self.frames.iter().map(|f| f[i]).fold(0.0, f64::max);
+                let usual = self.frames.iter().map(|f| f[i]).sum::<f64>() / self.frames.len() as f64;
+                format!("{:.1} ms, worst {:.1}", usual * 1000.0, worst * 1000.0)
+            };
+            self.text = format!("frame {}\nrules {}\nphysics {}\npicture {}", part(0), part(1), part(2), part(3));
+        }
+    }
+}
 
 struct App {
     live: Live,
@@ -67,6 +108,8 @@ struct App {
     /// No picture before this. Without it, a window that is covered would run flat out.
     rest: Instant,
     labels: bool,
+    /// Where the time goes, after F3.
+    times: Option<Times>,
     /// What the last picture was made of. Fast screens ask for more pictures than there are ticks.
     drawn: Option<Drawn>,
     screen: Option<Screen>,
@@ -113,7 +156,7 @@ impl Screen {
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&device, &config);
         let renderer = Renderer::new(device, queue, config.format, &live.game);
-        Ok(Self { window, surface, config, renderer })
+        Ok(Self { window, surface, config, renderer, took: 0.0 })
     }
 
     fn resize(&mut self) {
@@ -135,9 +178,11 @@ impl Screen {
             }
             Timeout | Occluded | Validation => return false,
         };
+        let began = clock();
         if new {
             self.renderer.draw(game, world, (self.config.width, self.config.height), &extra());
         }
+        self.took = clock() - began;
         self.renderer.show(&frame.texture.create_view(&Default::default()));
         self.window.pre_present_notify();
         self.renderer.queue.present(frame);
@@ -163,6 +208,7 @@ impl App {
             before: now,
             rest: now,
             labels: false,
+            times: None,
             drawn: None,
             screen: None,
             failed: None,
@@ -351,7 +397,13 @@ impl App {
         let seconds = self.before.elapsed().as_secs_f64();
         self.before = Instant::now();
         let well = self.live.mistake.is_empty();
+        self.live.sim.shared.clock.set(self.times.is_some().then_some(clock));
+        let began = clock();
         let events = self.live.advance(seconds);
+        if let Some(times) = &mut self.times {
+            let (all, physics) = (clock() - began, self.live.sim.shared.physics.take());
+            times.add([seconds, (all - physics).max(0.0), physics, self.screen.as_ref().map_or(0.0, |s| s.took)]);
+        }
         for Event { tick, what } in &events {
             if let What::Print(text) = what {
                 println!("tick {tick}: {}", plain(text));
@@ -393,7 +445,9 @@ impl App {
         self.catch(self.caught);
         let alarm = self.live.alarm().len();
         let moment = self.editor.as_ref().map_or_else(|| self.live.moment(), Editor::moment);
-        let now = self.screen.as_ref().map(|s| (moment, (s.config.width, s.config.height), self.labels, alarm));
+        let caption = self.times.as_ref().map_or_else(String::new, |t| t.text.clone());
+        let size = self.screen.as_ref().map(|s| (s.config.width, s.config.height));
+        let now = size.map(|size| (moment, size, self.labels, alarm, caption.clone()));
         let new = now != self.drawn;
         let (live, labels) = (&self.live, self.labels);
         let shown = self.screen.as_mut().is_some_and(|s| match &self.editor {
@@ -407,6 +461,7 @@ impl App {
                     note: live.note.clone(),
                     player: live.player(),
                     look: live.looked(),
+                    caption,
                     ..Extra::default()
                 };
                 s.draw(&live.game, &live.sim.world(), extra, new)
@@ -452,6 +507,10 @@ impl ApplicationHandler for App {
                 event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::F1), state: ElementState::Pressed, repeat: false, .. },
                 ..
             } => self.labels = !self.labels,
+            WindowEvent::KeyboardInput {
+                event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::F3), state: ElementState::Pressed, repeat: false, .. },
+                ..
+            } => self.times = if self.times.is_some() { None } else { Some(Times::default()) },
             // The rest is for the game.
             _ if self.editor.is_some() => {}
             WindowEvent::Focused(false) => {
@@ -547,6 +606,29 @@ mod tests {
             Ok(())
         });
         (App::new(Live::new(ONE, "", None).unwrap(), Some(load), None, Some(write)).unwrap(), disk)
+    }
+
+    /// F3: every part of a picture's time is counted, and the text stays long enough to be read.
+    #[test]
+    fn says_where_the_time_goes() {
+        let mut times = Times::default();
+        for i in 0..300 {
+            times.add([0.02, 0.001, if i == 250 { 0.009 } else { 0.002 }, 0.0]);
+        }
+        assert!((149..=150).contains(&times.frames.len()), "the last three seconds");
+        let says = "frame 20.0 ms, worst 20.0\nrules 1.0 ms, worst 1.0\nphysics 2.0 ms, worst 9.0\npicture 0.0 ms, worst 0.0";
+        assert_eq!(times.text, says);
+        let (mut app, _) = app();
+        app.times = Some(Times::default());
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(20));
+            app.pass();
+        }
+        let all = app.times.unwrap().frames;
+        assert!(
+            all.iter().all(|f| f[0] >= 0.02 && f[1] + f[2] < f[0]) && all.iter().any(|f| f[1] > 0.0 && f[2] > 0.0),
+            "{all:?}"
+        );
     }
 
     #[test]

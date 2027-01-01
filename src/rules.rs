@@ -34,7 +34,15 @@ pub struct Me(pub usize);
 #[derive(Clone, Copy)]
 struct G;
 
-/// Everything a rule can reach.
+/// What one rule used: how often it ran, and its script steps in all, in the tick where it is now, and in the worst one.
+#[derive(Clone, Copy, Default)]
+pub struct Cost {
+    pub runs: u64,
+    pub steps: u64,
+    now: (u32, u64),
+    pub worst: u64,
+}
+
 /// A value that is looked at after every rule and move.
 #[derive(Default)]
 pub struct Watch {
@@ -44,6 +52,7 @@ pub struct Watch {
     pub log: Vec<(u32, String, String, String)>,
 }
 
+/// Everything a rule can reach.
 pub struct Shared {
     pub game: Rc<Game>,
     pub shapes: Shapes,
@@ -56,6 +65,12 @@ pub struct Shared {
     /// A question is asked, which must not change anything.
     asking: Cell<bool>,
     pub watch: RefCell<Option<Watch>>,
+    /// What each rule used, for somebody who asks.
+    pub costs: RefCell<Option<std::collections::BTreeMap<String, Cost>>>,
+    /// A clock, for a window that shows where the time goes: a browser has none here.
+    pub clock: Cell<Option<fn() -> f64>>,
+    /// Seconds that physics took by that clock.
+    pub physics: Cell<f64>,
 }
 
 impl Shared {
@@ -70,6 +85,9 @@ impl Shared {
             call: 0.into(),
             asking: false.into(),
             watch: None.into(),
+            costs: None.into(),
+            clock: None.into(),
+            physics: 0.0.into(),
         })
     }
 
@@ -1081,11 +1099,19 @@ impl Rules {
     fn run(&self, name: &str, me: usize, with: Option<Dynamic>) -> Result<(), String> {
         let options = CallFnOptions::new().eval_ast(false);
         let scope = &mut Scope::new();
+        let before = self.shared.steps.get();
         let result = match with.clone() {
             Some(with) => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me), with)),
             None => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me))),
         };
         self.shared.steps.set(self.shared.steps.get() + self.shared.call.replace(0));
+        if let Some(costs) = &mut *self.shared.costs.borrow_mut() {
+            let (c, tick) = (costs.entry(name.to_string()).or_default(), self.shared.world.borrow().tick);
+            // Looking for things counts too, not only what the script itself does.
+            let steps = self.shared.steps.get() - before;
+            c.now = (tick, steps + if c.now.0 == tick { c.now.1 } else { 0 });
+            (c.runs, c.steps, c.worst) = (c.runs + 1, c.steps + steps, c.worst.max(c.now.1));
+        }
         self.look(|| {
             let w = self.shared.world.borrow();
             let show = |v: &Dynamic| {

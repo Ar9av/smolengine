@@ -1030,8 +1030,8 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
     if !extra.labels {
         end(game, w, size, extra, &mut flat);
     }
-    if !extra.caption.is_empty() {
-        flat.plate(edge, high - edge - 7.0 * d, &extra.caption, WHITE);
+    for (i, line) in extra.caption.lines().rev().enumerate() {
+        flat.plate(edge, high - edge - 7.0 * d - i as f32 * (HIGH + 1.0) * d, line, WHITE);
     }
     if !extra.alarm.is_empty() {
         let lines = wrap(&extra.alarm, ((wide - 2.0 * edge) / flat.width(" ")) as usize);
