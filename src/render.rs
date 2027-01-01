@@ -26,11 +26,13 @@ struct Canvas {
     light: TextureView,
     depth: TextureView,
     deep: TextureView,
+    seen: TextureView,
     noisy: TextureView,
     corners: TextureView,
     to_noisy: BindGroup,
     to_corners: BindGroup,
     thing_groups: [BindGroup; 3],
+    to_seen: BindGroup,
     bright: TextureView,
     bloom: TextureView,
     picture: Texture,
@@ -56,7 +58,7 @@ pub struct Renderer {
     /// The light that bounces, and in which level.
     bounces: (Option<usize>, TextureView),
     shadow_pipe: RenderPipeline,
-    deep_pipe: RenderPipeline,
+    seen_pipe: RenderPipeline,
     corner_pipe: RenderPipeline,
     smooth_pipe: RenderPipeline,
     thing_pipe: RenderPipeline,
@@ -69,7 +71,6 @@ pub struct Renderer {
     rect_pipe: RenderPipeline,
     copy_pipe: RenderPipeline,
     shadow_group: BindGroup,
-    deep_group: BindGroup,
     sky_group: BindGroup,
     shapes: Shapes,
     corners: Buffer,
@@ -232,7 +233,7 @@ impl Renderer {
                     bias: DepthBiasState { slope_scale: if vs == "shadow_vs" { 2.0 } else { 0.0 }, ..Default::default() },
                 }),
                 multisample: MultisampleState {
-                    count: if deep.is_some() && fs.is_some() { SAMPLES } else { 1 },
+                    count: if deep.is_some() && fs.is_some_and(|fs| fs != "seen_fs") { SAMPLES } else { 1 },
                     ..Default::default()
                 },
                 fragment: fs.map(|fs| FragmentState {
@@ -246,7 +247,7 @@ impl Renderer {
             })
         };
         let shadow_pipe = make("shadow_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
-        let deep_pipe = make("deep_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
+        let seen_pipe = make("thing_vs", Some("seen_fs"), LIGHT, &solid, Some(CompareFunction::Less), None);
         let corner_pipe = make("screen_vs", Some("corner_fs"), LIGHT, &[], None, None);
         let smooth_pipe = make("screen_vs", Some("smooth_fs"), LIGHT, &[], None, None);
         let thing_pipe = make("thing_vs", Some("thing_fs"), LIGHT, &solid, Some(CompareFunction::Less), None);
@@ -282,7 +283,6 @@ impl Renderer {
         });
         let shadow_group = group(&device, &shadow_pipe, &[(0, globals.as_entire_binding())]);
         let sky_group = group(&device, &sky_pipe, &[(0, globals.as_entire_binding())]);
-        let deep_group = group(&device, &deep_pipe, &[(0, globals.as_entire_binding())]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
         let no_bounces = bounces(&device, &queue, None);
@@ -305,7 +305,7 @@ impl Renderer {
             layers: empty_layers,
             bounces: (None, no_bounces),
             shadow_pipe,
-            deep_pipe,
+            seen_pipe,
             corner_pipe,
             smooth_pipe,
             thing_pipe,
@@ -318,7 +318,6 @@ impl Renderer {
             rect_pipe,
             copy_pipe,
             shadow_group,
-            deep_group,
             sky_group,
         };
         r.load(game);
@@ -356,7 +355,8 @@ impl Renderer {
         let light = make(size, LIGHT, 1, read);
         // Corners are soft, so half as many pixels do.
         let less = ((size.0 / 2).max(1), (size.1 / 2).max(1));
-        let (deep, noisy, corners) = (make(less, DEPTH, 1, read), make(less, LIGHT, 1, read), make(less, LIGHT, 1, read));
+        let deep = make(less, DEPTH, 1, read);
+        let [seen, noisy, corners] = [(); 3].map(|_| make(less, LIGHT, 1, read));
         let bright = make(small, LIGHT, 1, read);
         let bloom = make(small, LIGHT, 1, read);
         let picture = texture(d, size, PICTURE, 1, read | TextureUsages::COPY_SRC);
@@ -364,6 +364,18 @@ impl Renderer {
         let from = |pipe, source| {
             group(d, pipe, &[(0, BindingResource::TextureView(source)), (1, BindingResource::Sampler(&self.sampler))])
         };
+        // What all surfaces need for their light.
+        let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
+        let lit = [
+            (0, self.globals.as_entire_binding()),
+            (1, BindingResource::TextureView(&self.shadow)),
+            (2, BindingResource::Sampler(&self.compare)),
+            (5, color),
+            (7, BindingResource::Sampler(&self.tile_sampler)),
+            (8, BindingResource::TextureView(&self.bounces.1)),
+            (6, relief),
+        ];
+        let lit_simply = lit[..6].to_vec();
         self.canvas = Some(Canvas {
             size,
             light_many: make(size, LIGHT, SAMPLES, TextureUsages::empty()),
@@ -375,15 +387,10 @@ impl Renderer {
             ),
             to_corners: group(d, &self.smooth_pipe, &[(3, BindingResource::TextureView(&noisy))]),
             thing_groups: [&self.thing_pipe, &self.hide_pipe, &self.clear_pipe].map(|pipe| {
-                let (map, compare) = (BindingResource::TextureView(&self.shadow), BindingResource::Sampler(&self.compare));
-                let corners = BindingResource::TextureView(&corners);
-                let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
-                let tiles = BindingResource::Sampler(&self.tile_sampler);
-                let globals = self.globals.as_entire_binding();
-                let bounces = BindingResource::TextureView(&self.bounces.1);
-                let pictures = [(3, corners), (5, color), (6, relief), (7, tiles), (8, bounces)];
-                group(d, pipe, &[&[(0, globals), (1, map), (2, compare)][..], &pictures].concat())
+                let pictures = [(3, &corners), (4, &deep), (9, &seen)].map(|(i, view)| (i, BindingResource::TextureView(view)));
+                group(d, pipe, &[&lit[..], &pictures].concat())
             }),
+            to_seen: group(d, &self.seen_pipe, &lit_simply),
             to_bright: from(&self.bright_pipe, &light),
             to_bloom: from(&self.blur_pipe, &bright),
             to_copy: from(&self.copy_pipe, &view),
@@ -398,6 +405,7 @@ impl Renderer {
             ),
             light,
             deep,
+            seen,
             noisy,
             corners,
             bright,
@@ -442,19 +450,24 @@ impl Renderer {
                 pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, which.clone());
             }
         };
-        // Only the real style darkens corners.
-        let passes = if game.look.real { 2 } else { 1 };
-        for (to, pipe, group) in
-            [(&self.shadow, &self.shadow_pipe, &self.shadow_group), (&c.deep, &self.deep_pipe, &self.deep_group)]
-                .into_iter()
-                .take(passes)
         {
             let mut pass = work.begin_render_pass(&RenderPassDescriptor {
-                depth_stencil_attachment: depth(to, StoreOp::Store),
+                depth_stencil_attachment: depth(&self.shadow, StoreOp::Store),
                 ..Default::default()
             });
-            pass.set_pipeline(pipe);
-            pass.set_bind_group(0, group, &[]);
+            pass.set_pipeline(&self.shadow_pipe);
+            pass.set_bind_group(0, &self.shadow_group, &[]);
+            all(&mut pass);
+        }
+        // Only the real style has mirrors and darkens corners.
+        if game.look.real {
+            let mut pass = work.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(attachment(&c.seen, None, LoadOp::Clear(Color::BLACK)))],
+                depth_stencil_attachment: depth(&c.deep, StoreOp::Store),
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.seen_pipe);
+            pass.set_bind_group(0, &c.to_seen, &[]);
             all(&mut pass);
         }
         if game.look.real {

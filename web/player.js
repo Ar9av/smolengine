@@ -91,7 +91,7 @@ function prepare() {
   // Light brighter than white needs these; without them it is cut off at white, which is still a picture.
   half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? gl.RGBA16F : gl.RGBA8;
   pipes = Object.fromEntries(Object.entries({
-    shadow: ['shadow_vs'], deep: ['deep_vs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
+    shadow: ['shadow_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
     blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], rect: ['rect_vs', 'rect_fs'],
   }).map(([name, parts]) => [name, program(...parts)]));
   buffers = Object.fromEntries(['corners', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
@@ -136,7 +136,7 @@ let layers, bounces, bounced, many, light, bright, bloom, picture, deep, noisy, 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
   size = [canvas.width, canvas.height] = [wide, high];
-  for (const f of [light, bright, bloom, picture, deep, noisy, corners]) if (f) { gl.deleteTexture(f.texture); gl.deleteFramebuffer(f.frame); }
+  for (const f of [light, bright, bloom, picture, deep, noisy, corners]) if (f) { gl.deleteTexture(f.texture); gl.deleteTexture(f.seen ?? null); gl.deleteFramebuffer(f.frame); }
   if (many) { gl.deleteFramebuffer(many.frame); many.parts.forEach((p) => gl.deleteRenderbuffer(p)); }
   const make = (format, w, h) => { const t = texture(format, w, h, gl.LINEAR); return { texture: t, frame: frame(t), w, h }; };
   const small = Math.max(1, Math.floor(BLOOM * wide / high));
@@ -145,7 +145,8 @@ function resize(wide, high) {
   const less = [wide, high].map((n) => Math.max(1, n >> 1));
   [noisy, corners] = [make(half, ...less), make(half, ...less)];
   const map = texture(gl.DEPTH_COMPONENT32F, ...less, gl.NEAREST);
-  deep = { texture: map, frame: frame(null, map), w: less[0], h: less[1] };
+  const seen = texture(half, ...less, gl.LINEAR);
+  deep = { texture: map, seen, frame: frame(seen, map), w: less[0], h: less[1] };
   many = { frame: gl.createFramebuffer(), parts: [] };
   gl.bindFramebuffer(gl.FRAMEBUFFER, many.frame);
   for (const [place, format] of [[gl.COLOR_ATTACHMENT0, half], [gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24]]) {
@@ -214,7 +215,7 @@ function draw() {
   // The shaders turn the picture upside down, as other graphics systems have it, so the front is the other way round.
   gl.frontFace(gl.CW);
   gl.bindVertexArray(buffers.solid);
-  for (const place of [1, 3, 4]) put(place, null);
+  for (const place of [1, 3, 4, 9]) put(place, null);
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFrame);
   gl.viewport(0, 0, SHADOW, SHADOW);
   gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -223,12 +224,15 @@ function draw() {
   gl.useProgram(pipes.shadow);
   all();
   gl.disable(gl.POLYGON_OFFSET_FILL);
-  // Only the real style darkens corners. This number is `look` in the globals.
+  put(1, shadow);
+  layers.forEach((t, i) => { gl.activeTexture(gl.TEXTURE5 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); });
+  // Only the real style has mirrors and darkens corners. This number is `look` in the globals.
   if (f32(globals, globalCount)[192]) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, deep.frame);
     gl.viewport(0, 0, deep.w, deep.h);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.useProgram(pipes.deep);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(pipes.seen);
     all();
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(buffers.none);
@@ -240,13 +244,13 @@ function draw() {
     gl.bindVertexArray(buffers.solid);
   }
   put(3, corners.texture);
+  put(4, deep.texture);
+  put(9, deep.seen);
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, many.frame);
   gl.viewport(0, 0, wide, high);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  put(1, shadow);
-  layers.forEach((t, i) => { gl.activeTexture(gl.TEXTURE5 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); });
   gl.useProgram(pipes.thing);
   all();
   gl.bindVertexArray(buffers.none);
@@ -509,7 +513,7 @@ try {
   // Says 'tap' instead of a key, already before the first touch.
   if (matchMedia('(pointer: coarse)').matches) engine.click(-1, true, false, 0, 0, 1, 1);
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); seen = undefined; });
-  canvas.addEventListener('webglcontextrestored', () => { [many, light, bright, bloom, picture] = []; prepare(); seen = undefined; });
+  canvas.addEventListener('webglcontextrestored', () => { [many, light, bright, bloom, picture, deep, noisy, corners] = []; prepare(); seen = undefined; });
   $('note').hidden = true;
   // For tests.
   globalThis.smol = { engine, give, draw };

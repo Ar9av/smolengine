@@ -101,7 +101,7 @@ Unreal was not installed or run for this table: its numbers come from the linked
 
 | | Smolengine | Unreal Engine 5.9 |
 |---|---|---|
-| Looks | One sun with shadows, a few lamps, patterns and PNG pictures. No light that bounces, and reflections show only the sky | **Far ahead**: bounced light, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
+| Looks | One sun with shadows, a few lamps, patterns and PNG pictures. Sunlight bounces off what never moves, lamps only roughly, and mirrors show only what is on the screen | **Far ahead**: bounced light from everything that moves, very fine models, film quality. In a browser without [Nanite, virtual shadow maps and hardware ray tracing](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) |
 | What it can do | Small 3D games of simple shapes and still models | **Far more**: a full editor, animated characters, large worlds, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.1 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
@@ -136,9 +136,11 @@ A game has 16.7 ms for each tick and its picture.
 | In a browser (Chromium without a window) | last-light | [pier](games/pier), style close to real | pier with photographed wood and stone |
 |---|---|---|---|
 | Travels over the network | 1.1 MB | 1.1 MB | 3.2 MB |
-| Ready to play at 10 Mbit/s | 1.2 s | 1.2 s | 3.1 s |
-| A tick and its picture at 1920 x 1080 | 2.9 ms | 6.1 ms | 5.7 ms |
-| Memory of the engine, without the browser and the graphics card | 3 MB | 3 MB | 42 MB |
+| First picture at 10 Mbit/s | 1.2 s | 1.3 s | 3.2 s |
+| A tick and its picture at 1920 x 1080 | 2.9 ms | 9.0 ms | 8.4 ms |
+| Memory of the engine, without the browser and the graphics card | 3 MB | 9 MB | 42 MB |
+
+Light that bounces costs the style close to real about 0.13 s at the start of each level, and mirrors about 3 ms for each picture of the pier, where much is water.
 
 The six pictures of the last column (Poly Haven, not in this repository) have 28 MB as they come, and `export --web` makes 2 MB of them.
 
@@ -173,6 +175,7 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 | [pack.rs](src/pack.rs) | A game as a link |
 | [web/](web) | The player for browsers |
 | [texture.rs](src/texture.rs) | Pictures on surfaces, from PNG files |
+| [bounce.rs](src/bounce.rs) | Light that bounces: what comes back from a level, seen from up to 6,000 points in it |
 | [picture.rs](src/picture.rs) | What to draw, for the window and the browser alike |
 | [model.rs](src/model.rs) | Reads `.glb` models |
 | [describe.rs](src/describe.rs) | The world in words |
@@ -184,9 +187,9 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 4.98 MB | 5 MB |
+| Mac program, stripped | 5.02 MB | 6 MB |
 | Linux program, one file | 4.6 MB | 6 MB |
-| Web build, gzipped | 1.28 MB | 1.5 MB |
+| Web build, gzipped | 1.31 MB | 1.5 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |
 | Time per tick, 500 busy things, Apple M4 Pro | 1.0 ms | 4 ms |

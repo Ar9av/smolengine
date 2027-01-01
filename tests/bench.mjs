@@ -66,6 +66,8 @@ if (!process.argv[2]) {
     const begin = performance.now();
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.waitForFunction(() => globalThis.smol, null, { polling: 20, timeout: 60000 });
+    // The first picture counts too: light that bounces is worked out for it.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     return [performance.now() - begin, page, context];
   };
   const first = async (bits) => {

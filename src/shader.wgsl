@@ -26,6 +26,7 @@ struct Globals {
 @group(0) @binding(6) var reliefs: texture_2d_array<f32>; // the way it faces, and how metal
 @group(0) @binding(7) var tile_sampler: sampler;
 @group(0) @binding(8) var bounces: texture_3d<f32>; // from src/bounce.rs
+@group(0) @binding(9) var seen: texture_2d<f32>;    // what mirrors show, as large as `deep`
 
 const PI = 3.14159265;
 
@@ -79,10 +80,6 @@ fn placed(t: Thing) -> vec3f {
 
 @vertex fn shadow_vs(t: Thing) -> @builtin(position) vec4f {
   return g.sun_view * vec4f(rotate(t.turn, placed(t) * t.surface.zwz) + t.place.xyz, 1.0);
-}
-
-@vertex fn deep_vs(t: Thing) -> @invariant @builtin(position) vec4f {
-  return g.view * vec4f(rotate(t.turn, placed(t) * t.surface.zwz) + t.place.xyz, 1.0);
 }
 
 // How much of the sky clouds hide. They lie in one layer, so they get smaller toward the horizon.
@@ -326,6 +323,105 @@ fn bounced(at: vec3f, n: vec3f) -> vec4f {
   return mix(sum * sum, vec4f(0.0, 0.0, 0.0, 1.0), min(max(out.x, max(out.y, out.z)) / 12.0, 1.0));
 }
 
+// How bright the sky and what bounces are on a surface. w: how much of the sky is open.
+fn soft(at: vec3f, n: vec3f) -> vec4f {
+  let day = max(g.sunlight.r, max(g.sunlight.g, g.sunlight.b));
+  let around = mix(g.sky.rgb * 0.25 + 0.04 * day, g.sky.rgb * 0.45 + 0.14 * day, n.y * 0.5 + 0.5);
+  if (g.low.w == 0.0) { return vec4f(around, 1.0); }
+  let here = bounced(at, n);
+  return vec4f(around * max(here.a, 0.12) + here.rgb * g.sunlight.rgb * 5.5 / PI, here.a);
+}
+
+// How bright a lamp is at a place.
+fn lamp(i: i32, far: f32) -> vec3f {
+  let fade = clamp(1.0 - far / g.lights[i].reach, 0.0, 1.0);
+  // Bright in a wide pool, then softer, and exactly 0 at the end of its reach.
+  let near = far / (g.lights[i].reach * 0.35);
+  return g.lights[i].color * fade * fade * 20.0 / (1.0 + near * near);
+}
+
+fn foggy(far: f32) -> f32 {
+  let away = far / max(g.eye.w, 0.001);
+  return select(0.0, 1.0 - exp(-away * away), g.eye.w > 0.0);
+}
+
+// The picture that mirrors show: simpler, and half as large.
+@fragment fn seen_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let n = normalize(in.normal) * select(-1.0, 1.0, front);
+  let across = abs(in.local_normal);
+  let uv = select(select(in.local.xy, in.local.zy, across.x > across.z), in.local.xz, across.y > max(across.x, across.z));
+  let bare = in.surface.z > 99.0;
+  let layer = i32(max(in.surface.z - 99.5, 0.0));
+  let wide = g.tiles[layer >> 2u][layer & 3];
+  let place = select(select(vec2f(uv.x, -uv.y), uv, across.y > max(across.x, across.z)) / max(wide, 0.001) + 0.5, in.uv, wide == 0.0);
+  let paint = textureSample(paints, tile_sampler, place, layer).rgb;
+  // Waves, grass, grains and cracks cost much and hardly show in a mirror.
+  let simple = select(0.0, in.surface.z, in.surface.z < 6.5);
+  let color = in.color.rgb * select(vec3f(pattern(simple, uv, max(fwidth(uv), vec2f(0.0001))).x), paint, bare);
+  let p = g.sun_view * vec4f(in.world + n * g.sun.w * 3.0, 1.0);
+  let sun = textureSampleCompareLevel(shadow_map, shadow_sampler, vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5), p.z);
+  var light = max(dot(n, g.sun.xyz), 0.0) * sun * g.sunlight.rgb * 5.5 / PI;
+  for (var i = 0; i < i32(g.sky.w); i++) {
+    let to = g.lights[i].at - in.world;
+    let far = length(to);
+    light += lamp(i, far) * (max(dot(n, to / max(far, 0.001)), 0.0) / PI + 0.04);
+  }
+  light += soft(in.world + n * 0.75 / max(g.low.w, 0.001), n).rgb;
+  let away = in.world - g.eye.xyz;
+  return vec4f(mix(color * (light + in.color.w), sky(normalize(away)), foggy(length(away))), 1.0);
+}
+
+// What a mirror shows: follows the way through the picture of this moment. w: how sure it is, 0 when the way leaves the picture.
+fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
+  // How far something is from the eye, from its depth.
+  let z = vec3f(g.view[0].z, g.view[1].z, g.view[2].z);
+  let w = vec3f(g.view[0].w, g.view[1].w, g.view[2].w);
+  let a = dot(z, w) / dot(w, w);
+  let b = g.view[3].z - a * g.view[3].w;
+  let begin = g.view * vec4f(start, 1.0);
+  // Ways that come back to the eye end before it.
+  let back = dot(w, way);
+  let long = min(begin.w * 3.0 + 5.0, select(1e6, begin.w * 0.9 / max(-back, 0.0001), back < 0.0));
+  let to = g.view * vec4f(start + way * long, 1.0);
+  let first = vec3f(begin.xy / begin.w, 1.0 / begin.w);
+  let last = vec3f(to.xy / to.w, 1.0 / to.w);
+  let size = vec2f(textureDimensions(deep));
+  // Most of the way is often outside of the picture.
+  let run = last.xy - first.xy;
+  let edge = (select(vec2f(-1.0), vec2f(1.0), run > vec2f(0.0)) - first.xy) / select(run, vec2f(1e-9), run == vec2f(0.0));
+  let end = clamp(min(edge.x, edge.y), 0.0, 1.0);
+  var before = 0.0;
+  for (var i = 0; i < 12; i++) {
+    let part = (f32(i) + 0.3 + 0.7 * scatter(pixel)) / 12.0;
+    // Small steps first: what stands on a mirror must touch its picture.
+    let t = part * part * end;
+    let p = mix(first, last, t);
+    let there = b / (textureLoad(deep, vec2i((p.xy * vec2f(0.5, -0.5) + 0.5) * size), 0).x - a);
+    let far = 1.0 / p.z;
+    if (far > there * 1.002) {
+      // Somewhere since the last step it went behind something.
+      var low = before;
+      var high = t;
+      for (var k = 0; k < 5; k++) {
+        let middle = mix(first, last, (low + high) * 0.5);
+        let depth = b / (textureLoad(deep, vec2i((middle.xy * vec2f(0.5, -0.5) + 0.5) * size), 0).x - a);
+        if (1.0 / middle.z > depth) { high = (low + high) * 0.5; } else { low = (low + high) * 0.5; }
+      }
+      let hit = mix(first, last, high);
+      let uv = hit.xy * vec2f(0.5, -0.5) + 0.5;
+      let depth = b / (textureLoad(deep, vec2i(uv * size), 0).x - a);
+      // It can also have passed behind something that is nearer to the eye.
+      if (1.0 / hit.z - depth < 0.03 * depth + 0.1) {
+        let side = min(uv, 1.0 - uv);
+        let sure = smoothstep(0.0, 0.08, min(side.x, side.y)) * smoothstep(0.5, 0.0, -back / length(w));
+        return vec4f(textureSampleLevel(seen, tile_sampler, uv, 0.0).rgb, sure);
+      }
+    }
+    before = t;
+  }
+  return vec4f(0.0);
+}
+
 @fragment fn thing_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let across = abs(in.local_normal);
   var uv = in.local.xy;
@@ -379,17 +475,17 @@ fn bounced(at: vec3f, n: vec3f) -> vec4f {
   for (var i = 0; i < i32(g.sky.w); i++) {
     let to = g.lights[i].at - in.world;
     let far = length(to);
-    let reach = g.lights[i].reach;
-    let fade = clamp(1.0 - far / reach, 0.0, 1.0);
-    // Bright in a wide pool, then softer, and exactly 0 at the end of its reach.
-    let near = far / (reach * 0.35);
-    let here = g.lights[i].color * fade * fade * 20.0 / (1.0 + near * near);
+    let here = lamp(i, far);
     light += shine(n, v, to / max(far, 0.001), color, metal, rough) * here;
     lamps += here;
   }
   // The sky lights everything a little, more from above, and mirrors in smooth surfaces.
   let day = max(g.sunlight.r, max(g.sunlight.g, g.sunlight.b));
-  var around = mix(g.sky.rgb * 0.25 + 0.04 * day, g.sky.rgb * 0.45 + 0.14 * day, n.y * 0.5 + 0.5);
+  // A little away from the surface and toward the eye, where nothing can be in between, or points behind walls would count.
+  let at = in.world + (plain * 0.4 + v * 0.5) / max(g.low.w, 0.001);
+  let here = soft(at, n);
+  // The light of lamps comes back too, where walls are near and not open sky.
+  let around = here.rgb + lamps * 0.08 * (1.0 - here.a);
   let base = mix(vec3f(0.04), color, metal);
   let mirror = base + (max(vec3f(1.0 - rough), base) - base) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
   // Only the real style has the picture of the corners, and what one can see through is not in it.
@@ -398,15 +494,16 @@ fn bounced(at: vec3f, n: vec3f) -> vec4f {
   var back = reflect(-v, n);
   var mirrored = sky(back) + 0.1 * day;
   if (g.low.w > 0.0) {
-    // A little away from the surface and toward the eye, where nothing can be in between, or points behind walls would count.
-    let at = in.world + (plain * 0.4 + v * 0.5) / g.low.w;
-    let sun = g.sunlight.rgb * 5.5 / PI;
-    let here = bounced(at, n);
-    // The light of lamps comes back too, where walls are near and not open sky.
-    around = around * max(here.a, 0.12) + here.rgb * sun + lamps * 0.08 * (1.0 - here.a);
     // What goes into the surface comes out again.
-    let there = bounced(at, back - 2.0 * min(dot(back, plain), 0.0) * plain);
-    mirrored = mirrored * max(there.a, 0.05) + there.rgb * sun;
+    let out = back - 2.0 * min(dot(back, plain), 0.0) * plain;
+    let there = bounced(at, out);
+    mirrored = mirrored * max(there.a, 0.05) + there.rgb * g.sunlight.rgb * 5.5 / PI;
+    // Where a mirror hardly shows, the long way through the picture is not worth it.
+    let worth = smoothstep(0.04, 0.08, max(mirror.r, max(mirror.g, mirror.b)) * (1.0 - rough)) * smoothstep(0.45, 0.3, rough);
+    if (worth > 0.0) {
+      let close = shown(in.world + plain * 0.004 * length(to_eye), out, in.screen.xy);
+      mirrored = mix(mirrored, close.rgb, close.a * worth);
+    }
   }
   light += free * (color * (1.0 - metal) * around + mirror * mix(mirrored, around, rough));
   var air = sky(-v);
@@ -417,8 +514,7 @@ fn bounced(at: vec3f, n: vec3f) -> vec4f {
   // What glows stays brighter than white, for its halo.
   light += in.color.rgb * in.color.w;
 
-  let away = length(to_eye) / max(g.eye.w, 0.001);
-  let fog = select(0.0, 1.0 - exp(-away * away), g.eye.w > 0.0);
+  let fog = foggy(length(to_eye));
   // The last number says how much of this belongs in the bloom: only what glows. For what one can see through, it is the opacity.
   let last = select(min(in.color.w, 1.0) * (1.0 - fog), in.surface.w, in.surface.w < 1.0);
   return vec4f(mix(light, air, fog), last);
