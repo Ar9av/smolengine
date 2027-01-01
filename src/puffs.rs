@@ -1,9 +1,11 @@
 //! Smoke, fire, rain and grass. All of it is worked out from the tick, and nothing of it is part of the world.
 
 use crate::mesh::{self, FOLLOWS, Mesh, Vertex};
-use crate::sim::{Thing, World};
+use crate::sim::{Thing, World, hash};
 use crate::world::{Body, Game, Kind, hex, linear};
 use rapier3d::glamx::{Mat4, Quat, Vec3};
+use rapier3d::math::Pose;
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
 /// At once in one picture. The nearest come first.
@@ -238,10 +240,11 @@ pub enum Weather {
     Snow,
 }
 
-/// One tuft of grass, 1 high: blades that lean out from its middle, each a narrow triangle. They face up like the ground, so they have its light.
-pub fn tuft() -> Mesh {
+/// One tuft of grass, 1 high: blades that lean out from its middle, each a narrow triangle. They face up like the ground, so they have
+/// its light. In a `thin` one there are only the first few, and simpler.
+pub fn tuft(thin: bool) -> Mesh {
     let mut m = Mesh::default();
-    for i in 0..11 {
+    for i in 0..if thin { LASTING } else { 11 } {
         let [a, b, c, d] = dice(i, 3, 1);
         let (way, base) = (a * TAU, Vec3::new(b - 0.5, 0.0, c - 0.5) * 0.7);
         let out = Vec3::new(way.cos(), 0.0, way.sin());
@@ -249,40 +252,98 @@ pub fn tuft() -> Mesh {
         let top = base + out * (0.15 + 0.3 * b) + Vec3::Y * high;
         let middle = base + out * 0.06 + Vec3::Y * high * 0.5;
         // Darker where it comes out of the ground, as grass hides its own feet.
-        for (at, shade) in
-            [(base - side, 0.75), (base + side, 0.75), (middle - side * 0.8, 0.95), (middle + side * 0.8, 0.95), (top, 1.2)]
-        {
+        let all = [(base, -1.0, 0.75), (base, 1.0, 0.75), (middle, -0.8, 0.95), (middle, 0.8, 0.95), (top, 0.0, 1.2)];
+        let from = m.vertices.len() as u32;
+        for (at, part, shade) in all.into_iter().filter(|c| !thin || c.0 != middle) {
+            let side = side * part;
             m.vertices.push(Vertex {
-                at: at.into(),
+                at: (at + side).into(),
                 normal: [0.0, 1.0, 0.0],
                 color: [shade, shade, shade, FOLLOWS],
-                // The pattern of blades has no back side, in the shader.
-                skin: [-1.0, BLADES, 0.9, 0.0],
-                uv: [0.0; 2],
+                // The pattern of blades has no back side, in the shader. One more: this blade is not in the thin tuft.
+                skin: [-1.0, BLADES + f32::from(u8::from(i >= LASTING)), 0.9, 0.0],
+                // Which way is its side.
+                uv: [side.x, side.z],
             });
         }
-        m.indices.extend([0, 1, 2, 2, 1, 3, 2, 3, 4].map(|n| n + i * 5));
+        let corners: &[u32] = if thin { &[0, 1, 2] } else { &[0, 1, 2, 2, 1, 3, 2, 3, 4] };
+        m.indices.extend(corners.iter().map(|n| n + from));
     }
     m
 }
 
 /// The number of their pattern in shader.wgsl.
 const BLADES: f32 = 20.0;
+/// So many blades of a tuft are there from far away too.
+const LASTING: u32 = 4;
 
-/// Where tufts are, each with the sixteen numbers of a thing.
-pub fn grass(game: &Game, w: &World, now: u32, eye: Vec3, sees: impl Fn(Vec3, f32) -> bool, out: &mut Vec<f32>) {
-    let (steps, time) = ((MEADOW / APART) as i32, now as f32 / 60.0);
-    // Nothing grows through floors and roads. What is higher hides it anyway.
+/// Where grass grows.
+struct Field<'a> {
+    at: &'a Thing,
+    kind: &'a Kind,
+    pose: Pose,
+    ground: Vec<f32>,
+    color: [f32; 3],
+}
+
+/// Nothing grows through floors and roads. What is higher hides it anyway.
+type Boxes<'a> = Vec<(&'a Thing, Vec<f32>)>;
+
+fn fields<'a>(game: &'a Game, w: &'a World, eye: Vec3, reach: f32) -> (Vec<Field<'a>>, Boxes<'a>) {
     let sizes = |k: &Kind| mesh::parse(k.shape.as_ref().filter(|s| k.body == Body::Fixed && s.starts_with("box"))?).ok();
     let sizes: Vec<_> = game.kinds.iter().map(sizes).collect();
-    let boxes: Vec<_> = (w.of(game, |k| k.body == Body::Fixed).into_iter())
-        .filter_map(|t| Some((t, &sizes[t.kind].as_ref()?.1)))
-        .filter(|(t, n)| (Vec3::from(t.at) - eye).length() < MEADOW + n.iter().sum::<f32>())
+    let boxes = (w.of(game, |k| k.body == Body::Fixed).into_iter())
+        .filter_map(|t| Some((t, sizes[t.kind].as_ref()?.1.clone())))
+        .filter(|(t, n)| (Vec3::from(t.at) - eye).length() < reach + n.iter().sum::<f32>())
         .collect();
-    for field in w.of(game, |k| k.grass > 0.0) {
-        let (kind, pose) = (&game.kinds[field.kind], field.pose());
+    let field = |t: &'a Thing| {
+        let kind = &game.kinds[t.kind];
         let ground = kind.shape.as_ref().and_then(|s| mesh::parse(s).ok()).map(|s| s.1).unwrap_or_default();
-        let color = linear(field.paint.unwrap_or(kind.paint).color);
+        Field { at: t, kind, pose: t.pose(), ground, color: linear(t.paint.unwrap_or(kind.paint).color) }
+    };
+    (w.of(game, |k| k.grass > 0.0).into_iter().map(field).collect(), boxes)
+}
+
+impl Field<'_> {
+    /// How high the ground is here. None: beside it.
+    fn high(&self, x: f32, z: f32) -> Option<f32> {
+        let (p, ground) = (self.pose.inverse_transform_point(Vec3::new(x, self.at.at[1], z)), &self.ground);
+        let y = match &self.kind.land {
+            Some(land) => land.at(p.x, p.z),
+            // A box, or a plane, which has no height.
+            None if ground.len() == 2 => (p.x.abs() * 2.0 < ground[0] && p.z.abs() * 2.0 < ground[1]).then_some(0.0),
+            None => (p.x.abs() * 2.0 < ground[0] && p.z.abs() * 2.0 < ground[2]).then_some(ground[1] / 2.0),
+        };
+        y.map(|y| self.at.at[1] + y)
+    }
+
+    /// Whether it grows there: not where it is steep, and not under one of the boxes.
+    fn free<'b>(&self, at: Vec3, u: f32, mut boxes: impl Iterator<Item = &'b (&'b Thing, Vec<f32>)>) -> bool {
+        let p = self.pose.inverse_transform_point(Vec3::new(at.x, self.at.at[1], at.z));
+        let steep = self.kind.land.as_ref().is_some_and(|land| land.flat(p.x, p.z) < 0.78 + 0.1 * u);
+        !steep
+            && !boxes.any(|(t, n)| {
+                let p = t.pose().inverse_transform_point(at);
+                t.id != self.at.id
+                    && p.x.abs() * 2.0 < n[0]
+                    && p.z.abs() * 2.0 < n[2]
+                    && p.y < n[1] / 2.0
+                    && p.y > -n[1] / 2.0 - self.kind.grass
+            })
+    }
+
+    /// The color of one tuft.
+    fn paint(&self, t: f32, u: f32) -> [f32; 3] {
+        let (color, bright) = (self.color, 0.85 + 0.3 * t);
+        [color[0] * bright * (0.9 + 0.3 * u), color[1] * bright, color[2] * bright]
+    }
+}
+
+/// Where tufts are in the style `toy`, each with the sixteen numbers of a thing.
+pub fn grass(game: &Game, w: &World, now: u32, eye: Vec3, sees: impl Fn(Vec3, f32) -> bool, out: &mut Vec<f32>) {
+    let (steps, time) = ((MEADOW / APART) as i32, now as f32 / 60.0);
+    let (fields, boxes) = fields(game, w, eye, MEADOW);
+    for field in fields {
         let middle = [eye.x, eye.z].map(|n| (n / APART).round() as i32);
         for (a, b) in (-steps..=steps).flat_map(|a| (-steps..=steps).map(move |b| (a, b))) {
             let id = [middle[0] + a, middle[1] + b];
@@ -298,42 +359,141 @@ pub fn grass(game: &Game, w: &World, now: u32, eye: Vec3, sees: impl Fn(Vec3, f3
                 continue;
             }
             let (x, z) = ((id[0] as f32 + s - 0.5) * APART, (id[1] as f32 + t - 0.5) * APART);
-            let p = pose.inverse_transform_point(Vec3::new(x, field.at[1], z));
-            let y = match &kind.land {
-                Some(land) => land.at(p.x, p.z),
-                // A box, or a plane, which has no height.
-                None if ground.len() == 2 => (p.x.abs() * 2.0 < ground[0] && p.z.abs() * 2.0 < ground[1]).then_some(0.0),
-                None => (p.x.abs() * 2.0 < ground[0] && p.z.abs() * 2.0 < ground[2]).then_some(ground[1] / 2.0),
-            };
-            let Some(at) = y.map(|y| Vec3::new(x, field.at[1] + y, z)).filter(|at| sees(*at, 0.6)) else { continue };
-            let covered = |(t, n): &(&Thing, &Vec<f32>)| {
-                let p = t.pose().inverse_transform_point(at);
-                t.id != field.id
-                    && p.x.abs() * 2.0 < n[0]
-                    && p.z.abs() * 2.0 < n[2]
-                    && p.y < n[1] / 2.0
-                    && p.y > -n[1] / 2.0 - kind.grass
-            };
-            if kind.land.as_ref().is_some_and(|land| land.flat(p.x, p.z) < 0.78 + 0.1 * u) || boxes.iter().any(covered) {
+            let Some(at) = field.high(x, z).map(|y| Vec3::new(x, y, z)).filter(|at| sees(*at, 0.6)) else { continue };
+            if !field.free(at, u, boxes.iter()) {
                 continue;
             }
             // Wind goes over it in waves.
             let wind = (time * 1.7 + x * 0.35 + z * 0.2).sin() * 0.1 + (time * 3.1 + x * 1.3 + s * 6.0).sin() * 0.04;
             let turn = Quat::from_rotation_z(-wind) * Quat::from_rotation_y(u * TAU);
-            let size = kind.grass * (0.6 + 0.7 * r) * (1.0 - 0.45 * far);
-            let bright = 0.85 + 0.3 * t;
+            let size = field.kind.grass * (0.6 + 0.7 * r) * (1.0 - 0.45 * far);
+            let [red, green, blue] = field.paint(t, u);
             out.extend([at.x, at.y - 0.02, at.z, 1.0, turn.x, turn.y, turn.z, turn.w]);
-            out.extend([
-                color[0] * bright * (0.9 + 0.3 * u),
-                color[1] * bright,
-                color[2] * bright,
-                0.0,
+            out.extend([red, green, blue, 0.0, 1.0, 0.0, size * 0.9, size]);
+        }
+    }
+}
+
+/// The grass of the style `real` reaches so far, and lies in squares of so many tufts on each side.
+const REACH: f32 = 70.0;
+const SIDE: i32 = 12;
+/// Further away than this tufts are thin. In shader.wgsl the blades that these do not have are gone a little before.
+const THIN: f32 = 14.0;
+/// So many squares are remembered.
+const SQUARES: usize = 4000;
+
+/// Squares of grass that were worked out before: for a thing, those tufts that last and those that do not, and a square. The first
+/// number follows from all that they depend on, so it only saves time.
+#[derive(Default)]
+pub struct Meadow(BTreeMap<Square, (u64, Vec<f32>)>);
+
+type Square = (u32, bool, [i32; 2]);
+
+impl Meadow {
+    /// The tufts around the eye in the style `real`: first whole ones, then thin ones. Gives the number of the whole ones. The shader
+    /// makes each smaller until it is gone at its own distance, and moves it in the wind.
+    pub fn grass(&mut self, game: &Game, w: &World, eye: Vec3, sees: impl Fn(Vec3, f32) -> bool, out: &mut Vec<f32>) -> u32 {
+        let (wide, from) = (APART * SIDE as f32, out.len());
+        let (fields, boxes) = fields(game, w, eye, REACH);
+        let squares = |x: f32, z: f32, r: f32| {
+            [(x, eye.x), (z, eye.z)].map(|(n, e)| {
+                let side = |n: f32| (n.clamp(e - REACH, e + REACH) / wide).floor() as i32;
+                side(n - r)..=side(n + r)
+            })
+        };
+        let mut over: BTreeMap<[i32; 2], Vec<usize>> = BTreeMap::new();
+        for (i, (t, n)) in boxes.iter().enumerate() {
+            let [a, b] = squares(t.at[0], t.at[2], n.iter().map(|n| n * n).sum::<f32>().sqrt() / 2.0 + APART);
+            a.for_each(|x| b.clone().for_each(|z| over.entry([x, z]).or_default().push(i)));
+        }
+        if self.0.len() > SQUARES {
+            self.0.clear();
+        }
+        let mut thin = Vec::new();
+        for field in &fields {
+            let [a, b] = squares(eye.x, eye.z, REACH);
+            for square in a.flat_map(|x| b.clone().map(move |z| [x, z])) {
+                let [x, z] = square.map(|n| n as f32 * wide);
+                let near = libm::hypotf((x - eye.x).max(eye.x - x - wide).max(0.0), (z - eye.z).max(eye.z - z - wide).max(0.0));
+                let (x, z) = (x + wide / 2.0, z + wide / 2.0);
+                let middle = Vec3::new(x, field.high(x, z).unwrap_or(field.at.at[1]), z);
+                if near > REACH || !sees(middle, 6.0) {
+                    continue;
+                }
+                let over = over.get(&square).map_or(&[][..], |all| all);
+                let sign = field.sign(over.iter().map(|i| &boxes[*i]));
+                for lasts in [true, false].into_iter().filter(|lasts| *lasts || near < THIN) {
+                    let known = self.0.entry((field.at.id, lasts, square)).or_default();
+                    if known.0 != sign {
+                        *known = (sign, field.square(square, lasts, &|| over.iter().map(|i| &boxes[*i])));
+                    }
+                    let many = known.1.as_chunks::<16>().0.partition_point(|t| t[11] > near);
+                    if near < THIN { &mut *out } else { &mut thin }.extend(&known.1[..many * 16]);
+                }
+            }
+        }
+        let whole = (out.len() - from) / 16;
+        out.extend(thin);
+        whole as u32
+    }
+}
+
+impl Field<'_> {
+    /// Another number when the ground, its color or one of the boxes over it changes. Never 0.
+    fn sign<'b>(&self, boxes: impl Iterator<Item = &'b (&'b Thing, Vec<f32>)>) -> u64 {
+        let mut all = Vec::new();
+        for t in std::iter::once(self.at).chain(boxes.map(|b| b.0)) {
+            let pose = t.pose();
+            all.extend([t.id, t.kind as u32]);
+            all.extend(t.at.iter().chain(&pose.rotation.to_array()).chain(&self.color).map(|n| n.to_bits()));
+        }
+        hash(&all.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>()) | 1
+    }
+
+    /// The tufts of a square, those first that last longest. A few are seen from far away.
+    fn square<'b, B: Iterator<Item = &'b (&'b Thing, Vec<f32>)>>(
+        &self,
+        [a, b]: [i32; 2],
+        lasts: bool,
+        boxes: &dyn Fn() -> B,
+    ) -> Vec<f32> {
+        let mut all = Vec::new();
+        for id in (0..SIDE * SIDE).map(|i| [a * SIDE + i % SIDE, b * SIDE + i / SIDE]) {
+            let [r, s, t, u] = dice(id[0] as u32, id[1] as u32, 5);
+            let reach = 10.0 + (REACH - 10.0) * r * r * r;
+            let (x, z) = ((id[0] as f32 + s) * APART, (id[1] as f32 + t) * APART);
+            let Some(y) = Some(()).filter(|()| lasts == (reach > THIN)).and_then(|()| self.high(x, z)) else { continue };
+            if !self.free(Vec3::new(x, y, z), u, boxes()) {
+                continue;
+            }
+            // It has the light of the ground, so it must face the same way.
+            let p = self.pose.inverse_transform_point(Vec3::new(x, y, z));
+            let [dx, dz] = self.kind.land.as_ref().and_then(|land| land.slope(p.x, p.z)).unwrap_or_default();
+            let up = self.pose.rotation * Vec3::new(-dx, 1.0, -dz).normalize();
+            let turn = Quat::from_rotation_y(u * TAU);
+            let size = self.kind.grass * (0.6 + 0.7 * r);
+            let [red, green, blue] = self.paint(t, u);
+            all.push([
+                x,
+                y - 0.02,
+                z,
                 1.0,
-                0.0,
+                turn.x,
+                turn.y,
+                turn.z,
+                turn.w,
+                red,
+                green,
+                blue,
+                reach,
+                up.x,
+                up.z,
                 size * 0.9,
                 size,
             ]);
         }
+        all.sort_by(|a, b| b[11].total_cmp(&a[11]));
+        all.concat()
     }
 }
 
@@ -411,6 +571,35 @@ mod tests {
         let tufts: Vec<&[f32]> = out.chunks(16).collect();
         assert!(tufts.len() > 2000, "{}", tufts.len());
         assert!(tufts.iter().all(|t| t[2].abs() >= 2.0 && t[0].abs() <= 20.0 && (t[1] - 0.48).abs() < 0.01));
+    }
+
+    #[test]
+    fn a_meadow_reaches_far_and_remembers_its_squares() {
+        let kinds = r#""field": { "shape": "box 200 1 200", "body": "fixed", "grass": 0.5 }, "road": { "shape": "box 4 .2 200", "body": "fixed" }"#;
+        let at = |z: f32| {
+            sim(
+                "",
+                kinds,
+                &format!(r#"{{ "kind": "field", "at": [0, 0, 0] }}, {{ "kind": "road", "at": [0, 0.5, {z}], "turn": 90 }}"#),
+            )
+        };
+        let see = |known: &mut Meadow, z: f32, x: f32| {
+            let (s, mut out) = (at(z), Vec::new());
+            let whole = known.grass(&s.shared.game, &s.world(), Vec3::new(x, 3.0, 0.0), |_, _| true, &mut out);
+            (whole, out)
+        };
+        let mut known = Meadow::default();
+        let first = see(&mut known, 0.0, 0.0);
+        let far = |t: &[f32]| t[0].hypot(t[2]);
+        let tufts = first.1.as_chunks::<16>().0;
+        assert!(tufts.iter().any(|t| far(t) > 60.0) && tufts.iter().all(|t| t[2].abs() >= 2.0));
+        // Thin ones are only where the shader has already taken the other blades away.
+        assert!(first.0 > 500 && tufts[first.0 as usize..].iter().all(|t| far(t) >= THIN));
+        // What it remembers is never wrong: not from another place, and not when the road has moved.
+        for (z, x) in [(0.0, 9.0), (8.0, 9.0), (0.0, 0.0)] {
+            assert!(see(&mut known, z, x) == see(&mut Meadow::default(), z, x), "{z} {x}");
+        }
+        assert!(see(&mut known, 0.0, 0.0) == first && see(&mut known, 8.0, 0.0) != first);
     }
 
     #[test]

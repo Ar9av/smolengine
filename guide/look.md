@@ -118,7 +118,7 @@ Rules cannot change a pattern. When ice breaks, put another kind in its place: `
 
 - `"emits": "smoke"` in a kind: also `fire`, `sparks`, `dust` and `spray` (a fountain). Then a size and a color if you like: `"smoke 2 #333333"`. A list gives several: `"emits": ["fire", "smoke .8", "sparks"]`. Give a fire `light` and orange `color` too. It follows the thing and leaves a trail behind it when it moves. A rule turns it down with `me.size`, and off with `me.size = 0`.
 - To let smoke come out of a chimney or dust from a wheel, put a kind there that has only `"body": "none"` and `emits`.
-- `"grass": 0.5` on a `fixed` kind whose shape is `hills`, a `box` or a `plane`: grass half a unit high near the camera, in the color of the ground, moved by wind. Other boxes, such as roads and floors, stay free of it, and so do steep hills. Nothing touches it.
+- `"grass": 0.5` on a `fixed` kind whose shape is `hills`, a `box` or a `plane`: grass half a unit high near the camera, in the color of the ground, moved by wind. In the style `real` it reaches 70 units far, gets thinner on the way, and takes up to about 130000 triangles of the budget. Other boxes, such as roads and floors, stay free of it, and so do steep hills. Nothing touches it.
 - Who swims under a `liquid` sees only its color after some 20 units.
 
 All of it is only drawn: rules cannot ask about it, and it never changes how a game ends.

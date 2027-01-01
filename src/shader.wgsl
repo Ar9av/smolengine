@@ -152,6 +152,21 @@ fn stands(t: Thing, view: mat4x4f) -> vec3f {
   return rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz + windy(t) + sprig(t, view, g.sun.xyz);
 }
 
+// A corner of a tuft of grass in the style `real`, see `Meadow` in src/puffs.rs: the last number of its color says from how far
+// away it is seen. It gets smaller before, and first go the blades that thin tufts do not have. Blades get wider far away, as there
+// are fewer, and as those thinner than a pixel would flicker. Above 0: from where its blades come out of the ground.
+fn blown(t: Thing, bare: f32) -> vec3f {
+  let far = length(t.place.xyz - g.eye.xyz);
+  let goes = select(1.0, 1.0 - smoothstep(7.0, 13.5, far), t.skin.y > 20.5);
+  let size = smoothstep(0.0, 0.3, 1.0 - far / t.color.w) * goes * (1.0 - 0.7 * bare);
+  let at = rotate(t.turn, (t.at + vec3f(t.uv.x, 0.0, t.uv.y) * far / 40.0) * t.surface.zwz * size);
+  // Wind goes over it in waves, and sometimes stronger.
+  let time = g.sunlight.w;
+  let p = t.place.xz;
+  let wind = sin(time * 1.7 + p.x * 0.35 + p.y * 0.2) * 0.1 * (1.0 + sin(time * 0.5 + p.x * 0.05 - p.y * 0.04)) + sin(time * 3.1 + p.x * 1.3 + p.y) * 0.04;
+  return t.place.xyz + at + vec3f(wind, 0.0, wind * 0.4) * at.y;
+}
+
 // What the map of slopes says about a place on hills: the way it faces, in the world, how open to the sky it is, and whether it
 // is a hollow (below 0) or a ridge.
 struct Land { n: vec3f, free: f32, ridge: f32 }
@@ -186,6 +201,17 @@ fn faces(in: Lit) -> Land {
     return Lit(g.view * vec4f(world, 1.0), world, vec3f(0.0, 1.0, 0.0), near, vec3f(0.0, 1.0, 0.0), vec4f(t.color.rgb, glow),
       vec4f(t.skin.w, t.skin.z, t.skin.y, 1.0), map,
       vec3f(select(f32((kind & 7) + 1), f32(WIDE) + max(t.surface.z, t.surface.w), kind >= WIDE), t.turn.yw));
+  }
+  if (abs(t.skin.y - 20.5) < 1.0 && g.look.x > 0.5) {
+    // On hills it has the colors of the ground, so that nobody sees where it ends.
+    var c = vec4f(t.color.rgb, 0.0);
+    if (g.look.z > 0.5) {
+      let m = meadow(t.place.xz);
+      c = vec4f(lush(c.rgb, m, 0.0), worn_out(m, 0.0, 0.0));
+    }
+    let world = blown(t, c.w);
+    let up = vec3f(t.surface.x, sqrt(max(1.0 - dot(t.surface.xy, t.surface.xy), 0.0)), t.surface.y);
+    return Lit(g.view * vec4f(world, 1.0), world, up, t.at, t.normal, vec4f(c.rgb * t.tint.r * t.tint.r * 1.25, 0.0), vec4f(0.0, t.skin.z, t.skin.y, 1.0), t.uv, vec3f(0.0));
   }
   let at = placed(t);
   let bones = held(t);
@@ -383,16 +409,29 @@ fn cloud3(p: vec3f) -> f32 {
   return mix(cloud(p.xy + k * 37.7), cloud(p.xy + (k + 1.0) * 37.7), f * f * (3.0 - 2.0 * f));
 }
 
+// How the ground of hills changes from place to place: in large and in small patches.
+fn meadow(p: vec2f) -> vec2f {
+  return vec2f(again(p, 86.0) * 0.6 + again(p, 369.0) * 0.4, again(p, 1434.0) * 0.6 + again(p, 4506.0) * 0.4);
+}
+
+// The color of grass there, and how much of it is worn down to the earth.
+fn lush(color: vec3f, m: vec2f, ridge: f32) -> vec3f {
+  let dry = smoothstep(0.35, 0.85, m.x * 0.8 + m.y * 0.3 + ridge * 2.0);
+  return color * mix(vec3f(0.5, 0.68, 0.5), vec3f(1.3, 1.02, 0.66), dry) * (0.55 + 0.6 * m.y);
+}
+fn worn_out(m: vec2f, steep: f32, ridge: f32) -> f32 {
+  return max(smoothstep(0.1, 0.22, steep + (m.y - 0.5) * 0.16 + ridge * 0.4), smoothstep(0.66, 0.78, m.y * 0.75 + m.x * 0.3) * 0.8);
+}
+
 // The ground of hills in the real style: lush in hollows and dry on ridges, bare earth where it gets steep or worn, and layers of
 // rock. `stone`: how much of it is rock, `look`: the pattern there.
 fn grown(in: Lit, color: vec3f, look: f32, steep: f32, ridge: f32, stone: f32) -> vec3f {
-  let p = in.world.xz;
-  let wide = again(p, 86.0) * 0.6 + again(p, 369.0) * 0.4;
-  let near = again(p, 1434.0) * 0.6 + again(p, 4506.0) * 0.4;
-  let dry = smoothstep(0.35, 0.85, wide * 0.8 + near * 0.3 + ridge * 2.0);
-  let grass = color * mix(vec3f(0.5, 0.68, 0.5), vec3f(1.3, 1.02, 0.66), dry) * (0.55 + 0.6 * near);
+  let m = meadow(in.world.xz);
+  let wide = m.x;
+  let near = m.y;
+  let grass = lush(color, m, ridge);
   let earth = vec3f(0.13, 0.088, 0.052) * (0.55 + 0.9 * near);
-  let bare = max(smoothstep(0.1, 0.22, steep + (near - 0.5) * 0.16 + ridge * 0.4), smoothstep(0.66, 0.78, near * 0.75 + wide * 0.3) * 0.8);
+  let bare = worn_out(m, steep, ridge);
   let layers = cloud(vec2f(in.world.y * 0.9 + near * 1.6, wide * 5.0)) * 0.6 + cloud(vec2f(in.world.y * 3.1 + near * 2.0, 3.0)) * 0.4;
   let rock = mix(vec3f(0.15, 0.138, 0.125), vec3f(0.36, 0.335, 0.3), layers);
   return mix(mix(grass, earth, bare), rock, stone) * look;
@@ -757,7 +796,7 @@ fn leaf(in: Lit) -> vec2f {
   }
   // Nothing real has one even color, or is equally smooth everywhere, or perfectly flat.
   var worn = 0.5;
-  if (g.look.x > 0.5 && !bare && !is_land) {
+  if (g.look.x > 0.5 && !bare && !is_land && !blades) {
     let large = cloud(uv * 3.7);
     let small = cloud(uv * 17.0);
     worn = cloud(uv * 0.9 + 4.0) * 0.5 + large * 0.3 + small * 0.2;
@@ -789,7 +828,7 @@ fn leaf(in: Lit) -> vec2f {
   if (leaves) { rough = 1.0; }
   if (hills && g.look.x > 0.5) {
     color = grown(in, in.color.rgb, look.x, 1.0 - plain.y, land.ridge, stone);
-  } else if (hills || blades) {
+  } else if (hills || (blades && g.look.x < 0.5)) {
     // Seen from afar, no meadow is one even green.
     let wide = again(in.world.xz, 86.0) * 0.6 + again(in.world.xz, 369.0) * 0.4;
     color = mix(color * mix(vec3f(0.72, 0.8, 0.8), vec3f(1.3, 1.14, 0.9), wide), vec3f(0.27, 0.25, 0.23) * look.x * (0.7 + 0.6 * wide), stone);
@@ -832,7 +871,7 @@ fn leaf(in: Lit) -> vec2f {
     // Where the light only grazes a surface, the shadow map leaves specks.
     * mix(1.0, smoothstep(0.0, 0.15, dot(plain, g.sun.xyz)), g.look.x);
   // Leaves let some of the light through that comes from behind them.
-  if (leaves) { light += color * vec3f(1.1, 1.2, 0.5) * g.sunlight.rgb * 0.8 * pow(max(dot(-v, g.sun.xyz), 0.0), 3.0); }
+  if (leaves || (blades && g.look.x > 0.5)) { light += color * vec3f(1.1, 1.2, 0.5) * g.sunlight.rgb * 0.8 * pow(max(dot(-v, g.sun.xyz), 0.0), 3.0); }
   var lamps = vec3f(0.0);
   for (var i = 0; i < i32(g.sky.w); i++) {
     let to = g.lights[i].at - in.world;

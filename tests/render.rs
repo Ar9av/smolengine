@@ -450,6 +450,10 @@ fn the_long_view_has_forests_valley_fog_and_stars() {
     let p = see(r#""fog": 600"#, &kinds, things).unwrap();
     assert!(red(&p, 0.1) > red(&p, 0.48) + 30, "{:?} {:?}", p.at(0.5, 0.1), p.at(0.5, 0.48));
 
+    // Toy hills have the same fog everywhere.
+    let p = look(&game(r#", "fog": 600"#, &kinds, things, ""), &Extra::default()).unwrap();
+    assert!(red(&p, 0.1) < red(&p, 0.48) + 15, "{:?} {:?}", p.at(0.5, 0.1), p.at(0.5, 0.48));
+
     let sky = |color: &str| {
         let p = see(&format!(r#""sky": "{color}", "sunlight": "{}""#, "#101020"), BOX, r#"{ "kind": "red", "at": [0, -3, 0] }"#);
         let p = p.unwrap();

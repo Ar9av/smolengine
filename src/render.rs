@@ -605,7 +605,7 @@ impl Renderer {
 
         let Some(c) = &self.canvas else { return };
         let mut work = self.device.create_command_encoder(&Default::default());
-        let solid = p.draws.len() - usize::from(p.grass);
+        let solid = p.draws.len() - p.grass;
         // Each pass draws only its part of everything: 0 and 1 are the shadows, 2 is what is in view.
         let some = |pass: &mut RenderPass, many: usize, part: usize| {
             pass.set_vertex_buffer(0, self.corners.slice(..));
