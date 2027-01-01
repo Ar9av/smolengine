@@ -93,6 +93,7 @@ Each is two text files, and stroll has a model as well. They are different on pu
 | [blocks](games/blocks) | A grid without any physics |
 | [stroll](games/stroll) | A person who walks, runs, jumps and waves, and neighbors who wave back |
 | [valley-run](games/valley-run) | A large world: a car on hills with 900 trees and stones, hounds that find their way to it, fire, dust, grass and a gate that breaks |
+| [moth-watch](games/moth-watch) | Throwing sparks with the mouse at moths that eat the laundry: cloth in the wind, lamps with shadows, and nights that are kept |
 | [pier](games/pier) | Close to real: sky, water, worn wood and stone, without a single picture file |
 | [two-friends](games/two-friends) | Two players who need each other, on one keyboard or on two computers |
 | [starter](games/starter) | The smallest one, to copy |

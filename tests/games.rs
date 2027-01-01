@@ -4,12 +4,13 @@ use smolengine::world::Game;
 use std::{fs, rc::Rc};
 
 /// A mistake for each game that an agent could make, and that a winning play must notice.
-const BREAK: [(&str, &str, &str); 11] = [
+const BREAK: [(&str, &str, &str); 12] = [
     ("biplane", "g.far >= g.goal", "g.far >= g.goal * 2"),
     ("blocks", "g.lines += 1", "g.lines += 0"),
     ("lanes", "me.lane = to;", "me.lane = 0;"),
     ("last-light", "jump(me, \"jump\", me.jump)", "jump(me, \"jump\", 0.3)"),
     ("marble", "x * me.top", "-x * me.top"),
+    ("moth-watch", "g.caught += 1", "g.caught += 0"),
     ("pier", "x * me.top", "-x * me.top"),
     ("starter", "score += 1", "score += 0"),
     ("stroll", "g.greeted += 1", "g.greeted += 0"),
@@ -37,11 +38,10 @@ fn every_game_is_won_lost_and_breaks_loudly() {
                 let game = open(&rules);
                 let plays = ["win", "lose"].map(|p| (p.to_string(), read(&format!("plays/{p}.json"))));
                 let said = check_game(&game, &plays).unwrap().to_string();
-                // Which movements a model has, or how steep hills are, is no mistake.
-                assert!(
-                    !said.lines().any(|l| l.starts_with("note:") && !l.contains("idle is") && !l.contains("can be walked on")),
-                    "{name}: {said}"
-                );
+                // Which movements a model has, how steep hills are, or what is kept, is no mistake.
+                let fine = ["idle is", "can be walked on", "kept for the next game"];
+                let bad = |l: &str| l.starts_with("note:") && !fine.iter().any(|f| l.contains(f));
+                assert!(!said.lines().any(bad), "{name}: {said}");
                 let [win, lose] = plays.map(|(p, text)| Play::parse(&p, &text).unwrap());
                 let (won, lost) = (play(&game, &win).unwrap(), play(&game, &lose).unwrap());
                 assert!(won.failures.is_empty() && won.result.starts_with("won"), "{name}: {} {:?}", won.result, won.failures);
@@ -69,6 +69,7 @@ fn recorded_plays_end_in_the_same_worlds_everywhere() {
         ("tests/stones", "fall", "9dd129fc46d168b9"),
         ("tests/wild", "all", "416fbb7a12b6523f"),
         ("tests/cloth", "all", "4186e1d65a1693d5"),
+        ("games/moth-watch", "win", "755dfde831d5a385"),
     ] {
         let read = |file: &str| fs::read_to_string(format!("{}/{game}/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let world = Rc::new(Game::parse(&read("game.json"), &read("game.rhai")).unwrap());

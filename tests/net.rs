@@ -161,6 +161,37 @@ fn two_computers_play_in_the_same_world() {
     assert_eq!([1, 2].map(|i| theirs[i].to_string()), ["3", "5"], "the guest begins with what the host had saved");
     drop(live);
 
+    // Cloth in the wind, a mouse on each side, and a later night that only the host keeps.
+    let read = |f: &str| std::fs::read_to_string(format!("games/moth-watch/{f}")).unwrap();
+    let game = read("game.json").replace(r#""fire": ["#, r#""fire2": "F", "fire": ["#).replace(
+        r#"{ "kind": "keeper", "at": [-1, 0.87, 2.6] }"#,
+        r#"{ "kind": "keeper", "at": [-1, 0.87, 2.6] }, { "kind": "friend", "at": [3, 0.87, 3] }"#,
+    );
+    let game = game.replace(r#""spark": {"#, r#""friend": { "shape": "capsule .38 1.7", "body": "character" }, "spark": {"#);
+    let more = r#"fn friend_tick(g, me) { aim(me, 2); if held("fire2") == 1 && every(0.3) { shoot(create("spark", me.x, 1.3, me.z), 20, 2); } }"#;
+    let rules =
+        read("game.rhai").replace(r#"other.kind != "keeper""#, r#"other.kind != "keeper" && other.kind != "friend""#) + more;
+    let guest = std::thread::spawn(move || {
+        let mut live = connect(&|| join("127.0.0.1"));
+        let _ = play_along(&mut live, "aim moth; hold fire 0-60s");
+        assert!(live.saved().is_none() && live.game.saved.len() == 1);
+        let w = live.sim.world();
+        (w.tick, w.hash(), w.game.clone())
+    });
+    let mut live = host(&game, &rules, None, 7, r#"{"night":3}"#, Rc::new(files), Vec::new(), |_| {}).unwrap();
+    live.point((427.0, 180.0), (1280, 720));
+    live.key("Mouse", true);
+    wait(&mut live, "the night to end", |l| l.sim.world().over.is_some());
+    {
+        let (w, theirs) = (live.sim.world(), guest.join().unwrap());
+        assert_eq!((w.tick, w.hash(), w.game.clone()), theirs);
+        // Fields are sorted by name.
+        assert!(w.over == Some(smolengine::sim::Over::Won), "{:?}", w.over);
+        assert_eq!([3, 4].map(|i| w.game[i].to_string()), ["14", "4"], "need and night");
+    }
+    assert_eq!(live.saved().unwrap(), r#"{"night":4}"#);
+    drop(live);
+
     // A computer that knows the greeting and then sends anything else is refused.
     let other = std::thread::spawn(|| {
         let mut s = connect_to_host();

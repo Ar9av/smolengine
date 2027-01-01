@@ -1,0 +1,1 @@
+{ "input": "aim moth; hold fire 0-60s", "ticks": 3600, "until": "over", "saved": { "night": 8 }, "expect": ["won", "night == 9"] }
