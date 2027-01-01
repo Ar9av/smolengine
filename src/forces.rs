@@ -1,10 +1,11 @@
 //! What holds things together and moves them besides falling: joints and motors, wheels, water, blasts, and things that break.
 
 use crate::mesh;
-use crate::sim::{DT, Shapes, World};
-use crate::world::{Body, Game};
+use crate::sim::{DT, Shapes, TOUCH, Thing, World};
+use crate::world::{Body, Game, Value};
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 use rapier3d::math::{Pose, Rotation, Vector};
+use rapier3d::parry::query::distance;
 use rapier3d::prelude::*;
 
 /// Joints in a world, and things that one breaks into.
@@ -22,8 +23,20 @@ pub struct Car {
 }
 
 /// How to write each joint, for messages.
-const JOINTS: &str =
-    "\"weld\", \"ball\", \"hinge y\", \"hinge y -90 90\" (degrees), \"slide x\", \"slide x 0 4\", \"rope 3\" or \"spring 3\"";
+const JOINTS: &str = "\"weld\", \"ball\", \"ball 40\" or \"hinge y -90 90\" (degrees), \"hinge y\", \"slide x\", \"slide x 0 4\", \"rope 3\" or \"spring 3\", and \"weld break 50\" for one that breaks";
+
+/// Things that flow, the boxes around them, and the speeds of what is in them.
+pub(crate) type Flows = Vec<(usize, Aabb, Vector)>;
+
+/// How much faster a flow makes something in a tick, until that goes along with it. Strong enough to lift it, and to drag it
+/// over a floor.
+pub(crate) fn along(speed: Vector, flow: Vector, gravity: f32) -> Vector {
+    if flow.length() < 0.01 {
+        return Vector::ZERO;
+    }
+    let way = flow.normalize();
+    way * (flow.length() - speed.dot(way)).clamp(0.0, (gravity * 2.0 + 10.0) * DT)
+}
 
 impl World {
     /// Puts four wheels under a new thing.
@@ -34,7 +47,7 @@ impl World {
         drive.index_forward_axis = 2;
         // Per kilogram, as the vehicle code multiplies by the weight. It settles where the wheels were put.
         let low = TRAVEL * 0.4;
-        let stiff = game.gravity.max(1.0) / 4.0 / low;
+        let stiff = game.pull(t.kind).max(1.0) / 4.0 / low;
         let tuning = WheelTuning {
             suspension_stiffness: stiff,
             suspension_compression: stiff.sqrt() * 0.6,
@@ -83,6 +96,7 @@ impl World {
             let Some(i) = self.find(car.id) else { continue };
             let t = &mut self.things[i];
             let (Some(w), Some(body)) = (&game.kinds[t.kind].wheels, t.body) else { continue };
+            let gravity = game.pull(t.kind);
             let [gas, steer] = t.drive.take().unwrap_or([0.0; 2]);
             let p = &mut self.physics.0;
             let b = &p.bodies[body];
@@ -90,7 +104,7 @@ impl World {
             let against = gas * speed < 0.0 && speed.abs() > 0.5;
             let pull = if against { 0.0 } else { gas * 10.0 * w.grip * (1.0 - (speed / w.speed).abs()).max(0.0) };
             // Without the pedal it rolls out, and then stands still, on a slope too.
-            let brake = game.gravity.max(1.0) * if against || gas == 0.0 && speed.abs() < 1.0 { 0.9 } else { 0.25 };
+            let brake = gravity.max(1.0) * if against || gas == 0.0 && speed.abs() < 1.0 { 0.9 } else { 0.25 };
             // At a high speed the same turn would throw it over.
             let most = 0.6 / (1.0 + speed.abs() / 14.0);
             for (n, wheel) in car.drive.wheels_mut().iter_mut().enumerate() {
@@ -108,7 +122,7 @@ impl World {
             if gas == 0.0 && speed.abs() < 0.5 && on_ground > 1 {
                 let b = &mut p.bodies[body];
                 let ahead = *b.rotation() * Vector::Z;
-                b.apply_impulse(ahead * (game.gravity * ahead.y * DT - ahead.dot(b.linvel())) * b.mass(), true);
+                b.apply_impulse(ahead * (gravity * ahead.y * DT - ahead.dot(b.linvel())) * b.mass(), true);
             }
         }
         cars.retain(|c| self.find(c.id).is_some());
@@ -196,6 +210,37 @@ impl World {
         }
     }
 
+    /// What flows now, the fastest first: which thing, the box around it, and how fast it carries what is in it.
+    pub(crate) fn flows(&self, game: &Game, shapes: &Shapes) -> Flows {
+        let flows = |k: usize| game.kinds[k].flow != [0.0; 3];
+        if !(0..game.kinds.len()).any(flows) {
+            return Vec::new();
+        }
+        let all = self.things.awake().map(|i| (i, &self.things[i])).filter(|(_, t)| t.alive && flows(t.kind));
+        let all = all.filter_map(|(i, t)| {
+            let (pose, way) = (t.pose(), Vector::from(game.kinds[t.kind].flow));
+            Some((i, shapes[t.kind].as_ref()?.compute_aabb(&pose).loosened(TOUCH), pose.rotation * way))
+        });
+        let mut all: Flows = all.collect();
+        all.sort_by(|a, b| b.2.length_squared().total_cmp(&a.2.length_squared()));
+        all
+    }
+
+    /// The fastest flow that a thing is in, or no speed.
+    pub(crate) fn flow(&self, game: &Game, shapes: &Shapes, flows: &Flows, i: usize) -> Vector {
+        let Some((pose, shape)) = (!flows.is_empty()).then(|| self.outside(shapes, i)).flatten() else { return Vector::ZERO };
+        let area = shape.compute_aabb(&pose);
+        let inside = |(n, near, _): &&(usize, Aabb, Vector)| {
+            let t = &self.things[*n];
+            if game.kinds[t.kind].liquid > 0.0 {
+                return self.surface(game, shapes, *n, pose.translation).is_some_and(|top| top > area.mins.y);
+            }
+            let apart = |other: &SharedShape| distance(&pose, &*shape.0, &t.pose(), &*other.0).is_ok_and(|d| d.distance <= TOUCH);
+            near.intersects(&area) && shapes[t.kind].as_ref().is_some_and(apart)
+        };
+        flows.iter().find(inside).map_or(Vector::ZERO, |f| f.2)
+    }
+
     /// Ties `a` to `b`, at a place or else where `a` is.
     pub fn join(&mut self, game: &Game, a: usize, b: usize, how: &str, at: Option<[f32; 3]>) -> Result<(), String> {
         // Either of the two can be the soft one.
@@ -219,8 +264,10 @@ impl World {
         if self.physics.0.impulse_joints.len() >= MOST_JOINTS {
             return Err(format!("there are already {MOST_JOINTS} joints: join things once, in their start rule"));
         }
-        let words: Vec<&str> = how.split_whitespace().collect();
         let wrong = || format!("\"{how}\" is no joint: write {JOINTS}");
+        let (joint, holds) = how.split_once("break").map_or((how, None), |(joint, n)| (joint, Some(n.trim().parse::<f32>())));
+        let holds = holds.map(|n| n.ok().filter(|n| (0.001..=1e6).contains(n)).ok_or_else(wrong)).transpose()?;
+        let words: Vec<&str> = joint.split_whitespace().collect();
         let numbers: Option<Vec<f32>> =
             words.iter().skip(1).filter(|w| !["x", "y", "z"].contains(w)).map(|w| w.parse().ok()).collect();
         let numbers = numbers.filter(|n| n.iter().all(|n| n.abs() <= 1000.0)).ok_or_else(wrong)?;
@@ -244,10 +291,16 @@ impl World {
             _ => None,
         };
         let between = tb.pose().inverse_transform_point(at.unwrap_or(tb.at).into());
-        let joint: GenericJoint = match (words.first().copied().unwrap_or(""), axis, &numbers[..]) {
+        let mut joint: GenericJoint = match (words.first().copied().unwrap_or(""), axis, &numbers[..]) {
             ("weld", None, []) => seen(Rotation::IDENTITY)(GenericJointBuilder::new(JointAxesMask::LOCKED_FIXED_AXES)).build(),
             ("ball", None, []) => {
                 seen(Rotation::IDENTITY)(GenericJointBuilder::new(JointAxesMask::LOCKED_SPHERICAL_AXES)).build()
+            }
+            // It may turn around the axis that points up, and lean so far to all sides.
+            ("ball", None, [most]) if (1.0..=170.0).contains(most) => {
+                let joint = seen(Rotation::IDENTITY)(GenericJointBuilder::new(JointAxesMask::LOCKED_SPHERICAL_AXES));
+                let lean = JointAxesMask::ANG_X | JointAxesMask::ANG_Z;
+                joint.coupled_axes(lean).limits(JointAxis::AngX, [-1.0, most.to_radians()]).build()
             }
             ("hinge", Some(axis), _) => {
                 let joint = seen(axis)(GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES));
@@ -266,12 +319,52 @@ impl World {
             }
             _ => return Err(wrong()),
         };
+        joint.user_data = holds.map_or(0, |n| n.to_bits().into());
         self.physics.0.insert_impulse_joint(to, body, joint);
         Ok(())
     }
 
-    /// Turns or slides a thing along its joints. False: it has none that move so.
-    pub fn motor(&mut self, i: usize, speed: f32) -> bool {
+    /// One step of the physics engine. Joints that were pulled too hard in it break, and both things hear of that.
+    pub fn step(&mut self) {
+        let p = &mut self.physics.0;
+        if p.impulse_joints.iter().all(|j| j.1.data.user_data == 0) {
+            return p.step();
+        }
+        // The engine takes a step in parts, and only tells what joints did in the last one, which misses most blows. So each part is a step here.
+        let parts = p.integration_parameters.num_solver_iterations;
+        let moving = p.bodies.iter().filter(|b| b.1.is_kinematic() && b.1.position() != b.1.next_position());
+        let moving: Vec<_> = moving.map(|(h, b)| (h, *b.position(), *b.next_position())).collect();
+        (p.integration_parameters.dt, p.integration_parameters.num_solver_iterations) = (DT / parts as f32, 1);
+        let mut felt = vec![[0.0; 6]; p.impulse_joints.len()];
+        for n in 1..=parts {
+            for (h, from, to) in &moving {
+                p.bodies[*h].set_next_kinematic_position(from.lerp(to, n as f32 / parts as f32));
+            }
+            p.step();
+            for (felt, (_, j)) in felt.iter_mut().zip(p.impulse_joints.iter()) {
+                for (n, felt) in felt.iter_mut().enumerate() {
+                    // It holds, stops at a limit, or pulls like a spring. A twist counts too, but not that of a motor.
+                    *felt += j.impulses[n] + j.data.limits[n].impulse + if n < 3 { j.data.motors[n].impulse } else { 0.0 };
+                }
+            }
+        }
+        (p.integration_parameters.dt, p.integration_parameters.num_solver_iterations) = (DT, parts);
+        let torn = |felt: [f32; 6], holds: u128| {
+            holds > 0 && felt.iter().map(|n| n * n).sum::<f32>().sqrt() / DT > f32::from_bits(holds as u32)
+        };
+        let all = p.impulse_joints.iter().zip(felt).filter(|((_, j), felt)| torn(*felt, j.data.user_data));
+        let all: Vec<_> = all.map(|((h, j), _)| (h, [j.body1(), j.body2()])).collect();
+        for (h, pair) in all {
+            p.impulse_joints.remove(h, true);
+            let id = |b| Some(p.colliders.get(*p.bodies.get(b)?.colliders().first()?)?.user_data as u32);
+            if let [Some(a), Some(b)] = pair.map(id) {
+                self.told.extend([(a, b), (b, a)].map(|(a, b)| (a, "break".into(), Some(Value::Thing(Some(b))))));
+            }
+        }
+    }
+
+    /// Turns or slides a thing along its joints, at a speed or else `to` a place. False: it has none that move so.
+    pub fn motor(&mut self, i: usize, speed: f32, to: bool) -> bool {
         let Some(body) = self.things[i].body else { return false };
         let joints = &mut self.physics.0.impulse_joints;
         let all: Vec<_> = joints.attached_joints(body).filter(|j| j.1 == body).map(|j| j.2).collect();
@@ -282,7 +375,11 @@ impl World {
             let turns = free == JointAxesMask::LOCKED_REVOLUTE_AXES;
             if turns || free == JointAxesMask::LOCKED_PRISMATIC_AXES {
                 let (axis, speed) = if turns { (JointAxis::AngX, speed.to_radians()) } else { (JointAxis::LinX, speed) };
-                joint.data.set_motor_velocity(axis, speed, 30.0);
+                if to {
+                    joint.data.set_motor_position(axis, speed, 200.0, 28.0);
+                } else {
+                    joint.data.set_motor_velocity(axis, speed, 30.0);
+                }
                 any = true;
             }
         }
@@ -311,18 +408,33 @@ impl World {
         }
     }
 
-    /// Everything closer than `radius`. What is loose flies off, the faster the closer it is.
-    pub fn blast(&mut self, game: &Game, i: usize, radius: f32, speed: f32) -> Vec<usize> {
+    /// What is closer to `i` than `radius` and passes a test.
+    pub fn around(&self, game: &Game, i: usize, radius: f32, test: impl Fn(&Thing) -> bool) -> Vec<usize> {
         let from = Vector::from(self.things[i].at);
-        let solid = |t: &crate::sim::Thing| t.alive && game.kinds[t.kind].shape.is_some() && game.kinds[t.kind].land.is_none();
-        let near = |t: &crate::sim::Thing| Vector::from(t.at).distance(from) < radius;
+        let near = |t: &Thing| Vector::from(t.at).distance(from) < radius;
         let asleep = (0..game.kinds.len()).flat_map(|k| self.things.near(k, from.into()));
         let look = |many: usize| self.looked.set(self.looked.get() + many as u64);
         let asleep = asleep.inspect(|_| look(1)).filter(|s| s.0 < radius).inspect(|s| look(s.1.all.len()));
         let asleep = asleep.flat_map(|s| s.1.all.iter().map(|n| *n as usize));
         let all = self.things.awake().chain(asleep);
-        let mut all: Vec<usize> = all.filter(|n| *n != i && solid(&self.things[*n]) && near(&self.things[*n])).collect();
+        let mut all: Vec<usize> =
+            all.filter(|n| *n != i && self.things[*n].alive && test(&self.things[*n]) && near(&self.things[*n])).collect();
         all.sort_unstable();
+        all
+    }
+
+    /// Pushes a thing for this tick. Its weight is its mass times gravity.
+    pub fn force(&mut self, i: usize, force: [f32; 3]) {
+        if let Some(b) = self.things[i].body.and_then(|b| self.physics.0.bodies.get_mut(b)) {
+            b.add_force(force.into(), true);
+        }
+    }
+
+    /// Everything closer than `radius`. What is loose flies off, the faster the closer it is.
+    pub fn blast(&mut self, game: &Game, i: usize, radius: f32, speed: f32) -> Vec<usize> {
+        let from = Vector::from(self.things[i].at);
+        let solid = |t: &Thing| game.kinds[t.kind].shape.is_some() && game.kinds[t.kind].land.is_none();
+        let all = self.around(game, i, radius, solid);
         for n in &all {
             if !matches!(game.kinds[self.things[*n].kind].body, Body::Dynamic | Body::Soft) {
                 continue;

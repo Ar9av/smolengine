@@ -50,6 +50,14 @@ fn guard_tick(g, me) {
 }
 ```
 
+`probe(me, x, y, z)` is a ray that tells more: `()`, or a map with the `thing` it met, the place `x`, `y`, `z`, which way the surface faces there as `normal`, and the `distance`. `around(me, 5, "bat")` is a list of the bats whose middle is less than 5 away, nearest first; without a kind, of all things.
+
+```
+let floor = probe(me, 0, -50, 0);
+if floor != () && floor.normal.y > 0.9 { create("shadow", floor.x, floor.y, floor.z); }
+for bat in around(me, 5, "bat") { bat.hp -= 1; }
+```
+
 `sees(me, p)` is true when nothing solid is between them, `sees(me, p, 90)` only within 90 degrees around where `me` looks.
 
 ## Pointing with the mouse
@@ -104,7 +112,7 @@ fn lift_tick(g, me) {
 ```
 
 - `seek(me, other, 3)` walks toward a thing at that speed on every tick, turns to it, and leaves `vy` alone. It does not go around walls.
-- `route(me, other, 3)` does: it finds a way around walls, up ramps and steps, through doors and under bridges, and never walks off a ledge. For a `character` or a `moving` thing, on every tick. `false` means there is no way, and it goes as near as it can.
+- `route(me, other, 3)` does: it finds a way around walls, up ramps and steps, through doors and under bridges, and never walks off a ledge. For a `character` or a `moving` thing, on every tick. `false` means there is no way, and it goes as near as it can. `route(me, x, y, z, 3)` goes to a place in the same way.
 - `toward(me.x, 5, 0.1)` gives a number that is 0.1 nearer to 5, and never past it: `g.heat = toward(g.heat, 0, 0.01);`
 
 ## Remembering and waiting
@@ -128,6 +136,24 @@ fn guard_tick(g, me) {
 }
 
 fn guard_turn(g, me) { me.turn += 180; }
+```
+
+## Telling others, noises and states
+
+- `tell(other, "hurt", 5)` runs `fn bat_hurt(g, me, value)` for a bat, at the end of the tick. Kinds without such a rule ignore it, so it can go to all that `blast`, `around` or a touch finds. Without a value the rule is `fn bat_hurt(g, me)`. What a rule tells while it is told something arrives in the next tick.
+- `noise(me, 10)` runs `fn guard_hear(g, me, other)` for all within 10 units whose kind has that rule. `other` made the noise.
+- A kind with a text field `state` can have a rule for each state. The one that it names runs on every tick, after `guard_tick`. Each state needs a rule, also an empty one; `""` is no state.
+
+```
+"guard": { ..., "fields": { "state": "walk", "hp": 20, "x0": 0.0, "z0": 0.0 } }
+```
+
+```
+fn guard_walk(g, me) { route(me, 8, 0, 3, 2); }
+fn guard_hear(g, me, other) { me.x0 = other.x; me.z0 = other.z; me.state = "hunt"; }
+fn guard_hunt(g, me) { if !route(me, me.x0, 0, me.z0, 4) || abs(me.x - me.x0) + abs(me.z - me.z0) < 1 { me.state = "walk"; } }
+fn guard_hurt(g, me, value) { me.hp -= value; if me.hp <= 0 { remove(me); } }
+fn bullet_touch(g, me, other) { tell(other, "hurt", 5); noise(me, 10); remove(me); }
 ```
 
 ## Lifts

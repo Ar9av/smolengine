@@ -169,7 +169,12 @@ fn wide_hills_hold_what_moves_far_from_their_middle() {
     let rules = r#"
         fn hero_tick(g, me) {
           ahead(me, held("up") * 8); me.turn += held("right");
-          if tick() == 5 { g.seen = ray(me, 0, -50, 0).kind; }
+          if tick() == 5 {
+            g.seen = ray(me, 0, -50, 0).kind;
+            let p = probe(me, 0, -50, 0);
+            // Straight up from the slope, and as high as the hills are.
+            if abs(p.y - height(p.x, p.z)) > 0.05 || p.normal.y < 0.5 || p.normal.y > 1 { g.seen = "wrong"; }
+          }
         }
         fn hero_touch(g, me, other) { if other.kind == "land" { g.hits += 1; } }
         fn fast_start(g, me) { me.vy = -300; }

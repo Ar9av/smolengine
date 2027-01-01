@@ -104,6 +104,55 @@ fn a_crowd_takes_turns_to_look_for_a_way() {
 }
 
 #[test]
+fn a_patrol_goes_around_the_wall_from_place_to_place() {
+    let things = r#"{ "kind": "hero", "at": [0, 0.8, 8] }, { "kind": "wall", "at": [0, 1.5, 0] }"#;
+    // The bag holds which end it goes to, and how often it passed the end of the wall.
+    let rules = r#"fn hero_start(g, me) { g.bag = [0, 0]; }
+      fn hero_tick(g, me) {
+        let to = if g.bag[0] == 0 { -4 } else { 4 };
+        if !route(me, 0, 0, to, 6) { g.n = -100; }
+        if abs(me.z) < 0.06 && abs(me.x) > 10 { g.bag[1] += 1; }
+        if abs(me.z - to) < 0.3 && abs(me.x) < 0.3 { g.n += 1; g.bag[0] = 1 - g.bag[0]; }
+      }"#;
+    let s = sim(things, rules);
+    run(&s, 900);
+    let w = s.world();
+    assert!(w.game[N].to_string().parse::<i32>().unwrap() >= 3, "{} ends, at {:?}", w.game[N], w.things[1].at);
+    assert_ne!(w.game[BAG].to_string().split(", ").nth(1), Some("0"), "not through the wall");
+}
+
+#[test]
+fn things_are_told_hear_noises_and_have_states() {
+    let kinds = r#", "bomb": {}, "bat": { "fields": { "hp": 9, "state": "nap", "from": 0.0 } }"#;
+    let things =
+        r#"{ "kind": "bomb", "at": [3, 0, 0] }, { "kind": "bat", "at": [1, 0, 0] }, { "kind": "bat", "at": [-9, 0, 0] }"#;
+    let rules = r#"
+        fn bomb_tick(g, me) {
+          if tick() == 5 { noise(me, 8); remove(me); }
+          if tick() == 2 { for other in around(me, 50) { tell(other, "hurt", 4); } tell(nearest(me, "bat"), "ping"); }
+        }
+        fn bat_hurt(g, me, n) { me.hp -= n; }
+        fn bat_ping(g, me) { g.n += 1; tell(me, "ping"); }
+        fn bat_nap(g, me) { me.y += 1; }
+        fn bat_hear(g, me, other) { me.from = other.x; me.state = "hunt"; }
+        fn bat_hunt(g, me) { me.x += 1; }"#;
+    let s = open(kinds, things, rules).unwrap_or_else(|e| panic!("{e:#?}"));
+    run(&s, 10);
+    let then = s.snapshot();
+    run(&s, 10);
+    let hash = s.world().hash();
+    s.restore(&then);
+    run(&s, 10);
+    assert_eq!(s.world().hash(), hash);
+    let w = s.world();
+    let bat = |i: usize| (w.things[i].fields.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(" "), w.things[i].at);
+    // From the seventh tick on it hunts. The noise still had a place, although the bomb was gone.
+    assert_eq!(bat(1), ("3 5 hunt".into(), [15.0, 6.0, 0.0]));
+    assert_eq!(bat(2), ("0 5 nap".into(), [-9.0, 20.0, 0.0]));
+    assert_eq!(w.game[N].to_string(), "18", "who tells itself something hears it once in each tick");
+}
+
+#[test]
 fn sight_ends_at_walls_and_at_the_side() {
     let things = r#"{ "kind": "hero", "at": [0, 0.8, 8] }, { "kind": "flag", "at": [0, 0.8, 2] }, { "kind": "wall", "at": [0, 1.5, 0] }, { "kind": "flag", "at": [0, 0.8, -8] }"#;
     let rules = r#"fn hero_tick(g, me) {
@@ -116,6 +165,26 @@ fn sight_ends_at_walls_and_at_the_side() {
     assert_eq!(s.world().game[BAG].to_string(), "true, false, false", "it looks the other way");
     run(&s, 1);
     assert_eq!(s.world().game[BAG].to_string(), "true, false, true");
+}
+
+#[test]
+fn probes_measure_and_a_look_around_sorts() {
+    let things = r#"{ "kind": "hero", "at": [0, 3, 0] }, { "kind": "flag", "at": [5, 3, 0] }, { "kind": "flag", "at": [-2, 3, 0] },
+        { "kind": "flag", "at": [9, 3, 0] }, { "kind": "ramp", "at": [0, 1, -8] }, { "kind": "flag", "at": [2, 3, 0] }"#;
+    let rules = r#"fn hero_start(g, me) {
+        let down = probe(me, 0, -9, 0);
+        let slope = probe(me, 0, -4, -8);
+        g.bag = [down.thing.kind, down.y, down.distance, down.normal.y, probe(me, 0, 9, 0) == (), slope.thing.kind, slope.normal.z > 0.1];
+        for f in around(me, 6, "flag") { g.bag.push(f.x); }
+        g.n = around(me, 2.5).len();
+    }"#;
+    let s = sim(things, rules);
+    run(&s, 1);
+    let bag = s.world().game[BAG].to_string();
+    assert_eq!(bag, "floor, 0, 3, 1, true, ramp, true, -2, 2, 5", "of two that are equally close, the older one is first");
+    assert_eq!(s.world().game[N].to_string(), "2");
+    let asked = s.rules.question("around(hero, 6, \"flag\").len() == 3 && probe(hero, 0, -9, 0).distance > 2").unwrap();
+    assert!(s.rules.is_true(&asked).unwrap());
 }
 
 #[test]
@@ -162,6 +231,25 @@ fn mistakes_say_what_to_write() {
     wrong("me.names = [[1]];", "no other lists");
     wrong("me.time = ();", "it holds a number, not nothing");
     wrong("while true { after(me, 1, \"late\"); } } fn hero_late(g, me) {", "already wait for their time");
+    wrong("let a = probe(me, 0, -2, 0).normel;", "normel");
+    wrong("around(me, 5, \"flog\");", "did you mean \"flag\"?");
+    wrong("around(me, -1);", "around takes a number from 0");
+    wrong(r#"tell(me, "hit", 3);"#, "no rule has this name: write one like fn block_hit(g, me, value)");
+    wrong(r#"tell(me, "hit", 3); } fn hero_hit(g, me) {"#, "needs the rule fn hero_hit(g, me, value)");
+    wrong("noise(me, 5); } fn hero_hear(g, me) {", "write it as fn hero_hear(g, me, other)");
+    wrong("route(me, 3);", "write route(me, other, 3) or route(me, x, y, z, 3)");
+    let states = |rules: &str| {
+        let bat = r#", "bat": { "fields": { "state": "nap" } }"#;
+        let said = open(bat, r#"{ "kind": "bat", "at": [0, 0, 0] }"#, rules);
+        let said = said.and_then(|s| s.step(Inputs::parse("", &[]).unwrap().keys(0)).map_err(|e| vec![e]));
+        said.err().unwrap_or_default().join("\n")
+    };
+    let typo = states("fn bat_nap(g, me) {} fn bat_hnut(g, me) {}");
+    assert!(typo.contains("nothing ever calls bat_hnut"), "{typo}");
+    let typo = states(r#"fn bat_nap(g, me) {} fn bat_tick(g, me) { me.state = "hnut"; }"#);
+    assert!(typo.contains("needs the rule fn bat_hnut(g, me)"), "{typo}");
+    // Games that call such functions themselves go on as before.
+    assert_eq!(states(r#"fn bat_tick(g, me) { bat_nap(g, me); me.state = "other"; } fn bat_nap(g, me) {}"#), "");
     wrong("every(0);", "every takes a number from 0.01");
     let long = r#"let l = []; l.pad(200, "0123456789"); me.names = l;"#;
     wrong(long, "has 2000 letters");

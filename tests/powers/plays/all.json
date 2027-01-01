@@ -1,0 +1,6 @@
+{ "input": "", "ticks": 600, "expect": [
+  "breaks == 406 && heard == 1 && hurt == 6 && rounds > 0 && near > 20 && seen > 1000",
+  "abs(door.turn + 45) < 1 && lamp.y < 8 && lamp.y > 7.3",
+  "swum > 10 && highest > 10 && abs(feather.x - 26) < 1 && feather.z > -3",
+  "all(\"crate\")[2].x > -16 && all(\"guard\")[1].x > -16 && abs(nearest(table, \"crate\").y - table.y - 0.75) < 0.1"
+] }
