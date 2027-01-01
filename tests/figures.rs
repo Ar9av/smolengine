@@ -1,7 +1,10 @@
 //! Figures that move, with the one of games/stroll: what each part of it does is seen in where its bones are.
 
 use smolengine::figure::{Figure, Motion};
+use smolengine::play::Keys;
+use smolengine::sim::Sim;
 use smolengine::world::Game;
+use std::rc::Rc;
 
 /// The bones of that figure, in the order of the picture.
 const HIPS: usize = 1;
@@ -9,15 +12,31 @@ const FOOT_R: usize = 4;
 const FOOT_L: usize = 7;
 const CHEST: usize = 8;
 const FORE_R: usize = 10;
+const HAND_R: usize = 11;
 
 fn open(moves: &str, more: &str, rules: &str) -> Result<Game, Vec<String>> {
     let json = format!(
         r##"{{ "smolengine": 1, "name": "T", "gravity": 20, "controls": {{ "ahead": "W" }},
-        "kinds": {{ "walker": {{ "shape": "capsule .3 1.8", "model": "a.glb", "moves": {{ {moves} }}, "body": "character" }},
-            "floor": {{ "shape": "box 40 1 40", "body": "fixed" }} {more} }},
+        "kinds": {{ "walker": {{ "shape": "capsule .3 1.8", "model": "a.glb", "moves": {{ {moves} }}, "body": "character" {more} }},
+            "thing": {{ "shape": "box .1 .8 .1", "body": "none" }}, "floor": {{ "shape": "box 40 1 40", "body": "fixed" }} }},
         "levels": {{ "a": [{{ "kind": "floor", "at": [0, -0.5, 0] }}, {{ "kind": "walker", "at": [0, 0.91, 0] }}] }} }}"##
     );
     Game::open(&json, rules, &|_| Ok(std::fs::read("games/stroll/assets/figure.glb").unwrap()))
+}
+
+/// That game, where the walker has more settings, after some ticks.
+fn played(more: &str, rules: &str, ticks: u32) -> Result<Sim, String> {
+    let game = open(r#""wave": "Wave""#, more, rules).map_err(|e| e.join("\n"))?;
+    let sim = Sim::new(&Rc::new(game), 1, 0).map_err(|e| e.join("\n"))?;
+    (0..ticks).try_for_each(|_| sim.step(Keys::default()))?;
+    Ok(sim)
+}
+
+/// Where the bones of the walker are now, and the hash of its world.
+fn seen(sim: &Sim) -> (Vec<[f32; 3]>, u64) {
+    let (w, g) = (sim.world(), &sim.shared.game);
+    let t = w.things.iter().find(|t| g.kinds[t.kind].figure.is_some()).unwrap();
+    (bones(g.kinds[t.kind].figure.as_ref().unwrap(), &t.motion), w.hash())
 }
 
 /// Where each bone begins, seen from the middle of the thing.
@@ -45,7 +64,8 @@ fn who_waves_while_walking_walks_on() {
             if tick == 60 {
                 both.act(figure, which(name), false);
             }
-            [&mut plain, &mut both].map(|m| m.step(figure, 0.0, speed, None));
+            plain.step(figure, 0.0, speed, None);
+            both.step(figure, 0.0, speed, None);
             let now = bones(figure, &both);
             let far = now.iter().zip(&last).map(|(a, b)| apart(*a, *b)).fold(0.0, f32::max);
             assert!(far < 0.2, "{name}: something moves {far} in tick {tick}");
@@ -65,4 +85,33 @@ fn who_waves_while_walking_walks_on() {
     }
     let wrong = open(r#""wave": { "move": "Wove", "whole": 1, "legs": 2 }"#, "", "").unwrap_err().join("\n");
     assert!(wrong.contains("did you mean \"Wave\"") && wrong.contains("must be true or false") && wrong.contains("\"legs\""));
+}
+
+#[test]
+fn what_is_in_a_hand_goes_with_it() {
+    let more = r#", "carries": { "thing": { "on": "hand", "at": [0, 0.3, 0] } }"#;
+    let rules = |rule: &str| format!("fn walker_tick(g, me) {{ me.vz = 1.2; if tick() == 20 {{ act(me, \"wave\"); {rule} }} }}");
+    let after = |rule: &str, ticks: u32| seen(&played(more, &rules(rule), ticks).unwrap());
+    let (low, high) = (after("", 20).0, after("", 60).0);
+    let item = low.len() - 1;
+    assert!(high[HAND_R][1] > low[HAND_R][1] + 0.5);
+    let far = |all: &[[f32; 3]]| apart(all[HAND_R], all[item]);
+    assert!((far(&low) - far(&high)).abs() < 1e-4 && (0.2..0.4).contains(&far(&low)), "{} {}", far(&low), far(&high));
+    // Toward the thumb, which is in front when the arm hangs down.
+    assert!(low[item][2] > low[HAND_R][2] + 0.2, "{low:?}");
+    // It can be put away, which is only to be seen.
+    let gone = after("carry(me, \"thing\", false);", 60);
+    assert_eq!((gone.0[item], gone.0[HAND_R]), ([0.0; 3], high[HAND_R]));
+    assert_eq!(gone.1, after("", 60).1);
+    for (more, rule, says) in [
+        (more, "carry(me, \"floor\");", "has no floor to carry"),
+        (r#", "carries": { "thing": "knee" }"#, "", "unknown place \"knee\""),
+        (r#", "carries": { "thong": "hand" }"#, "", "did you mean \"thing\""),
+        (r#", "carries": { "walker": "hand" }"#, "", "other figures cannot be carried"),
+        (r#", "carries": { "thing": { "on": "back", "at": [1, 2], "turn": "up" } }"#, "", "carries.thing.turn"),
+        (r#", "carries": 7"#, "", "must be { ... }"),
+    ] {
+        let said = played(more, &rules(rule), 30).err().unwrap_or_default();
+        assert!(said.contains(says), "{said}");
+    }
 }

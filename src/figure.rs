@@ -4,7 +4,9 @@
 use crate::mesh::Mesh;
 use crate::model::{File, whole};
 use crate::play::TICKS_PER_SECOND;
+use crate::world::unknown;
 use rapier3d::glamx::{Mat3, Mat4, Quat, Vec3, Vec4};
+use rapier3d::math::Pose;
 use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 use std::ops::Range;
 use std::rc::Rc;
@@ -14,6 +16,8 @@ use std::sync::Arc;
 pub const MOST_BONES: usize = 256;
 /// Movements in one file.
 pub const MOST_MOVES: usize = 1000;
+/// Other kinds that one carries.
+pub const MOST_CARRIED: usize = 8;
 /// Kinds with movements in one game.
 pub const MOST_KINDS: usize = 100;
 /// All movements of a game together: their keys in the file, and their frames for every bone, part and track.
@@ -67,6 +71,7 @@ impl Stand {
 /// A part that can move.
 #[derive(Clone, Debug)]
 struct Joint {
+    called: String,
     /// The words of its name.
     name: Vec<String>,
     parent: usize,
@@ -84,8 +89,9 @@ pub struct Rig {
     /// The hip, the knee and the foot of each leg.
     legs: Vec<[usize; 3]>,
     head: Option<usize>,
-    /// Where the body above the legs begins.
+    /// Where the body above the legs begins, and what holds the head and the arms.
     waist: Option<usize>,
+    chest: Option<usize>,
 }
 
 /// What a model needs to move, and the file with its movements.
@@ -157,7 +163,8 @@ impl Rig {
             if moves.contains(&i) {
                 which.push(joints.len());
                 between.push(Mat4::IDENTITY);
-                joints.push(Joint { name: words(&name(n.id)), parent, end: 0, from, rest: Stand::new(n.own) });
+                let called = name(n.id);
+                joints.push(Joint { name: words(&called), called, parent, end: 0, from, rest: Stand::new(n.own) });
             } else {
                 which.push(parent);
                 between.push(from * n.own);
@@ -181,13 +188,18 @@ impl Rig {
         let legs = legs.filter(|l| l[0] > 0).take(8).collect();
         let head = rig.named(&["head"]).first().copied();
         (rig.legs, rig.head) = (legs, head);
-        rig.waist = (head.or(rig.named(&["hand", "wrist"]).first().copied()).zip(rig.legs.first())).map(|(top, leg)| {
+        let hand = rig.hand("r").or(rig.hand("l"));
+        // The last one above `top` that does not hold `other` too.
+        let below = |top: usize, other: usize| {
             let mut at = top;
-            while !rig.part(rig.joints[at].parent).contains(&leg[2]) {
+            while !rig.part(rig.joints[at].parent).contains(&other) {
                 at = rig.joints[at].parent;
             }
             at
-        });
+        };
+        let waist = head.or(hand).zip(rig.legs.first()).map(|(top, leg)| below(top, leg[2]));
+        let chest = head.zip(hand).map(|(head, hand)| rig.joints[below(head, hand)].parent);
+        (rig.waist, rig.chest) = (waist, chest);
         (rig, which)
     }
 
@@ -201,6 +213,24 @@ impl Rig {
             next = if found { j.end } else { next + 1 };
         }
         all
+    }
+
+    /// The hand on one side: `l` or `r`.
+    fn hand(&self, side: &str) -> Option<usize> {
+        let on =
+            |i: &usize| self.joints[*i].name.iter().any(|w| w.starts_with(side) && [side, "left", "right"].contains(&w.as_str()));
+        self.named(&["hand", "wrist"]).into_iter().find(on)
+    }
+
+    /// Where something can be carried: `hand`, `left hand`, `head`, `back`, or a bone as the file calls it.
+    fn spot(&self, name: &str) -> Option<usize> {
+        match name {
+            "hand" => self.hand("r"),
+            "left hand" => self.hand("l"),
+            "head" => self.head,
+            "back" => self.chest,
+            _ => self.joints.iter().skip(1).position(|j| j.called == name).map(|i| i + 1),
+        }
     }
 
     /// A joint and all that hang on it.
@@ -429,6 +459,8 @@ pub struct Figure {
     /// As in `Bones`.
     bones: Vec<(usize, Mat4)>,
     pub holds: Arc<Vec<[u8; 8]>>,
+    /// The kinds that it carries. The last bones are theirs.
+    pub carried: Vec<usize>,
     /// How much larger than in the file, the same for a corner as it is kept, and how far it is moved then.
     scale: f32,
     ratio: f32,
@@ -465,7 +497,64 @@ impl Figure {
         let plain = PLAIN.map(|p| moves.iter().position(|m| m.0 == p.0));
         let moves = moves.into_iter().map(|(name, clip, whole)| (name, clip.clone(), whole.unwrap_or(clip.whole))).collect();
         let (rig, holds) = (bones.rig.clone(), bones.holds.clone());
-        Ok(Self { moves, plain, rig, bones: bones.bones.clone(), holds, scale, ratio: 1.0 / inner, by })
+        Ok(Self { moves, plain, rig, bones: bones.bones.clone(), holds, carried: Vec::new(), scale, ratio: 1.0 / inner, by })
+    }
+
+    /// Puts another kind, which looks like `item`, into its hand or to another place. In a hand its front is where the fingers
+    /// begin, and its top is at the thumb. Everywhere else it stands like the figure.
+    pub fn carry(&mut self, mesh: &mut Mesh, kind: usize, item: &Mesh, on: &str, pose: Pose) -> Result<(), String> {
+        let joint = self.rig.spot(on).ok_or_else(|| {
+            let usual = ["hand", "left hand", "head", "back"].into_iter().filter(|s| self.rig.spot(s).is_some());
+            let all = self.rig.joints.iter().skip(1).take(60).map(|j| j.called.as_str());
+            unknown("place", on, usual.chain(all.filter(|n| !n.is_empty())))
+        })?;
+        if self.bones.len() >= MOST_BONES {
+            return Err(format!("a model that carries something can have {} bones", MOST_BONES - 1));
+        }
+        let mut first = self.rig.rest();
+        self.moves[0].1.mix(0.0, &mut first, |_| 1.0);
+        let at = self.rig.stand(&first);
+        let (rows, seen) = (self.rows(&at, 0), |i: usize| place(&at[i]) * self.scale + self.by);
+        // Its middle is that of the corners there.
+        let most = |h: &[u8; 8]| h[(0..4).max_by_key(|n| h[n + 4]).unwrap_or(0)] as usize;
+        let own = mesh.vertices.iter().zip(self.holds.iter()).filter(|(_, h)| self.bones[most(h)].0 == joint);
+        let (low, high) = mesh_bounds(own.map(|(v, hold)| bent(v.at.into(), hold, &rows)));
+        let mut middle = if low.x <= high.x { (low + high) / 2.0 } else { seen(joint) };
+        let mut turn = Quat::IDENTITY;
+        if on == "back" {
+            middle.z = low.z.min(middle.z);
+        } else if on.ends_with("hand") {
+            let finger = |n: &str| self.rig.part(joint).find(|i| self.rig.joints[*i].name.iter().any(|w| w == n)).map(seen);
+            let thumb = finger("index").zip(finger("pinky")).map_or(Vec3::Z, |(a, b)| a - b);
+            let front = (seen(joint) - seen(self.rig.joints[joint].parent)).normalize_or(Vec3::Z);
+            let top = thumb.reject_from_normalized(front).try_normalize().unwrap_or(front.any_orthonormal_vector());
+            turn = Quat::from_mat3(&Mat3::from_cols(top.cross(front), top, front));
+        }
+        let (turn, to) = (turn * pose.rotation, middle + turn * pose.translation);
+        let stands = Mat4::from_scale_rotation_translation(Vec3::splat(1.0 / self.ratio), turn, (to - self.by) / self.scale);
+        let held = at[joint].inverse() * stands;
+        if !held.is_finite() {
+            return Err(format!("the {on} of this model has no size"));
+        }
+        let hold = [self.bones.len() as u8, 0, 0, 0, 255, 0, 0, 0];
+        Arc::make_mut(&mut self.holds).extend(vec![hold; item.vertices.len()]);
+        mesh.add(item, &Pose::IDENTITY, None);
+        self.bones.push((joint, held));
+        self.carried.push(kind);
+        Ok(())
+    }
+
+    /// Where the bones bring their corners, when the joints are there. `bare` has a bit for each carried thing that is put away.
+    fn rows(&self, at: &[Mat4], bare: u8) -> Vec<[Vec4; 3]> {
+        let (by, own) = (self.by.to_array(), self.bones.len() - self.carried.len());
+        let one = |(i, (joint, m)): (usize, &(usize, Mat4))| {
+            if i >= own && bare >> (i - own) & 1 == 1 {
+                return [Vec4::ZERO; 3];
+            }
+            let r = rows(at[*joint] * *m);
+            [0, 1, 2].map(|n| (r[n].truncate() * self.ratio).extend(r[n].w * self.scale + by[n]))
+        };
+        self.bones.iter().enumerate().map(one).collect()
     }
 
     pub fn bones(&self) -> usize {
@@ -506,11 +595,7 @@ impl Figure {
             clip.mix((a.time + more) / clip.seconds, &mut own, |i| if upper.contains(&i) { share } else { legs });
         }
         let at = self.rig.stand(&own);
-        for (joint, m) in &self.bones {
-            for (r, by) in rows(at[*joint] * *m).into_iter().zip(self.by.to_array()) {
-                out.extend([r.x * self.ratio, r.y * self.ratio, r.z * self.ratio, r.w * self.scale + by]);
-            }
-        }
+        out.extend(self.rows(&at, m.bare).iter().flatten().flat_map(|r| r.to_array()));
     }
 }
 
@@ -540,6 +625,8 @@ pub struct Motion {
     acts: [Act; 2],
     /// How much the legs go on by themselves meanwhile.
     apart: f32,
+    /// A bit for each of `Figure::carried` that is put away.
+    bare: u8,
     /// Degrees. It turns a moment later than the thing.
     pub face: f32,
     /// How fast a character really went over the ground in the last tick.
@@ -556,7 +643,7 @@ impl Motion {
         // Many of them must not all breathe at once.
         let time = figure.filter(|f| f.plain[0].is_some()).map_or(0.0, |f| (id as f32 * 0.618).fract() * f.moves[0].1.seconds);
         let (shares, times) = ([1.0, 0.0, 0.0, 0.0], [time, 0.0, 0.0, 0.0]);
-        Self { shares, times, acts: [Act::default(); 2], apart: 0.0, face: turn, speed: 0.0 }
+        Self { shares, times, acts: [Act::default(); 2], apart: 0.0, bare: 0, face: turn, speed: 0.0 }
     }
 
     /// Plays a movement once. The same one goes on if it is under way.
@@ -567,6 +654,11 @@ impl Motion {
             self.acts = [Act { which, on: true, ..Act::default() }, now];
         }
         self.acts[0].stay = stay;
+    }
+
+    /// Takes one of `Figure::carried` into its place, or puts it away.
+    pub fn carry(&mut self, which: usize, there: bool) {
+        self.bare = self.bare & !(1 << which) | u8::from(!there) << which;
     }
 
     /// One tick of a thing that goes this fast. `flies`: it has no ground below it, and then whether it goes up or down fast.

@@ -626,6 +626,19 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("act", move |m: Me, name: &str| act(&c, m, name, false));
     let c = s.clone();
     e.register_fn("act", move |m: Me, name: &str, stay: bool| act(&c, m, name, stay));
+    let carry = |c: &Shared, m: Me, name: &str, there: bool| -> Res<()> {
+        let (kind, t) = (c.kind(name)?, &mut c.world.borrow_mut().things[m.0]);
+        let k = &c.game.kinds[t.kind];
+        let Some(which) = k.figure.as_ref().and_then(|f| f.carried.iter().position(|k| *k == kind)) else {
+            return Err(format!("{} has no {name} to carry: name it in game.json under kinds.{}.carries", k.name, k.name).into());
+        };
+        t.motion.carry(which, there);
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("carry", move |m: Me, name: &str| carry(&c, m, name, true));
+    let c = s.clone();
+    e.register_fn("carry", move |m: Me, name: &str, there: bool| carry(&c, m, name, there));
     let c = s.clone();
     e.register_fn("shake", move |far: Dynamic| -> Res<()> {
         let far = within("shake", &far, 0.0, 5.0)?;
@@ -1023,7 +1036,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 44] = [
+const CALLS: [(&str, &str, &[Names]); 45] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1048,6 +1061,7 @@ const CALLS: [(&str, &str, &[Names]); 44] = [
     ("flash", "flash(me)", &[Any]),
     ("squash", "squash(me, 0.6)", &[Any, Any]),
     ("act", "act(me, \"wave\", true)", &[Any, Names::Move, Any]),
+    ("carry", "carry(me, \"sword\", false)", &[Any, Names::Kind, Any]),
     ("shake", "shake(0.3)", &[Any]),
     ("glide", "glide(me, x, y, z, 1.5)", &[Any, Any, Any, Any, Any]),
     ("seek", "seek(me, other, 3)", &[Any, Any, Any]),
@@ -1321,7 +1335,8 @@ impl Reading<'_> {
             return;
         };
         // These can also be called with one value less, and a joint without a place. The last one of aiming is the player.
-        let shorter = ["look", "win", "act", "sees", "aim", "aimed", "spot", "shoot"].contains(&name) && given + 1 == args.len()
+        let shorter = ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot"].contains(&name)
+            && given + 1 == args.len()
             || name == "join" && given == 3;
         if args.len() != given && !shorter {
             // Lists have their own `remove` and `all`, which take more.

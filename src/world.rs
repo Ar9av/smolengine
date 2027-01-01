@@ -677,6 +677,65 @@ impl Reader {
         (moves, said)
     }
 
+    /// Degrees around the up axis, or around all three.
+    fn turned(&mut self, at: &str, v: Option<&Json>) -> Rotation {
+        let turn = match v {
+            Some(Json::Array(_)) => self.position(at, v),
+            one => [0.0, self.number(at, one, 0.0, -360.0, 360.0), 0.0],
+        };
+        let [x, y, z] = turn.map(f32::to_radians);
+        Rotation::from_rotation_y(y) * Rotation::from_rotation_x(x) * Rotation::from_rotation_z(z)
+    }
+
+    /// What a figure carries: the names of other kinds, and where.
+    fn carries(&mut self, at: &str, v: &Json, i: usize, kinds: &mut [Kind]) {
+        let all = self.object(at, Some(v), &[]);
+        if all.len() > figure::MOST_CARRIED {
+            self.say(at, format!("holds {} kinds, and the limit is {}", all.len(), figure::MOST_CARRIED));
+            return;
+        }
+        for (name, v) in all {
+            let at = format!("{at}.{name}");
+            let own = v.as_object();
+            own.iter().for_each(|_| drop(self.object(&at, Some(v), &["on", "at", "turn"])));
+            let get = |key: &str| own.and_then(|o| o.get(key));
+            let on = self.text(&at, own.map_or(Some(v), |o| o.get("on")));
+            let place = get("at").map_or([0.0; 3], |p| self.position(&format!("{at}.at"), Some(p)));
+            let pose = Pose::from_parts(place.into(), self.turned(&format!("{at}.turn"), get("turn")));
+            let Some(kind) = kinds.iter().position(|k| k.name == name) else {
+                self.say(&at, unknown("kind", name, kinds.iter().map(|k| k.name.as_str())));
+                continue;
+            };
+            if kinds[kind].land.is_some() || kinds[kind].soft.is_some() || kinds[kind].figure.is_some() {
+                self.say(&at, "hills, soft things and other figures cannot be carried");
+                continue;
+            }
+            let (mut item, paint) = (kinds[kind].mesh().into_owned(), kinds[kind].paint);
+            for v in &mut item.vertices {
+                v.at = v.at.map(|a| a * paint.looks[3]);
+                // It keeps its own look, whatever happens to who carries it.
+                if v.color[3] % 2.0 == mesh::FOLLOWS {
+                    let (part, color) = (v.color, linear(paint.color));
+                    v.color = [part[0] * color[0], part[1] * color[1], part[2] * color[2], part[3] - mesh::FOLLOWS];
+                }
+                v.skin[0] = if v.skin[0] < 0.0 { paint.looks[0] } else { v.skin[0] };
+            }
+            self.corners += item.vertices.len();
+            if self.corners > MOST_CORNERS {
+                self.say(&at, format!("the models and parts of all kinds together can have up to {MOST_CORNERS} corners"));
+                return;
+            }
+            let who = &mut kinds[i];
+            let (Some(figure), Some(model)) = (&mut who.figure, &mut who.model) else {
+                self.say(&at, "needs a \"model\" with bones and movements, which carries it");
+                return;
+            };
+            if let Err(e) = figure.carry(model, kind, &item, on, pose) {
+                self.say(&at, e);
+            }
+        }
+    }
+
     /// Many shapes as one, and where its light is: in the first part that glows.
     fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> (Mesh, Mesh, [f32; 3]) {
         const KNOWN: [&str; 11] =
@@ -689,10 +748,7 @@ impl Reader {
             self.object(&at, Some(v), &KNOWN);
             let text = self.text(&format!("{at}.shape"), v.get("shape"));
             let place = v.get("at").map_or([0.0; 3], |p| self.position(&format!("{at}.at"), Some(p)));
-            let turn = match v.get("turn") {
-                Some(Json::Array(_)) => self.position(&format!("{at}.turn"), v.get("turn")),
-                one => [0.0, self.number(&format!("{at}.turn"), one, 0.0, -360.0, 360.0), 0.0],
-            };
+            let turn = self.turned(&format!("{at}.turn"), v.get("turn"));
             let color = self.color(&format!("{at}.color"), v.get("color")).map(linear);
             // A picture has its own colors.
             let color = color.or(v.get("texture").map(|_| [1.0; 3]));
@@ -708,8 +764,6 @@ impl Reader {
                 }
                 Ok(mesh) => {
                     let (mesh, rough) = (mesh.skin(skin), mesh::rough(text).unwrap_or_default().skin(skin));
-                    let [x, y, z] = turn.map(f32::to_radians);
-                    let turn = Rotation::from_rotation_y(y) * Rotation::from_rotation_x(x) * Rotation::from_rotation_z(z);
                     for n in 0..copies {
                         let place = [0, 1, 2].map(|a| place[a] + step[a] * n as f32);
                         let pose = Pose::from_parts(place.into(), turn);
@@ -904,6 +958,9 @@ impl Reader {
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("wheels").is_some()) {
             kinds[i].wheels = self.wheels(&format!("kinds.{name}.wheels"), &v["wheels"], &kinds);
         }
+        for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("carries").is_some()) {
+            self.carries(&format!("kinds.{name}.carries"), &v["carries"], i, &mut kinds);
+        }
         for (name, _) in fields.iter().filter(|f| kinds.iter().any(|k| k.name == f.0)) {
             self.say(&format!("game.{name}"), "a kind has this name too, pick another");
         }
@@ -1087,9 +1144,9 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 27] = [
-            "shape", "parts", "model", "moves", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal", "rough",
-            "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
+        const KNOWN: [&str; 28] = [
+            "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
+            "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
             "shadows", "pins", "stiff",
         ];
         let at = format!("kinds.{name}");
