@@ -1223,8 +1223,11 @@ impl Reader {
             // Those of this tick have already run.
             (((seconds * TICKS_PER_SECOND as f32).round() as u32).max(1), event.to_string())
         };
-        let mut out: Vec<_> = all.into_iter().map(&mut one).collect();
-        out.sort();
+        let mut out = Vec::new();
+        for event in all {
+            let new = one(event);
+            out.insert(out.partition_point(|o| *o <= new), new);
+        }
         out
     }
 

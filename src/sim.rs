@@ -1121,10 +1121,14 @@ impl World {
         }
         let met = hits.iter().map(|h| physics.colliders[h.other].user_data as u32).chain(self.things[i].ride);
         let moved = met.filter_map(|id| self.find(id)).filter_map(|n| Some((n, before(self, n)?)));
-        let pressed: BTreeMap<usize, [f32; 3]> = moved.filter(|(n, at)| self.things[*n].at != *at).collect();
+        let pressed: Vec<(usize, [f32; 3])> = moved.filter(|(n, at)| self.things[*n].at != *at).collect();
         if !pressed.is_empty() && space.near(&pose, 0.0).iter().any(|n| n.2 < -GAP) {
             for (n, at) in pressed {
                 let t = &mut self.things[n];
+                // It can be met more than once.
+                if t.at == at {
+                    continue;
+                }
                 t.at = at;
                 t.glide.iter_mut().for_each(|g| g.start += 1);
                 let (body, pose) = (t.body, t.pose());
