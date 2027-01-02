@@ -1,4 +1,4 @@
-"""Makes assets/figure.glb: a small person, 1.8 high, who stands, walks, runs, jumps, waves and falls,
+"""Makes assets/figure.glb: a small person, 1.8 high, who stands, walks, runs, jumps, waves, falls, crouches, rolls and climbs,
 and whose face can blink, smile, open its mouth, and be sad or angry.
 
     python3 games/stroll/figure.py
@@ -107,6 +107,13 @@ def smooth(t):
     return t * t * (3 - 2 * t)
 
 
+def both(p, q):
+    """First the turn q, and then p."""
+    (ax, ay, az, aw), (bx, by, bz, bw) = p, q
+    return (aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz)
+
+
 def turn(x=0.0, y=0.0, z=0.0):
     """Degrees around x, then y, then z, as a quaternion."""
     q = (0, 0, 0, 1)
@@ -114,22 +121,22 @@ def turn(x=0.0, y=0.0, z=0.0):
         half = math.radians(angle) / 2
         p = [0, 0, 0, math.cos(half)]
         p[axis] = math.sin(half)
-        (ax, ay, az, aw), (bx, by, bz, bw) = p, q
-        q = (aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
-             aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz)
+        q = both(p, q)
     return q
 
 
-def leg(pose, side, hips, forward, high, pitch=0.0, lean=0.0):
-    """Bends a leg so that its foot is there: so far forward of the hips, and so high above the ground."""
-    down = hips - ANKLE - high
+def leg(pose, side, hips, forward, high, pitch=0.0, lean=0.0, out=0.0):
+    """Bends a leg so that its foot is there: so far forward of the hips, so far to the left, and so high above the ground."""
+    down = math.hypot(hips - ANKLE - high, out)
+    aside = math.degrees(math.atan2(out, hips - ANKLE - high))
     far = min(math.hypot(forward, down), THIGH + SHIN - 1e-4)
     knee = math.pi - math.acos((THIGH**2 + SHIN**2 - far**2) / (2 * THIGH * SHIN))
     thigh = math.atan2(forward, down) + math.acos((THIGH**2 + far**2 - SHIN**2) / (2 * THIGH * far))
     thigh, knee = math.degrees(thigh), math.degrees(knee)
-    pose[f"thigh_{side}"] = turn(-thigh - lean)
+    pose[f"thigh_{side}"] = both(turn(-lean), turn(-thigh, 0, aside))
     pose[f"shin_{side}"] = turn(knee)
-    pose[f"foot_{side}"] = turn(pitch + thigh - knee)
+    # The sole stays flat on the ground, however the leg goes there.
+    pose[f"foot_{side}"] = both(turn(thigh - knee), turn(pitch, 0, -aside))
 
 
 def step(t, on_ground, long, lift):
@@ -198,6 +205,57 @@ def fall(t):
     return pose
 
 
+def crouch(t, ahead=0.0, left=0.0):
+    """Low, with bent legs. With a length of its steps it walks in that direction."""
+    goes = 1 if ahead or left else 0
+    swing, breath = math.cos(2 * math.pi * (t + 0.02)) * goes, math.sin(2 * math.pi * t) * (1 - goes)
+    hips = 0.5 + 0.004 * breath + 0.012 * goes * math.cos(4 * math.pi * (t - 0.32))
+    pose = {"lift": hips, "hips": turn(14, 4 * swing), "chest": turn(34 + breath, -8 * swing), "head": turn(-42 - breath, 4 * swing)}
+    for side, late, way in (("l", 0, 1), ("r", 0.5, -1)):
+        far, up, pitch = step(t + late, 0.64, 1, 0.09)
+        # One foot is a little in front of the other when it stands.
+        forward, out = (far * ahead, far * left) if goes else (0.16 * way - 0.02, 0)
+        leg(pose, side, hips, forward, up * goes, pitch * goes * (ahead > 0), 14, out + 0.05 * way)
+        pose[f"arm_{side}"] = turn(-38 + way * 14 * swing, 0, way * 12)
+        pose[f"fore_{side}"] = turn(-62)
+    return pose
+
+
+def roll(t):
+    """Over the shoulders: down, once around what is then a ball, and up again."""
+    round_, ball = smooth(min(1, max(0, (t - 0.1) / 0.72))), smooth(min(1, t * 4.5, (1 - t) * 3.6))
+    angle = 360 * round_
+    up, front = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    # The hips are high while the shoulders are on the ground, and low while the back is.
+    pose = {"lift": 0.88 + (0.36 - 0.14 * up + 0.2 * front - 0.88) * ball, "hips": turn(angle + 12 * ball)}
+    pose["ahead"] = 2.4 * t - 0.13 * front * ball
+    pose["chest"], pose["head"] = turn(52 * ball), turn(42 * ball)
+    for side, way in (("l", 1), ("r", -1)):
+        pose[f"thigh_{side}"] = turn(-118 * ball - 8 * way * ball, 0, way * 4 * ball)
+        pose[f"shin_{side}"] = turn(132 * ball)
+        pose[f"foot_{side}"] = turn(-14 * ball)
+        pose[f"arm_{side}"] = turn(3 - 78 * ball, 0, way * 8)
+        pose[f"fore_{side}"] = turn(-14 - 56 * ball)
+    return pose
+
+
+def climb(t):
+    """Up and over an edge: hanging by the hands, a knee up, and up on that foot. The engine moves the body."""
+    def part(a, b):
+        return smooth(min(1, max(0, (t - a) / (b - a))))
+
+    hang, tuck, over = part(0, 0.12) * (1 - part(0.25, 0.5)), part(0.15, 0.5) * (1 - part(0.72, 1)), part(0.3, 0.55) * (1 - part(0.74, 1))
+    pose = {"lift": 0.895 - 0.3 * over, "hips": turn(34 * over), "chest": turn(34 * over - 6 * hang), "head": turn(-22 * hang - 30 * over)}
+    for side, way, more in (("l", 1, 1), ("r", -1, 0.72)):
+        # Hanging legs are pulled up, the left one first, and then the feet stand on the top.
+        pose[f"thigh_{side}"] = turn(-108 * tuck * more)
+        pose[f"shin_{side}"] = turn(112 * tuck * more)
+        pose[f"foot_{side}"] = turn(24 * hang * (1 - tuck) - 4 * tuck)
+        pose[f"arm_{side}"] = turn(3 - 158 * hang - 62 * over, 0, way * 8)
+        pose[f"fore_{side}"] = turn(-14 - 12 * over)
+    return pose
+
+
 CLIPS = {
     "Idle": (3.0, stand),
     "Walk": (0.95, lambda t: gait(t, 0.6, 0.62, 0.1, 0.85, 0.018, 3, 24, 20)),
@@ -205,6 +263,12 @@ CLIPS = {
     "Jump": (0.5, jump),
     "Wave": (1.8, wave),
     "Fall": (1.0, fall),
+    "Crouch_Idle": (3.0, crouch),
+    "Crouch_Walk": (1.0, lambda t: crouch(t, ahead=0.58)),
+    "Crouch_Left": (0.9, lambda t: crouch(t, left=0.4)),
+    "Crouch_Right": (0.9, lambda t: crouch(t, left=-0.4)),
+    "Roll": (0.85, roll),
+    "Climb": (1.1, climb),
 }
 
 # ---- The file
@@ -213,6 +277,8 @@ data, views, accessors = bytearray(), [], []
 
 def put(rows, kind, code, shape, **more):
     flat = [v for row in rows for v in (row if isinstance(row, (list, tuple)) else [row])]
+    # Few digits, so that a game with it still fits into a link.
+    flat = [round(v * 1024) / 1024 for v in flat] if code == "f" and shape != "SCALAR" else flat
     raw = struct.pack(f"<{len(flat)}{code}", *flat)
     views.append({"buffer": 0, "byteOffset": len(data), "byteLength": len(raw)})
     data.extend(raw + bytes(-len(raw) % 4))
@@ -259,7 +325,7 @@ for name, (seconds, pose) in CLIPS.items():
         channels.append({"sampler": len(samplers), "target": {"node": names.index(node), "path": path}})
         samplers.append({"input": clock, "output": put(values, 5126, "f", shape)})
 
-    track("hips", "translation", [(0, p["lift"], 0) for p in poses], "VEC3")
+    track("hips", "translation", [(0, p["lift"], p.get("ahead", 0)) for p in poses], "VEC3")
     for n in names:
         track(n, "rotation", [p.get(n, (0, 0, 0, 1)) for p in poses], "VEC4")
     animations.append({"name": name, "channels": channels, "samplers": samplers})

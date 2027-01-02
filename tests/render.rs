@@ -685,7 +685,7 @@ fn a_model_is_shown_with_all_its_movements() {
         Err(e) if e[0].contains("graphics") => return eprintln!("skipped: {e:?}"),
         other => other.unwrap(),
     };
-    assert!(said.lines().count() == 6 && said.contains("Wave, 1.8 s\n"), "{said}");
+    assert!(said.lines().count() == 12 && said.contains("Wave, 1.8 s\n"), "{said}");
     let read = |png: &[u8]| {
         let mut r = png::Decoder::new(std::io::Cursor::new(png.to_vec())).read_info().unwrap();
         let mut out = vec![0; r.output_buffer_size().unwrap()];
@@ -693,7 +693,7 @@ fn a_model_is_shown_with_all_its_movements() {
         (info.width as usize, info.height as usize, out)
     };
     let (wide, high, all) = read(&png);
-    assert_eq!((wide, high), (1440, 540));
+    assert_eq!((wide, high), (1440, 1080));
     // The one that lies at the end of "Fall" leaves the place empty where one that stands has its head.
     let differ = |a: [usize; 2], b: [usize; 2]| {
         let at = |[column, row]: [usize; 2], x: usize, y: usize| ((row * 270 + y) * wide + column * 480 + x) * 3;

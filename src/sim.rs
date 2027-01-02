@@ -11,6 +11,7 @@ use crate::play::Keys;
 use crate::route::Way;
 use crate::rules::{HIT, LEAVE, Rules, Shared};
 use crate::sow::Grown;
+use crate::stance::{Climb, Mood};
 use crate::things::Things;
 use crate::world::{Body, Game, Kind, Paint, Place, Value, linear};
 use rapier3d::parry::query::{
@@ -29,7 +30,7 @@ const GAP: f32 = 0.01;
 pub(crate) const MOST_THINGS: usize = 10_000;
 const CHARACTER_MASS: f32 = 80.0;
 /// The highest step a character walks up.
-const STEP: f32 = 0.3;
+pub(crate) const STEP: f32 = 0.3;
 /// A jump still counts this many ticks after the feet left the ground, or when the key went down this many ticks too early.
 const FORGIVING: u32 = 6;
 /// How far up a surface must face to be walked on: 45 degrees.
@@ -110,15 +111,15 @@ struct Hit {
 }
 
 /// What a character can bump into, seen from its shape.
-struct Space<'a> {
-    physics: &'a PhysicsWorld,
-    filter: QueryFilter<'a>,
-    shape: &'a dyn Shape,
+pub(crate) struct Space<'a> {
+    pub physics: &'a PhysicsWorld,
+    pub filter: QueryFilter<'a>,
+    pub shape: &'a dyn Shape,
 }
 
 impl Space<'_> {
     /// Everything closer than `within`: how to get away from it, what it is, and how far it is (below 0 when overlapping).
-    fn near(&self, pose: &Pose, within: f32) -> Vec<(Vector, ColliderHandle, f32)> {
+    pub fn near(&self, pose: &Pose, within: f32) -> Vec<(Vector, ColliderHandle, f32)> {
         let queries = self.physics.query_pipeline_with_filter(self.filter);
         let area = self.shape.compute_aabb(pose).loosened(within);
         let near = queries.intersect_aabb_conservative(area).filter_map(|(handle, other)| {
@@ -340,7 +341,7 @@ pub struct Thing {
     pub id: u32,
     pub kind: usize,
     pub alive: bool,
-    started: bool,
+    pub(crate) started: bool,
     pub at: [f32; 3],
     pub vel: [f32; 3],
     /// Degrees around the up axis.
@@ -363,7 +364,10 @@ pub struct Thing {
     pub squash: Option<(u32, f32)>,
     /// Which movement of its model it shows. Only to be seen.
     pub motion: Motion,
-    /// The movement with an `at` that it does: since which tick, which one, and whether it stays as it ends.
+    /// Which of the stances of its kind it is in, if that has any, and the edge that it climbs over.
+    pub(crate) mood: Option<Mood>,
+    pub(crate) climb: Option<Climb>,
+    /// The movement with events, or with a way of its own, that it does: since which tick, which one, and whether it stays as it ends.
     pub(crate) deed: Option<(u32, usize, bool)>,
     /// If it looks different from its kind.
     pub paint: Option<Paint>,
@@ -439,7 +443,7 @@ impl Clone for Physics {
 
 impl Physics {
     /// Moves a character's body at once, without waiting for the next physics step.
-    fn place(&mut self, body: RigidBodyHandle, pose: Pose) {
+    pub(crate) fn place(&mut self, body: RigidBodyHandle, pose: Pose) {
         let Some(b) = self.0.bodies.get_mut(body) else { return };
         b.set_position(pose, false);
         for c in b.colliders().to_vec() {
@@ -613,6 +617,8 @@ impl World {
             squash: None,
             motion: Motion::new(id, turn, game.kinds[kind].figure.as_ref()),
             deed: None,
+            mood: None,
+            climb: None,
             paint: None,
             way: None,
             drive: None,
@@ -696,7 +702,7 @@ impl World {
 
     /// Moves everything, and returns where each thing that is awake was before, and how fast.
     fn advance(&mut self, game: &Game, shapes: &Shapes) -> Vec<Was> {
-        let was = self.things.awake().map(|i| (i, self.things[i].at, self.things[i].vel)).collect();
+        let was: Vec<Was> = self.things.awake().map(|i| (i, self.things[i].at, self.things[i].vel)).collect();
         let flows = self.flows(game, shapes);
         for i in self.things.awake().take_while(|_| !flows.is_empty()).collect::<Vec<_>>() {
             if self.things[i].alive && matches!(game.kinds[self.things[i].kind].body, Body::Dynamic | Body::Soft) {
@@ -769,7 +775,7 @@ impl World {
         for i in self.things.awake().collect::<Vec<_>>() {
             if self.things[i].alive && !self.things[i].limp && game.kinds[self.things[i].kind].body == Body::Character {
                 let flow = self.flow(game, shapes, &flows, i);
-                self.walk(i, game, shapes, flow);
+                self.walk(i, game, shapes, flow, &was);
             }
         }
         let gazes: Vec<_> = self.things.awake().filter_map(|i| Some((i, self.find(self.things[i].motion.gaze?)))).collect();
@@ -782,12 +788,13 @@ impl World {
             let to = to.map(|n| (eyes(n) - eyes(i)).into());
             self.things[i].motion.sees(to);
         }
+        self.hands(game);
         for t in self.things.awake_mut().filter(|t| t.alive) {
             let kind = &game.kinds[t.kind];
             t.motion.feel();
             if let Some(figure) = kind.figure.as_ref().filter(|_| !t.limp) {
                 let size = t.paint.unwrap_or(kind.paint).looks[3].max(0.01);
-                let flies = kind.body == Body::Character && !t.grounded;
+                let flies = kind.body == Body::Character && !t.grounded && t.climb.is_none();
                 let flies = flies.then_some(t.vel[1].abs() > game.gravity * 0.1);
                 let went = if kind.body == Body::Character { t.motion.went } else { [t.vel[0], t.vel[2]] };
                 t.motion.step(figure, t.turn, went.map(|v| v / size), flies);
@@ -807,10 +814,12 @@ impl World {
         for t in self.things.awake_mut() {
             t.glide.iter_mut().for_each(|g| g.start += 1);
             t.deed.iter_mut().for_each(|d| d.0 += 1);
+            t.mood.iter_mut().for_each(|m| m.since += 1);
+            t.climb.iter_mut().for_each(|c| c.start += 1);
         }
     }
 
-    /// Whose movements are at their `Move::at` in this tick, and the names of those.
+    /// Whose movements are at one of their `Move::events` in this tick, and the names of those.
     fn moments<'a>(&mut self, game: &'a Game) -> Vec<(usize, &'a str)> {
         let (tick, mut all) = (self.tick, Vec::new());
         let busy: Vec<_> = self.things.awake().filter_map(|i| Some((i, self.things[i].deed?))).collect();
@@ -818,7 +827,8 @@ impl World {
             let t = &mut self.things[i];
             // A game that was changed while it runs can have fewer.
             let wanted = game.kinds[t.kind].figure.as_ref().and_then(|f| f.moves.get(which));
-            all.extend(wanted.filter(|m| m.at == Some(tick - since)).map(|m| (i, m.name.as_str())));
+            let now = wanted.iter().flat_map(|m| &m.events).filter(|e| e.0 == tick - since);
+            all.extend(now.map(|e| (i, e.1.as_str())));
             t.deed = t.deed.filter(|_| stay || wanted.is_some_and(|m| tick - since < m.clip.ticks()));
         }
         all
@@ -953,7 +963,7 @@ impl World {
         let near = |then: Option<u32>, most: u32| then.is_some_and(|then| now - then <= most);
         let go = near(t.asked.filter(|a| a.1 == control).map(|a| a.0), FORGIVING) && near(t.stood, FORGIVING + 1);
         if go {
-            (t.asked, t.stood, t.jumped, t.vel[1]) = (None, None, Some(now), speed);
+            (t.asked, t.stood, t.jumped, t.vel[1], t.climb) = (None, None, Some(now), speed, None);
         }
         go
     }
@@ -1048,7 +1058,7 @@ impl World {
     /// the top of that. Measured between the boxes around them, so it is only roughly right for ramps and round things.
     pub fn closest_ground(&self, game: &Game, shapes: &Shapes, i: usize, known: &BTreeSet<u32>) -> Option<(usize, f32, f32)> {
         let area = |t: &Thing| shapes[t.kind].as_ref().map(|s| s.compute_aabb(&t.pose()));
-        let me = area(&self.things[i])?;
+        let me = self.body_of(shapes, i)?.compute_aabb(&self.things[i].pose());
         let ground = |t: &Thing| {
             let k = &game.kinds[t.kind];
             // The box around hills says nothing about where their ground is.
@@ -1065,12 +1075,26 @@ impl World {
     /// Moves a character: it falls, slides along walls, climbs small steps, rides lifts and pushes loose things.
     /// Written here because the physics engine's own controller let a character that stands still sink into the floor.
     /// A flow carries it along, whatever speed its rules give it.
-    /// ponytail: nothing crushes a character yet. A lift carries it through a ceiling, and closing walls squeeze it out.
-    fn walk(&mut self, i: usize, game: &Game, shapes: &Shapes, flow: Vector) {
+    /// What moves waits for a tick when it would press the character into something else, so a lift stops below a ceiling.
+    /// ponytail: others that the same lift has already carried in this tick fall back by that much.
+    fn walk(&mut self, i: usize, game: &Game, shapes: &Shapes, flow: Vector, was: &[Was]) {
+        if self.climbs(i) {
+            return;
+        }
+        let carried = self.carried(game, i);
+        let current = flow;
+        // Where something that moves by itself was before this tick.
+        let before = |w: &Self, n: usize| {
+            let at = was.binary_search_by_key(&n, |w| w.0).ok().map(|n| was[n].1)?;
+            (game.kinds[w.things[n].kind].body == Body::Moving).then_some(at)
+        };
         let ride = self.things[i].ride.and_then(|id| self.find(id));
-        let mut ride: Vector = ride.map_or(Vector::ZERO, |n| self.things[n].vel.into());
-        let t = &mut self.things[i];
-        let (Some(shape), Some(body)) = (&shapes[t.kind], t.body) else { return };
+        // One that waits does not carry anybody.
+        let waits = |n: usize| before(self, n).is_some_and(|at| at == self.things[n].at);
+        let mut ride: Vector = ride.filter(|n| !waits(*n)).map_or(Vector::ZERO, |n| self.things[n].vel.into());
+        let Some(shape) = self.body_of(shapes, i).cloned() else { return };
+        let (shape, t) = (&shape, &mut self.things[i]);
+        let (Some(body), speed) = (t.body, t.vel) else { return };
         // The others must meet it where it is now, not where it was in the last tick.
         self.physics.place(body, t.pose());
         let physics = &self.physics.0;
@@ -1083,6 +1107,9 @@ impl World {
             ride.y = 0.0;
         }
         t.vel[1] -= game.pull(t.kind) * DT;
+        if let Some((by, flies)) = carried {
+            t.vel = [by.x, if flies { by.y } else { t.vel[1] }, by.z];
+        }
         if flow != Vector::ZERO {
             t.vel[1] += along(t.vel.into(), Vector::Y * flow.y, game.gravity).y;
         }
@@ -1101,6 +1128,24 @@ impl World {
         for _ in 0..steps as usize {
             pose.translation += by / steps;
             space.push_out(&mut pose, &mut hits);
+        }
+        let met = hits.iter().map(|h| physics.colliders[h.other].user_data as u32).chain(self.things[i].ride);
+        let moved = met.filter_map(|id| self.find(id)).filter_map(|n| Some((n, before(self, n)?)));
+        let pressed: Vec<(usize, [f32; 3])> = moved.filter(|(n, at)| self.things[*n].at != *at).collect();
+        if !pressed.is_empty() && space.near(&pose, 0.0).iter().any(|n| n.2 < -GAP) {
+            for (n, at) in pressed {
+                let t = &mut self.things[n];
+                // It can be met more than once.
+                if t.at == at {
+                    continue;
+                }
+                t.at = at;
+                t.glide.iter_mut().for_each(|g| g.start += 1);
+                let (body, pose) = (t.body, t.pose());
+                body.into_iter().for_each(|b| self.physics.place(b, pose));
+            }
+            self.things[i].vel = speed;
+            return self.walk(i, game, shapes, current, was);
         }
         let blocked = hits.iter().any(|h| h.away.y.abs() <= WALKABLE && h.away.dot(flat) < 0.0);
         if blocked
@@ -1124,6 +1169,7 @@ impl World {
                 }
             }
         }
+        let t = &mut self.things[i];
         t.at = pose.translation.into();
         // Its own steps, not those of a lift, and none at a wall.
         let own = (pose.translation - from.translation) / DT - ride - flow;
@@ -1148,6 +1194,11 @@ impl World {
             t.vel[1] = t.vel[1].min(0.0);
         }
 
+        if let Some((_, flies)) = carried {
+            // The speed that its rules gave it counts again when the movement is over.
+            let vel = &mut self.things[i].vel;
+            *vel = [speed[0], if flies { 0.0 } else { vel[1] }, speed[2]];
+        }
         for Hit { away, other, .. } in hits.iter().filter(|h| h.away.y.abs() <= WALKABLE) {
             let c = &physics.colliders[*other];
             let Some(b) = c.parent().and_then(|b| physics.bodies.get(b)).filter(|b| b.is_dynamic()) else { continue };
@@ -1296,11 +1347,13 @@ impl World {
         let solid = |i: usize| !matches!(game.kinds[self.things[i].kind].body, Body::Trigger | Body::Soft);
         let depth = |i: usize, j: usize| {
             let (a, b) = (&self.things[i], &self.things[j]);
-            let (Some(sa), Some(sb)) = (&shapes[a.kind], &shapes[b.kind]) else { return 0.0 };
+            // Nobody is in a stance before the first tick, but it is known which one that will be.
+            let body = |t: &Thing| game.kinds[t.kind].lower(&t.fields).map(|l| l.0.clone()).or(shapes[t.kind].clone());
+            let (Some(sa), Some(sb)) = (body(a), body(b)) else { return 0.0 };
             if game.passes(a.kind, b.kind) {
                 return 0.0;
             }
-            way_out((&a.pose(), &**sa), (&b.pose(), &**sb), 0.0).map_or(0.0, |c| -c.1)
+            way_out((&a.pose(), &*sa), (&b.pose(), &*sb), 0.0).map_or(0.0, |c| -c.1)
         };
         // Before the first tick all are awake.
         let still: Vec<_> = self.things.awake().map(|i| (i, self.things[i].at, [0.0; 3])).collect();
@@ -1368,6 +1421,12 @@ impl World {
             }
             if let Some(d) = &t.deed {
                 b.extend(format!("{d:?}").bytes());
+            }
+            if let Some(m) = &t.mood {
+                b.extend(format!("{m:?} {:?}", t.motion.went).bytes());
+            }
+            if let Some(c) = &t.climb {
+                b.extend(format!("{c:?}").bytes());
             }
             if let Some(w) = &t.way {
                 b.extend(format!("{} {:?}", w.made, w.points.first()).bytes());
@@ -1540,6 +1599,10 @@ impl Sim {
                 self.rules.state(i)?;
             }
             from = i + 1;
+        }
+        let changed = s.world.borrow_mut().stances(&s.game, &s.shapes);
+        for (kind, to) in changed {
+            s.log(What::Act(kind, s.game.kinds[kind].stances[to].name.clone()));
         }
         let clock = || s.clock.get().map_or(0.0, |now| now());
         let began = clock();
