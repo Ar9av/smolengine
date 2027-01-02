@@ -240,7 +240,7 @@ fn aims(game: &Game, controls: &[&str], goals: &[String]) -> Vec<Vec<String>> {
         .kinds
         .iter()
         .enumerate()
-        .filter(|(i, k)| game.aims && !player(*i) && k.shape.is_some() && k.body != Body::None && (asked(k) || named(k)));
+        .filter(|(i, k)| game.aims && !player(*i) && k.has_shape() && k.body != Body::None && (asked(k) || named(k)));
     let mut kinds: Vec<&Kind> = kinds.map(|k| k.1).collect();
     kinds.sort_by_key(|k| (!asked(k), !placed(k)));
     let with = |k: &&Kind| {

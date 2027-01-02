@@ -413,6 +413,43 @@ fn maps_and_tables_stay_within_their_limits() {
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
 
+/// Solid parts that are large, tiny, far away or inside each other, in a heap of things that fall.
+#[test]
+fn solid_parts_stay_within_their_limits() {
+    let start = std::time::Instant::now();
+    let open = |parts: &str| {
+        let things: Vec<String> = (0..40).map(|i| format!(r#"{{ "kind": "a", "at": [{}, {}, 0] }}"#, i % 3, 2 + i)).collect();
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "a": {{ "body": "dynamic", "solid": true, "parts": [{parts}] }},
+            "floor": {{ "shape": "box 60 1 60", "body": "fixed" }} }}, "levels": {{ "l": [{{ "kind": "floor", "at": [0, -0.5, 0] }}, {}] }} }}"#,
+            things.join(",")
+        );
+        let rules = "fn a_hit(g, me, other, speed) { let p = probe(me, 0, -9, 0); } fn a_leave(g, me, other) { }";
+        let game = Game::parse(&json, rules).map(Rc::new).map_err(|e| e.join("\n"))?;
+        let sim = Sim::new(&game, 1, 0).map_err(|e| e.join("\n"))?;
+        (0..60).try_for_each(|_| sim.step(Keys::default()))?;
+        assert!(sim.world().things.iter().all(|t| t.at.iter().all(|v| v.is_finite())), "{parts}");
+        Ok::<_, String>(())
+    };
+    for parts in [
+        r#"{ "shape": "box .1 .1 .1", "copies": 100, "step": [0.05, 0, 0] }"#,
+        r#"{ "shape": "sphere .5", "copies": 100 }"#,
+        r#"{ "shape": "cone .5 1", "turn": [10, 20, 30] }, { "shape": "cylinder .01 9", "at": [0, 400, 0] }, { "shape": "capsule .2 1", "at": [0, -400, 0] }"#,
+    ] {
+        open(parts).unwrap();
+    }
+    for parts in [
+        r#"{ "shape": "hills 9 9 9 1" }"#,
+        r#"{ "shape": "box 1 1 1", "copies": 1000000 }"#,
+        r#"{ "shape": "box 1 1 1", "at": [1e300, 0, 0] }"#,
+        r#"{ "shape": "box 0 0 0" }"#,
+        r#"{ "solid": true, "shape": "box 1 1 1" }"#,
+    ] {
+        open(parts).unwrap_err();
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
 /// Lamps and beams that are too many, too wide or nowhere.
 #[test]
 fn lamps_from_strangers_cannot_break_a_picture() {

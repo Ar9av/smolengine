@@ -441,3 +441,64 @@ fn kinds_go_through_what_they_pass() {
     assert!(wrong(r#""shape": "box 1 1 1", "body": "trigger", "passes": ["crate"]"#).contains("needs a solid body"));
     assert!(wrong(r#""shape": "box 1 1 1", "body": "fixed", "passes": "crate""#).contains("must be [ ... ]"));
 }
+
+#[test]
+fn parts_can_be_solid() {
+    let kinds = r#""gate": { "body": "fixed", "solid": true, "parts": [{ "shape": "box 1 3 1", "at": [-1.5, 1.5, 0], "copies": 2, "step": [3, 0, 0] },
+            { "shape": "box 4 .5 1", "at": [0, 3.25, 0] }, { "shape": "ring .5 .1", "at": [0, 1, 0] }] },
+        "slant": { "body": "fixed", "solid": true, "parts": [{ "shape": "box 4 2 .2", "at": [0, 1, 0], "turn": 45 }] },
+        "table": { "body": "dynamic", "solid": true, "bounce": 0, "parts": [{ "shape": "box 2 .2 2", "at": [0, 1, 0] },
+            { "shape": "box .2 1 .2", "at": [-0.9, 0.5, -0.9], "copies": 2, "step": [1.8, 0, 0] }, { "shape": "box .2 1 .2", "at": [-0.9, 0.5, 0.9], "copies": 2, "step": [1.8, 0, 0] }] },
+        "zone": { "body": "trigger", "solid": true, "parts": [{ "shape": "box 1 1 1", "at": [-3, 0, 0], "copies": 2, "step": [6, 0, 0] }] },
+        "land": { "shape": "hills 300 20 300 7", "body": "fixed" }, "pea": { "shape": "sphere .2", "body": "dynamic" },
+        "man": { "shape": "capsule .4 1.6", "body": "character" }, "eye": { "body": "none" }"#;
+    // Through the gate, and not through its post.
+    let walk = r#"{ "kind": "gate", "at": [0, 0, 0] }, { "kind": "man", "at": [0, 0.81, 4] }, { "kind": "man", "at": [1.5, 0.81, 4] }, { "kind": "eye", "at": [0, 1, 3] },
+        { "kind": "slant", "at": [20, 0, 0] }, { "kind": "man", "at": [20, 0.81, 4] }"#;
+    let rules = r#"fn man_tick(g, me) { me.vz = -4; }
+        fn eye_start(g, me) { print(ray(me, 0, 0, -9) == ()); let p = probe(me, 1.5, 0, -2.7); print(p.thing.kind); print(p.normal.z > 0.99);
+            me.x = 20; let n = probe(me, 0, 0, -9).normal; print((n.x * 100).round().to_int()); print((n.z * 100).round().to_int()); }"#;
+    let s = sim(kinds, walk, rules);
+    run(&s, "", 120);
+    let all: Vec<String> = said(&s).into_iter().map(|a| a.1).collect();
+    assert_eq!(all, ["true", "gate", "true", "71", "71"]);
+    assert!(at(&s, 2)[2] < -3.5 && (at(&s, 3)[2] - 0.91).abs() < 0.02, "{:?} {:?}", at(&s, 2), at(&s, 3));
+    // Along a part that is turned, which ends at 21.4, he slides to the side that it turns him to, and then goes on.
+    let [x, y, z] = at(&s, 6);
+    assert!((21.6..22.1).contains(&x) && (y - 0.81).abs() < 0.02 && z < -1.5, "slides: {x} {y} {z}");
+    // A table stands on its legs, over a ball, and can be pushed over; one on hills comes to rest and is touched there.
+    let table = r#"{ "kind": "pea", "at": [0, 0.2, 0] }, { "kind": "table", "at": [0, 0.5, 0] }, { "kind": "crate", "at": [0, 3, 0] },
+        { "kind": "table", "at": [30, 2, 0], "turn": 30 }, { "kind": "zone", "at": [30, 0.5, 0] }"#;
+    let s = sim(kinds, table, &(tells("zone") + "fn table_start(g, me) { if me.x > 9 { spin(me, 200, 50, 100); } }"));
+    run(&s, "", 300);
+    assert!(
+        at(&s, 2)[1].abs() < 0.02 && (at(&s, 3)[1] - 1.6).abs() < 0.03 && at(&s, 1)[0].abs() < 0.1,
+        "{:?} {:?}",
+        at(&s, 2),
+        at(&s, 3)
+    );
+    assert!(s.world().things[4].rot.is_some_and(|r| r[3].abs() < 0.99) && at(&s, 4)[1] > 0.05, "fell over: {:?}", at(&s, 4));
+    let hash = s.world().hash();
+    let again = sim(kinds, table, &(tells("zone") + "fn table_start(g, me) { if me.x > 9 { spin(me, 200, 50, 100); } }"));
+    run(&again, "", 300);
+    assert_eq!(again.world().hash(), hash);
+    let hills = r#"{ "kind": "land", "at": [200, 0, 200] }, { "kind": "table", "at": [200, 20, 200] }"#;
+    let s = sim(kinds, hills, &tells("table"));
+    run(&s, "", 900);
+    let ([x, y, z], all) = (at(&s, 2), said(&s));
+    let ground = s.world().height(&s.shared.game, x, z).unwrap();
+    assert!((y - ground).abs() < 1.5 && all.iter().any(|a| a.1.starts_with("hit land")), "{y} {ground} {all:?}");
+    let wrong = |kind: &str| open(&format!(r#""a": {{ {kind} }}"#), PAIR, "").err().unwrap_or_default().join("\n");
+    let part = r#""parts": [{ "shape": "box 1 1 1" }]"#;
+    assert_eq!(wrong(&format!(r#""body": "dynamic", "solid": true, {part}"#)), "");
+    assert!(
+        wrong(&format!(r#""shape": "box 1 1 1", "body": "character", "solid": true, {part}"#))
+            .contains("needs the body \"fixed\"")
+    );
+    assert!(wrong(&format!(r#""solid": true, {part}"#)).contains("needs the body"));
+    assert!(wrong(&format!(r#""body": "fixed", "solid": 1, {part}"#)).contains("must be true or false"));
+    assert!(wrong(r#""shape": "box 1 1 1", "body": "fixed", "solid": true"#).contains("needs \"parts\""));
+    assert!(wrong(r#""body": "fixed", "solid": true, "parts": [{ "shape": "ring 1 .1" }]"#).contains("needs \"parts\""));
+    let many = r#""body": "fixed", "solid": true, "parts": [{ "shape": "box 1 1 1", "copies": 100 }, { "shape": "box 1 1 1" }]"#;
+    assert!(wrong(many).contains("up to 100 parts"));
+}

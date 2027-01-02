@@ -28,7 +28,8 @@ pub fn describe(game: &Game, w: &World) -> String {
     let hero = w.player(game);
     for (i, kind) in game.kinds.iter().enumerate() {
         let all: Vec<&Thing> = w.alive(i).map(|n| &w.things[n]).collect();
-        let shape = kind.shape.as_ref().map_or(String::new(), |s| format!(" ({s})"));
+        let parts = || (!kind.solid.is_empty()).then(|| format!(" ({} solid parts)", kind.solid.len()));
+        let shape = kind.shape.as_ref().map(|s| format!(" ({s})")).or_else(parts).unwrap_or_default();
         out += &match all.len() {
             0 => format!("{}: none\n", kind.name),
             1 => format!("{}{shape}:", kind.name),

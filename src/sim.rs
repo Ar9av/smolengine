@@ -70,7 +70,11 @@ fn way_out(a: (&Pose, &dyn Shape), b: (&Pose, &dyn Shape), within: f32) -> Optio
         let mut found: Vec<ContactManifold<(), ()>> = Vec::new();
         let between = b.0.inverse() * *a.0;
         DefaultQueryDispatcher.contact_manifolds(&between, b.1, a.1, within, &mut found, &mut None).ok()?;
-        let deepest = found.iter().filter_map(|m| Some((m.local_n1, m.find_deepest_contact()?.dist)));
+        let deepest = found.iter().filter_map(|m| {
+            // Seen from the part that was met, if it has several.
+            let away = m.subshape_pos1().map_or(m.local_n1, |p| p.rotation * m.local_n1);
+            Some((away, m.find_deepest_contact()?.dist))
+        });
         deepest.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| (b.0.rotation * n.0, n.1))
     };
     let mut out = ask(a, b)?;
@@ -181,9 +185,18 @@ pub fn shapes(game: &Game) -> Shapes {
             let all: Vec<_> = land.rivers().iter().filter_map(piece).collect();
             (!all.is_empty()).then(|| SharedShape::compound(all))
         }
-        _ => shape(k.shape.as_ref()?),
+        _ => solid(k),
     };
     game.kinds.iter().map(one).collect()
+}
+
+/// What others touch of a kind that is no land: its shape, or its parts.
+pub(crate) fn solid(k: &Kind) -> Option<SharedShape> {
+    if k.solid.is_empty() {
+        return shape(k.shape.as_ref()?);
+    }
+    let all: Vec<_> = k.solid.iter().filter_map(|(pose, part)| Some((*pose, shape(part)?))).collect();
+    (!all.is_empty()).then(|| SharedShape::compound(all))
 }
 
 pub(crate) fn shape(text: &str) -> Option<SharedShape> {

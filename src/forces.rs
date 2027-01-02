@@ -437,7 +437,7 @@ impl World {
     /// Everything closer than `radius`. What is loose flies off, the faster the closer it is.
     pub fn blast(&mut self, game: &Game, i: usize, radius: f32, speed: f32) -> Vec<usize> {
         let from = Vector::from(self.things[i].at);
-        let solid = |t: &Thing| game.kinds[t.kind].shape.is_some() && game.kinds[t.kind].land.is_none();
+        let solid = |t: &Thing| game.kinds[t.kind].has_shape() && game.kinds[t.kind].land.is_none();
         let all = self.around(game, i, radius, solid);
         for n in &all {
             if !matches!(game.kinds[self.things[*n].kind].body, Body::Dynamic | Body::Soft) {

@@ -123,6 +123,8 @@ pub type Fields = Vec<(String, Value)>;
 pub struct Kind {
     pub name: String,
     pub shape: Option<String>,
+    /// Its parts, if others touch these instead of one shape.
+    pub solid: Solid,
     /// What is drawn instead of the shape: its parts, or a model already as large as the shape.
     pub model: Option<Mesh>,
     /// Where its light is, seen from its middle, and where its beam goes. Only what has a beam can have several.
@@ -170,6 +172,11 @@ pub struct Kind {
 }
 
 impl Kind {
+    /// Whether there is something of it that others can touch.
+    pub fn has_shape(&self) -> bool {
+        self.shape.is_some() || !self.solid.is_empty()
+    }
+
     /// What is drawn.
     pub fn mesh(&self) -> Cow<'_, Mesh> {
         if let Some(soft) = &self.soft {
@@ -446,6 +453,10 @@ const TABLES: &str = "tables";
 const RIVER: &str = "river";
 /// Earth that feet and wheels keep bare.
 const WORN: u32 = 0x8a7350;
+/// Shapes, and where they are in their thing.
+type Solid = Vec<(Pose, String)>;
+/// Parts of a kind that others touch.
+const MOST_SOLID: usize = 100;
 /// Lamps of one thing with a beam.
 const MOST_LAMPS: usize = 8;
 /// How many kinds of plants can grow on wide hills.
@@ -454,7 +465,7 @@ const MOST_SOWN: usize = 100;
 fn crowded(kinds: &[Kind], dense: &[(f32, f32, usize)]) -> bool {
     let wide = |k: usize| {
         let k = &kinds[k];
-        let around = sim::shape(k.shape.as_ref().filter(|_| k.body == Body::Fixed)?)?.compute_local_bounding_sphere();
+        let around = sim::solid(Some(k).filter(|k| k.body == Body::Fixed)?)?.compute_local_bounding_sphere();
         Some(around.radius * 2.0)
     };
     let all: Vec<[f32; 3]> = dense.iter().filter_map(|d| Some([d.0, d.1, wide(d.2)?])).collect();
@@ -472,7 +483,7 @@ fn piled(kinds: &[Kind], places: &[Place]) -> bool {
         return false;
     }
     let solid = |k: &Kind| k.land.is_none() && !matches!(k.body, Body::None | Body::Trigger | Body::Soft);
-    let shapes: Vec<_> = kinds.iter().map(|k| solid(k).then(|| sim::shape(k.shape.as_ref()?)).flatten()).collect();
+    let shapes: Vec<_> = kinds.iter().map(|k| solid(k).then(|| sim::solid(k)).flatten()).collect();
     let boxes = places.iter().filter_map(|p| {
         let turn = Rotation::from_rotation_y(p.turn.to_radians());
         Some(shapes[p.kind].as_ref()?.compute_aabb(&Pose::from_parts(p.at.into(), turn)))
@@ -867,10 +878,10 @@ impl Reader {
     }
 
     /// Many shapes as one, and where its light is: in the first part that glows, and then in the copies of it.
-    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> ([Mesh; 3], Vec<[[f32; 3]; 2]>) {
+    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> ([Mesh; 3], Vec<[[f32; 3]; 2]>, Solid) {
         const KNOWN: [&str; 11] =
             ["shape", "at", "turn", "color", "glow", "pattern", "texture", "rough", "metal", "copies", "step"];
-        let ([mut all, mut far, mut near], mut lamps) = <([Mesh; 3], Vec<_>)>::default();
+        let ([mut all, mut far, mut near], mut lamps, mut solid) = <([Mesh; 3], Vec<_>, Vec<_>)>::default();
         let list = self.list(at, Some(v));
         let dark = list.iter().any(|v| v.get("glow").is_some_and(|g| g.as_f64() == Some(0.0)));
         for (i, v) in list.iter().enumerate() {
@@ -902,12 +913,16 @@ impl Reader {
                         let place = [0, 1, 2].map(|a| place[a] + step[a] * n as f32);
                         lamps.extend((shines && n < MOST_LAMPS).then_some([place, (turn * Vector::Z).into()]));
                         let pose = Pose::from_parts(place.into(), turn);
+                        // One more than there can be is enough to say so.
+                        if !text.starts_with("ring") && solid.len() <= MOST_SOLID {
+                            solid.push((pose, text.to_string()));
+                        }
                         all.add(&mesh, &pose, color);
                         far.add(&rough, &pose, color);
                         near.add(&fine, &pose, color);
                         // It is said where these are counted. More would only fill the memory.
                         if self.corners + near.vertices.len() > MOST_CORNERS {
-                            return ([all, far, near], lamps);
+                            return ([all, far, near], lamps, solid);
                         }
                     }
                 }
@@ -916,7 +931,7 @@ impl Reader {
         if list.is_empty() {
             self.say(at, "needs at least one part, like { \"shape\": \"box 1 1 1\", \"at\": [0, 1, 0] }");
         }
-        ([all, far, near], lamps)
+        ([all, far, near], lamps, solid)
     }
 
     fn one_of(&mut self, at: &str, what: &str, v: Option<&Json>, known: &[&str]) {
@@ -1355,10 +1370,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 36] = [
+        const KNOWN: [&str; 37] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes",
+            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1369,7 +1384,8 @@ impl Reader {
         if v.get("shape").is_some_and(|s| !s.is_string()) {
             self.say(&format!("{at}.shape"), "must be text, like \"box 1 1 1\"");
         }
-        let shape = v.get("shape").filter(|s| s.is_string()).map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
+        let mut solid = Vec::new();
+        let mut shape = v.get("shape").filter(|s| s.is_string()).map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
         if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty() && *s != RIVER).map(|s| mesh::parse(s)) {
             self.say(&format!("{at}.shape"), e);
         }
@@ -1416,12 +1432,30 @@ impl Reader {
             }
         }
         if let Some(parts) = v.get("parts") {
-            let ([mesh, rough, near], at_lamps) = self.parts(&format!("{at}.parts"), parts, skin, load);
+            let ([mesh, rough, near], at_lamps, all) = self.parts(&format!("{at}.parts"), parts, skin, load);
             fine = Some(near).filter(|m| *m != mesh);
             (model, far, lamps) = (Some(mesh), Some(rough), at_lamps);
+            solid = all;
             if v.get("model").is_some() {
                 self.say(&at, "has parts and a model, and only one can be drawn");
             }
+        }
+        let at_solid = format!("{at}.solid");
+        match v.get("solid") {
+            Some(Json::Bool(true)) if solid.is_empty() => {
+                self.say(&at_solid, "needs \"parts\" that can be touched; a ring is only drawn")
+            }
+            Some(Json::Bool(true)) if solid.len() > MOST_SOLID => {
+                self.say(
+                    &at_solid,
+                    format!("can have up to {MOST_SOLID} parts, with their copies: put small ones into a kind of their own"),
+                );
+                solid.clear();
+            }
+            // The parts say it all.
+            Some(Json::Bool(true)) => shape = None,
+            Some(Json::Bool(false)) | None => solid.clear(),
+            _ => self.say(&at_solid, "must be true or false: whether others touch its parts, and not its shape"),
         }
         if let Some(path) = v.get("model") {
             let (kind, at) = (at.clone(), format!("{at}.model"));
@@ -1493,7 +1527,10 @@ impl Reader {
             (Some(s), Some(b)) if s.starts_with("hills") && b != "fixed" => {
                 self.say(&at, "hills never move: their body must be \"fixed\"")
             }
-            (None, Some(b)) if b != "none" => self.say(&at, "a body needs a \"shape\", like \"box 1 1 1\""),
+            (None, b) if !solid.is_empty() && b.is_none_or(|b| ["none", "soft", "character"].iter().any(|w| b == w)) => {
+                self.say(&at_solid, "needs the body \"fixed\", \"moving\", \"dynamic\" or \"trigger\"");
+            }
+            (None, Some(b)) if b != "none" && solid.is_empty() => self.say(&at, "a body needs a \"shape\", like \"box 1 1 1\""),
             _ => {}
         }
         let ground = shape.as_ref().is_some_and(|s| ["hills", "box", "plane"].iter().any(|g| s.starts_with(g)));
@@ -1569,6 +1606,7 @@ impl Reader {
             },
             wheels: None,
             shape,
+            solid,
             model,
             far,
             fine,
