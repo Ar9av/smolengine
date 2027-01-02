@@ -502,3 +502,38 @@ fn parts_can_be_solid() {
     let many = r#""body": "fixed", "solid": true, "parts": [{ "shape": "box 1 1 1", "copies": 100 }, { "shape": "box 1 1 1" }]"#;
     assert!(wrong(many).contains("up to 100 parts"));
 }
+
+#[test]
+fn a_sweep_meets_what_a_ray_goes_past() {
+    let kinds = r#""gate": { "body": "fixed", "solid": true, "parts": [{ "shape": "box 1 3 1", "at": [-0.9, 1.5, 0], "copies": 2, "step": [1.8, 0, 0] }] },
+        "slant": { "body": "fixed", "solid": true, "parts": [{ "shape": "box 4 2 .2", "at": [0, 1, 0], "turn": 45 }] },
+        "box": { "shape": "box 1 1 1", "body": "dynamic", "passes": ["ghost"] }, "ghost": { "shape": "box 9 9 .5", "body": "fixed" },
+        "man": { "shape": "capsule .4 1.6", "body": "character" }, "wide": { "shape": "hills 500 30 500 7", "body": "fixed" },
+        "eye": { "body": "none" }"#;
+    let rules = r#"fn look(hit) { if hit == () { print("()"); } else { print(`${hit.thing.kind} ${(hit.distance * 100).round().to_int()} ${(hit.normal.x * 100).round().to_int()} ${(hit.normal.z * 100).round().to_int()}`); } }
+        fn box_tick(g, me) { if tick() == 60 { print(ray(me, 0, 0, -9) == ()); look(sweep(me, 0, 0, -9)); look(sweep(me, 0, 0, -3)); look(sweep(me, 2, 0, 0)); look(sweep(me, 0, 0, 9)); look(sweep(me, 0, 0, 0)); look(sweep(me, 0, 4, 0)); look(sweep(me, 0, -4, 0)); } }
+        fn man_tick(g, me) { if tick() == 60 { look(sweep(me, 0, 0, -6)); } }"#;
+    let level = r#"{ "kind": "gate", "at": [0, 0, 0] }, { "kind": "box", "at": [0, 0.5, 5] }, { "kind": "man", "at": [0, 0.81, 9] }, { "kind": "ghost", "at": [0, 2, 7] },
+        { "kind": "slant", "at": [20, 0, 0] }, { "kind": "man", "at": [20, 0.81, 5] }"#;
+    let s = sim(kinds, level, rules);
+    run(&s, "", 61);
+    let all: Vec<String> = said(&s).into_iter().map(|a| a.1).collect();
+    // The box meets both posts, 4 away; the man behind the ghost, which passes it, is 9 - 0.4 - 5.5 away.
+    assert_eq!(all[..3], ["true", "gate 400 0 100", "()"], "{all:?}");
+    assert_eq!(all[3..7], ["()", "man 310 0 -100", "()", "()"], "{all:?}");
+    assert_eq!(all[7..9], ["floor 0 0 0", "ghost 135 0 100"], "{all:?}");
+    // 5 - 0.1 / sin 45 - 0.4 / sin 45 = 4.29
+    assert_eq!(all[9], "slant 429 71 71", "{all:?}");
+    // On wide hills, which are only there in tiles.
+    let hills = r#"{ "kind": "wide", "at": [200, 40, 200] }, { "kind": "man", "at": [200, 80, 200] }"#;
+    let s = sim(
+        kinds,
+        hills,
+        "fn man_tick(g, me) { if tick() == 600 { let hit = sweep(me, 0, -5, 0); print(hit.thing.kind); print(hit.distance < 0.2); me.y += 3; let hit = sweep(me, 0, -5, 0); print(hit.thing.kind); print(hit.distance > 2.9 && hit.distance < 3.2); } }",
+    );
+    run(&s, "", 601);
+    let all: Vec<String> = said(&s).into_iter().map(|a| a.1).collect();
+    assert_eq!(all, ["wide", "true", "wide", "true"]);
+    let s = sim(kinds, r#"{ "kind": "eye", "at": [0, 1, 0] }"#, "fn eye_tick(g, me) { sweep(me, 1, 0, 0); }");
+    assert!(s.step(Default::default()).unwrap_err().contains("eye has no shape for sweep"));
+}

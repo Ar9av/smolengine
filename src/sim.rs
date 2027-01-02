@@ -933,6 +933,36 @@ impl World {
         Some((n, at.into(), faces.into(), ray.dir.length() * part))
     }
 
+    /// The same for the whole shape of `i`: what it would meet on this way, and not what it stands on or slides along.
+    pub fn sweep(&self, game: &Game, shapes: &Shapes, i: usize, way: [f32; 3]) -> Option<(usize, [f32; 3], [f32; 3], f32)> {
+        let (way, (pose, shape)) = (Vector::from(way), self.outside(shapes, i)?);
+        let ahead = way.try_normalize()?;
+        let area = shape.compute_swept_aabb(&pose, &Pose::from_parts(pose.translation + way, pose.rotation));
+        let solid = |n: usize| {
+            let (me, t) = (self.things[i].kind, &self.things[n]);
+            n != i && t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger) && !game.passes(me, t.kind)
+        };
+        let meet = |n: usize, other: &Pose, its: &dyn Shape| {
+            if !its.compute_aabb(other).intersects(&area) {
+                return None;
+            }
+            self.looked.set(self.looked.get() + 50);
+            let options = ShapeCastOptions { stop_at_penetration: false, ..ShapeCastOptions::with_max_time_of_impact(1.0) };
+            let hit = cast_shapes(&pose, way, &*shape.0, other, Vector::ZERO, its, options).ok()??;
+            let (at, faces) = (*other * hit.witness2, other.rotation * hit.normal2);
+            (at.is_finite() && faces.dot(ahead) < -0.01).then(|| (n, at.into(), faces.into(), way.length() * hit.time_of_impact))
+        };
+        let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
+        let wide = self.wide_land(game).map(|l| l.0);
+        // Wide hills are there as tiles, close to what is loose.
+        let asleep = fixed.intersect_aabb_conservative(area).filter_map(|(_, c)| Some((self.find(c.user_data as u32)?, c)));
+        let asleep = asleep.filter(|(n, _)| solid(*n) && (self.things.asleep(*n) || wide == Some(*n)));
+        let asleep = asleep.filter_map(|(n, c)| meet(n, c.position(), c.shape()));
+        let awake = self.things.awake().filter(|n| solid(*n) && shapes[self.things[*n].kind].is_some());
+        let awake = awake.filter_map(|n| self.outside(shapes, n).and_then(|(at, its)| meet(n, &at, &*its.0)));
+        asleep.chain(awake).min_by(|a, b| a.3.total_cmp(&b.3).then(a.0.cmp(&b.0)))
+    }
+
     /// Which way the ground of hills faces.
     fn slope(&self, game: &Game, at: Vector) -> Vector {
         let high = |x: f32, z: f32| self.height(game, at.x + x, at.z + z).unwrap_or(at.y);

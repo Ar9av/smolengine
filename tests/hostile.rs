@@ -438,6 +438,19 @@ fn solid_parts_stay_within_their_limits() {
     ] {
         open(parts).unwrap();
     }
+    // Sweeps of a hundred parts through things of a hundred parts, without end and as far as there are numbers.
+    let many = r#"{ "kind": "a", "at": [0, 1, 0] }, "#.repeat(300);
+    let json = format!(
+        r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "a": {{ "body": "fixed", "solid": true,
+        "parts": [{{ "shape": "sphere .3", "copies": 100, "step": [0, 0.5, 0] }}] }}, "b": {{ "body": "none" }} }},
+        "levels": {{ "l": [{many} {{ "kind": "b", "at": [0, 0, 0] }}] }} }}"#
+    );
+    for way in ["sweep(a, 5, 0, 0)", "sweep(a, 0, 1e30, 0)", "sweep(a, 1e-30, 0, 0)", "sweep(a, 999999, 999999, -999999)"] {
+        let rule = format!("fn b_tick(g, me) {{ let a = nearest(me, \"a\"); while true {{ {way}; }} }}");
+        let sim = Sim::new(&Rc::new(Game::parse(&json, &rule).unwrap()), 1, 0).unwrap();
+        let said = sim.step(Keys::default()).unwrap_err();
+        assert!(said.contains("never ends") || said.contains("too large"), "{way}: {said}");
+    }
     for parts in [
         r#"{ "shape": "hills 9 9 9 1" }"#,
         r#"{ "shape": "box 1 1 1", "copies": 1000000 }"#,

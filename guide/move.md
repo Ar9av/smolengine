@@ -58,6 +58,8 @@ if floor != () && floor.normal.y > 0.9 { create("shadow", floor.x, floor.y, floo
 for bat in around(me, 5, "bat") { bat.hp -= 1; }
 ```
 
+`sweep(me, x, y, z)` tells the same of the whole shape of `me`: what it would bump into on this way, and after what `distance`. A ray goes through a gap that is too narrow for the thing. `let wall = sweep(me, 0, 0, 3); me.z += if wall == () { 3 } else { wall.distance - 0.01 };` is a dash that stops at walls. What it stands on or slides along is not in the way. On `hills` wider than 300 it knows the ground some 12 units around what moves.
+
 `sees(me, p)` is true when nothing solid is between them, `sees(me, p, 90)` only within 90 degrees around where `me` looks.
 
 ## Pointing with the mouse

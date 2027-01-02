@@ -543,17 +543,24 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let map = |at: [f32; 3]| -> rhai::Map {
         ["x", "y", "z"].into_iter().zip(at).map(|(n, v)| (n.into(), f64::from(v).into())).collect()
     };
-    let c = s.clone();
-    e.register_fn("probe", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
-        let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
-        let hit = c.look(1, || c.world.borrow().probe(&c.game, &c.shapes, m.0, way));
-        Ok(hit.map_or(Dynamic::UNIT, |(i, at, faces, far)| {
-            let mut all = map(at);
-            all.extend([("thing".into(), Dynamic::from(Me(i))), ("normal".into(), map(faces).into())]);
-            all.insert("distance".into(), f64::from(far).into());
-            all.into()
-        }))
-    });
+    for (name, whole) in [("probe", false), ("sweep", true)] {
+        let c = s.clone();
+        e.register_fn(name, move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
+            let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
+            let kind = c.world.borrow().things[m.0].kind;
+            if whole && c.shapes[kind].is_none() {
+                return Err(format!("{} has no shape for sweep: probe is a ray from its middle", c.game.kinds[kind].name).into());
+            }
+            let find = if whole { World::sweep } else { World::probe };
+            let hit = c.look(1, || find(&c.world.borrow(), &c.game, &c.shapes, m.0, way));
+            Ok(hit.map_or(Dynamic::UNIT, |(i, at, faces, far)| {
+                let mut all = map(at);
+                all.extend([("thing".into(), Dynamic::from(Me(i))), ("normal".into(), map(faces).into())]);
+                all.insert("distance".into(), f64::from(far).into());
+                all.into()
+            }))
+        });
+    }
     let around = |c: &Shared, m: Me, radius: Dynamic, kind: Option<usize>| -> Res<rhai::Array> {
         let radius = within("around", &radius, 0.0, 1e6)?;
         let mut all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| kind.is_none_or(|k| k == t.kind)));
@@ -1348,7 +1355,7 @@ impl Rules {
             CALLS.iter().any(|c| c.0 == *u)
                 && ![
                     "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around",
-                    "tables", "left", "stacks", "cooldown", "slot",
+                    "tables", "left", "stacks", "cooldown", "slot", "sweep",
                 ]
                 .contains(&u.as_str())
         }) {
@@ -1481,7 +1488,8 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 62] = [
+const CALLS: [(&str, &str, &[Names]); 63] = [
+    ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
     ("save", "save(\"one\")", &[Any]),
     ("load", "load(\"one\")", &[Any]),
     ("slot", "slot(\"one\")", &[Any]),
