@@ -133,7 +133,7 @@ impl World {
             let body = RigidBodyBuilder::dynamic().pose(pose).linvel(speed + lean * p.from.y * 3.0);
             let body = body.linear_damping(0.1).angular_damping(2.0).ccd_enabled(true);
             let shape = ColliderBuilder::capsule_from_endpoints(Vector::ZERO, (p.to - p.from) * high, p.wide * high);
-            let shape = shape.mass(p.heavy * MASS).friction(1.0).user_data(PARTS | u128::from(id));
+            let shape = shape.mass(p.heavy * MASS).friction(1.0).user_data(PARTS | u128::from(id)).collision_groups(k.layer);
             let (new, _) = physics.insert(body, shape);
             if let Some(&on) = bodies.get(p.on) {
                 let mut free = JointAxesMask::LOCKED_SPHERICAL_AXES;

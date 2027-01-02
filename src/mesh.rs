@@ -254,7 +254,8 @@ pub fn merged(mesh: &Mesh, cells: f32) -> (Mesh, Vec<usize>) {
             let look = [v.uv[0] * 12.0, v.uv[1] * 12.0, v.skin[1]].map(|n| n.floor() as i32);
             let n = *known.entry((at, axis, v.normal[axis] < 0.0, look)).or_insert_with(|| {
                 new.vertices.push(Vertex { normal: [0.0; 3], ..*v });
-                (from.push(i), cell.push(at));
+                from.push(i);
+                cell.push(at);
                 from.len() as u32 - 1
             });
             let normal = &mut new.vertices[n as usize].normal;
@@ -271,7 +272,13 @@ pub fn merged(mesh: &Mesh, cells: f32) -> (Mesh, Vec<usize>) {
         let [a, b, c] = t.map(|i| to[i as usize]);
         let [x, y, z] = [a, b, c].map(|i| cell[i as usize]);
         let first = a.min(b).min(c);
-        let turned = if first == a { [a, b, c] } else if first == b { [b, c, a] } else { [c, a, b] };
+        let turned = if first == a {
+            [a, b, c]
+        } else if first == b {
+            [b, c, a]
+        } else {
+            [c, a, b]
+        };
         if x != y && y != z && z != x && seen.insert(turned) {
             new.indices.extend(turned);
         }

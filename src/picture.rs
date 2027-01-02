@@ -335,10 +335,10 @@ impl Shapes {
         for (i, k) in game.kinds.iter().enumerate().filter(|(_, k)| k.land.is_none()) {
             let model = k.model.as_ref().filter(|m| k.far.is_none() && m.indices.len() > FINE * 3);
             let mut last = model.map(|m| (m.clone(), k.figure.as_ref().map_or_else(Vec::new, |f| f.holds.to_vec())));
-            for look in 0..SMALL.len() {
+            for (look, cells) in GRID.into_iter().enumerate() {
                 let new = match &mut last {
                     Some((m, holds)) => {
-                        let (new, from) = mesh::merged(m, GRID[look]);
+                        let (new, from) = mesh::merged(m, cells);
                         *holds = from.iter().filter_map(|n| holds.get(*n).copied()).collect();
                         *m = new;
                         Some((m.clone(), holds.clone()))
@@ -736,7 +736,8 @@ impl Picture {
                     let leaves = shapes.leafy[i] != i;
                     let n = if leaves { n / 2.0 } else { n };
                     let simple = meshes[1 + SMALL.iter().filter(|s| n < **s).count()];
-                    let look = if leaves && far < LEAFY { 0 } else { 1 + meshes[1..].iter().position(|m| *m == simple).unwrap_or(0) };
+                    let look =
+                        if leaves && far < LEAFY { 0 } else { 1 + meshes[1..].iter().position(|m| *m == simple).unwrap_or(0) };
                     looks[look].push((turn * SHELVES + shelf(far), t));
                 }
             }

@@ -947,9 +947,7 @@ impl Reader {
                     let leaves = skin[1] == crate::picture::LEAVES;
                     let rough = mesh::SIMPLER.map(|n| mesh::rough(text, n, leaves).unwrap_or_default().skin(skin));
                     let mesh = mesh.skin(skin);
-                    let fine = mesh::fine(text)
-                        .filter(|_| !leaves)
-                        .map_or_else(|| mesh.clone(), |m| m.skin(skin));
+                    let fine = mesh::fine(text).filter(|_| !leaves).map_or_else(|| mesh.clone(), |m| m.skin(skin));
                     let shines = lamps.is_empty() && (glow > 0.0 || (glow < 0.0 && dark));
                     for n in 0..copies {
                         let place = [0, 1, 2].map(|a| place[a] + step[a] * n as f32);
@@ -1459,7 +1457,8 @@ impl Reader {
         const KNOWN: [&str; 38] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid", "clips",
+            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid",
+            "clips",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);

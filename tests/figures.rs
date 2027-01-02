@@ -491,3 +491,21 @@ fn who_goes_limp_falls_lies_still_and_gets_up() {
         assert!(said.contains(says), "{said}");
     }
 }
+
+/// What a kind goes through does not stop it when it is limp either.
+#[test]
+fn who_is_limp_still_goes_through_what_it_passes() {
+    let falls = |more: &str, wall: &str| {
+        let rules = format!(
+            "fn walker_tick(g, me) {{ if tick() == 20 {{ limp(me); }} me.vz = 3.0; }} fn walker_start(g, me) {{ {wall} }}"
+        );
+        let sim = played(more, &rules, 120).unwrap();
+        let w = sim.world();
+        assert_eq!(w.limps(), 1);
+        w.things[w.alive(sim.shared.game.kind("walker").unwrap()).next().unwrap()].at
+    };
+    let wall = r#"create("step", 0, 0.5, 1.8);"#;
+    let passes = r#", "passes": ["step"]"#;
+    assert!(apart(falls(passes, wall), falls(passes, "")) < 0.01);
+    assert!(apart(falls("", wall), falls("", "")) > 0.1, "others bump into it");
+}
