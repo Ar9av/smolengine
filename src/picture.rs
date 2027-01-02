@@ -102,8 +102,8 @@ pub struct Extra {
 pub struct Edit {
     pub eye: Vec3,
     pub target: Vec3,
-    /// Which thing has a frame.
-    pub chosen: Option<usize>,
+    /// Which things have a frame.
+    pub chosen: Vec<usize>,
     /// At the bottom, from top to bottom.
     pub lines: Vec<String>,
 }
@@ -1160,8 +1160,8 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
     }
     let edge = 5.0 * d;
     if let Some(edit) = &extra.edit {
-        let one = edit.chosen.and_then(|i| w.things.get(i)).filter(|_| !extra.labels);
-        labels(game, one.into_iter().collect(), target, view, (wide, high), &mut flat);
+        let some = edit.chosen.iter().filter_map(|i| w.things.get(*i)).filter(|_| !extra.labels);
+        labels(game, some.collect(), target, view, (wide, high), &mut flat);
         let lines: Vec<String> =
             edit.lines.iter().flat_map(|l| wrap(l, ((wide - 2.0 * edge) / flat.width("n")) as usize)).collect();
         for (i, line) in lines.iter().rev().enumerate() {

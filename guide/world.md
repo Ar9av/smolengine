@@ -76,3 +76,4 @@ fn ranger_tick(g, me) {
 - With `"at": [x, z]` heights in the file count from the ground there, so put a level place of the hills there. Without `at` nothing moves. What has only `[x, z]` in the file stands on the hills.
 - `scatter` works in a file too. Its `in` goes along, and its sides stay along x and z.
 - A file can name others, up to 4 deep. `check` says the file and the place in it. The editor (F2) shows these things, but changes only those of game.json.
+- People change a level with F2 in the window. Enter there types a value for what is chosen: `color #ff8800`, `size 1.5`, `health 5` for a field, and `kind glow 0.5` for all of its kind. Control and a click choose several at once. Each goes into game.json as a few changed letters, and Z goes back.

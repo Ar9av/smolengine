@@ -321,9 +321,16 @@ impl App {
                 false
             }
             WindowEvent::KeyboardInput {
-                event: KeyEvent { physical_key: PhysicalKey::Code(code), state, repeat: false, .. },
+                event: KeyEvent { physical_key: PhysicalKey::Code(code), state, text, repeat, .. },
                 ..
-            } => editor.key(&name(*code), *state == ElementState::Pressed),
+            } => {
+                let (down, typing) = (*state == ElementState::Pressed, editor.typed.is_some());
+                let changed = (typing || !repeat) && editor.key(&name(*code), down);
+                if let Some(text) = text.as_ref().filter(|_| down && typing) {
+                    editor.write(text);
+                }
+                changed
+            }
             _ => false,
         };
         self.changed(changed);
