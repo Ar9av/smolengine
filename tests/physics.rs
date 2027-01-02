@@ -811,6 +811,35 @@ fn rules_change_how_far_a_joint_goes() {
     let before = at(&s, 2)[1];
     run(&s, "", 400);
     assert!((before - at(&s, 2)[1] - 3.0).abs() < 0.1, "{before} {:?}", at(&s, 2));
+    // The soft end itself counts: nothing else holds on this rope, on which 20 hangs.
+    for (how, place, holds) in [
+        ("rope 2 soft 2 break 5", "0", false),
+        ("rope 2 soft 2 break 200", "0", true),
+        ("slide y -2 0 soft 2 break 5", "0", false),
+        ("slide y -2 0 soft 2 break 200", "0", true),
+    ] {
+        let s = with(how, place, "");
+        run(&s, "", 400);
+        assert_eq!(s.world().joints() == 1, holds, "{how}");
+        if holds {
+            let strain = s.world().held_by(2).unwrap().2;
+            assert!((strain - 0.1).abs() < 0.02, "{how}: {strain}");
+        }
+    }
+    // A long beam that hangs on its end moves there more easily than its weight says.
+    for how in ["rope 2 soft 2", "rope 2 soft 15", "rope 2 soft 30"] {
+        let rules = format!(r#"fn post_start(g, me) {{ join(me, nearest(me, "beam"), "{how}", 4.9, 6, 0); }}"#);
+        let s = sim(
+            r#""beam": { "shape": "box 10 .3 .3", "body": "dynamic" }"#,
+            r#"{ "kind": "post", "at": [4.9, 8, 0] }, { "kind": "beam", "at": [0, 6, 0] }"#,
+            &rules,
+        );
+        for tick in 0..1500 {
+            run(&s, "", 1);
+            let fast = s.world().things[2].vel.iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!(fast < 20.0, "{how}: {fast} at tick {tick}");
+        }
+    }
     // What breaks has no ends any more, and neither has what is cut.
     let s = with("hinge z -30 30 soft 3 break 5", "2", "");
     run(&s, "", 200);

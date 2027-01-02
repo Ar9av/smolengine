@@ -424,7 +424,8 @@ impl App {
     fn pass(&mut self) {
         let seconds = self.before.elapsed().as_secs_f64();
         self.before = Instant::now();
-        let down = self.pads.as_mut().filter(|_| self.front && self.editor.is_none()).and_then(Pads::read);
+        // Asked in any case: this also stops what shakes, and empties what Linux has to tell.
+        let down = self.pads.as_mut().and_then(Pads::read).filter(|_| self.front && self.editor.is_none());
         self.pad.play(&mut self.live, down.as_ref(), seconds as f32);
         let well = self.live.mistake.is_empty();
         self.live.sim.shared.clock.set(self.times.is_some().then_some(clock));

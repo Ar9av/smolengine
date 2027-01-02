@@ -96,7 +96,13 @@ fn heavy(bodies: &RigidBodySet, joint: &ImpulseJoint, turns: bool, way: Option<V
         let way = way.unwrap_or(place.rotation * Vector::X);
         let own = way.dot(b.mass_properties().effective_world_inv_inertia * way).max(1e-9).recip();
         let arm = way.cross(b.center_of_mass() - place.translation).length_squared();
-        if turns { (own + mass * arm).recip() } else { mass.max(1e-9).recip() }
+        if turns {
+            return (own + mass * arm).recip();
+        }
+        // A rope can pull at the end of something long, which also turns then.
+        let rope = joint.data.coupled_axes == JointAxesMask::LIN_AXES;
+        let turned = if rope { (place.translation - b.center_of_mass()).cross(way) } else { Vector::ZERO };
+        mass.max(1e-9).recip() + turned.dot(b.mass_properties().effective_world_inv_inertia * turned)
     });
     (light[0] + light[1]).max(1e-9).recip()
 }
@@ -502,10 +508,12 @@ impl World {
         Ok(())
     }
 
-    /// Pushes back what is past the soft ends of its joint, as a spring that swings so many times a second would.
-    fn soften(&mut self) {
+    /// Pushes back what is past the soft ends of its joint, as a spring that swings so many times a second would. Tells for which
+    /// joint that was, in the direction with which number, and how hard.
+    fn soften(&mut self) -> Vec<(usize, usize, f32)> {
+        let mut out = Vec::new();
         let PhysicsWorld { bodies, impulse_joints, .. } = &mut self.physics.0;
-        for (_, j) in impulse_joints.iter().filter(|j| j.1.data.user_data >> 64 != 0) {
+        for (n, (_, j)) in impulse_joints.iter().enumerate().filter(|j| j.1.1.data.user_data >> 64 != 0) {
             let (Some(a), Some(b)) = (bodies.get(j.body1()), bodies.get(j.body2())) else { continue };
             if a.is_sleeping() && b.is_sleeping() {
                 continue;
@@ -546,7 +554,9 @@ impl World {
             let swings = f32::from_bits((j.data.user_data >> 64) as u32) * std::f32::consts::TAU * DT;
             let back = (swings * swings * past / DT + (swings * swings + 2.0 * SOFT * swings) * fast.dot(way))
                 / (1.0 + 2.0 * SOFT * swings + swings * swings);
-            let push = way * back * heavy(bodies, j, !slides, Some(way));
+            let back = back * heavy(bodies, j, !slides, Some(way));
+            out.push((n, if slides { 0 } else { 3 }, back));
+            let push = way * back;
             let at = [if rope { one.translation } else { two.translation }, two.translation];
             for (h, at, push) in [(j.body1(), at[0], push), (j.body2(), at[1], -push)] {
                 match bodies.get_mut(h) {
@@ -556,11 +566,12 @@ impl World {
                 }
             }
         }
+        out
     }
 
     /// One step of the physics engine. Joints that were pulled too hard in it break, and both things hear of that.
     pub fn step(&mut self) {
-        self.soften();
+        let soft = self.soften();
         let p = &mut self.physics.0;
         if p.impulse_joints.iter().all(|j| j.1.data.user_data as u32 == 0) {
             return p.step();
@@ -571,6 +582,8 @@ impl World {
         let moving: Vec<_> = moving.map(|(h, b)| (h, *b.position(), *b.next_position())).collect();
         (p.integration_parameters.dt, p.integration_parameters.num_solver_iterations) = (DT / parts as f32, 1);
         let mut felt = vec![[0.0; 6]; p.impulse_joints.len()];
+        // What the soft ends did, the library does not know.
+        soft.into_iter().for_each(|(joint, way, much)| felt[joint][way] = much);
         for n in 1..=parts {
             for (h, from, to) in &moving {
                 p.bodies[*h].set_next_kinematic_position(from.lerp(to, n as f32 / parts as f32));
