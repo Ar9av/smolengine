@@ -797,7 +797,13 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("menu", move |name: &str, waits: bool| menu(&c, name, waits));
     let c = s.clone();
     e.register_fn("menu", move || c.world.borrow().menu.and_then(|m| c.game.menus.get(m.0)).cloned().unwrap_or_default());
-    let limp = |c: &Shared, m: Me, falls: bool| -> Res<bool> { Ok(c.world.borrow_mut().limp(&c.game, &c.shapes, m.0, falls)?) };
+    let limp = |c: &Shared, m: Me, falls: bool| -> Res<bool> {
+        let was = c.world.borrow().things[m.0].limp;
+        let now = c.world.borrow_mut().limp(&c.game, &c.shapes, m.0, falls)?;
+        // Eleven bodies and their joints are made or taken away.
+        c.steps.set(c.steps.get() + if was == now { 0 } else { 110 });
+        Ok(now)
+    };
     let c = s.clone();
     e.register_fn("limp", move |m: Me| limp(&c, m, true));
     let c = s.clone();

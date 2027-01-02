@@ -16,6 +16,14 @@ const now = (buttons = [], axes = [0, 0, 0, 0]) => {
   return said.join(', ');
 };
 
+// The ways are controls too, and up is the same as A here.
+hold({ up: 'Space', left: 'A' }, [['left', ['A']], ['up', ['Space', 'Up', 'W']], ['use', ['E']]], []);
+now();
+same(now([0]), '+ Space');
+same(now([0], [0, -1]), '', 'one key, however it is pressed');
+same(now([2]), '- Space, + E');
+same(now(), '- E');
+
 hold({ left: 'A', right: 'D' }, [['buy', ['B']], ['fire', ['Mouse']], ['hop', ['W', 'Space']], ['use', ['E']]], ['buy']);
 same(now(), '');
 same(now([0], [0.9, 0]), '+ D, + W');

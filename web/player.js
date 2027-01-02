@@ -481,7 +481,7 @@ function fingers({ controls, buttons, menus, together, aims, turns }) {
     for (const end of ['pointerup', 'pointercancel']) b.addEventListener(end, press(false));
   }
   for (const way in ways) ways[way] = mine.find(([c]) => c === ways[way])[1][0];
-  hold(ways, first.filter(([, keys]) => !Object.values(ways).some((k) => keys.includes(k))), menus);
+  hold(ways, first, menus);
   const stick = $('stick');
   if (!Object.keys(ways).length) return;
   stick.hidden = false;
@@ -568,7 +568,9 @@ let does = {}, held = new Set(), old = new Set(), stale = new Set(), mode;
 /** Which key each part of a gamepad stands for: the ways, A for what Space does, the right trigger for the mouse, and then the rest. */
 function hold(ways, controls, menus) {
   const late = ([c]) => menus.includes(c), free = [...EASY];
-  let rest = [...controls.filter((c) => !late(c)), ...controls.filter(late)];
+  // Up may also be what Space does, such as a jump. Then A does it too.
+  const other = controls.filter(([, keys]) => keys.includes('Space') || !Object.values(ways).some((k) => keys.includes(k)));
+  let rest = [...other.filter((c) => !late(c)), ...other.filter(late)];
   does = { ...ways };
   const put = (found, button) => {
     if (!found || button === undefined) return;

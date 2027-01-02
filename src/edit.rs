@@ -637,7 +637,9 @@ impl Editor {
             match name {
                 "Enter" => return self.set(&line),
                 "Escape" => return false,
-                "Backspace" => drop(line.pop()),
+                "Backspace" => {
+                    line.pop();
+                }
                 _ => {}
             }
             self.typed = Some(line);

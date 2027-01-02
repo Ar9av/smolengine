@@ -264,6 +264,11 @@ fn a_crowd_that_goes_limp_does_not_stop_time() {
         Picture::new(&game, &mut shapes, &sim.world(), (100, 100), &Extra::default());
     }
     assert_eq!(most, smolengine::limp::MOST);
+    // Few steps for the script, but many bodies: they count too.
+    let rules = "fn a_tick(g, me) { for i in 0..10000 { limp(me); limp(me, false); } }";
+    let game = Game::open(&json.replace("MORE", &more), rules, &|_| Ok(std::fs::read("games/stroll/assets/figure.glb").unwrap()));
+    let said = Sim::new(&Rc::new(game.unwrap()), 1, 0).unwrap().step(Keys::default()).unwrap_err();
+    assert!(said.contains("never ends"), "{said}");
     assert!(sim.world().things.iter().all(|t| t.at.iter().chain(&t.vel).all(|n| n.is_finite())), "{:?}", sim.world().things);
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }
