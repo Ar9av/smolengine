@@ -773,7 +773,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.register_fn("blast", move |m: Me, radius: Dynamic, speed: Dynamic| -> Res<rhai::Array> {
         let (radius, speed) = (within("blast", &radius, 0.1, 1000.0)?, within("blast", &speed, 0.0, 1000.0)?);
-        let hit = c.look(4, || c.world.borrow_mut().blast(&c.game, m.0, radius, speed));
+        let hit = c.look(4, || c.world.borrow_mut().blast(&c.game, &c.shapes, m.0, radius, speed))?;
         let many = hit.len();
         Shared::list(hit, &format!("blast reaches {many} things: use a smaller radius"))
     });
@@ -789,6 +789,26 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.log(What::Removed(was));
         c.log(What::Created(into));
         Ok(new.into_iter().map(|i| Dynamic::from(Me(i))).collect())
+    });
+    let apart = |c: &Shared, m: Me, at: Option<[f32; 3]>, speed: f32| -> Res<rhai::Array> {
+        let mut w = c.world.borrow_mut();
+        let t = &w.things[m.0];
+        if !t.alive {
+            return Ok(rhai::Array::new());
+        }
+        let (was, from) = (t.kind, at.unwrap_or(t.at).into());
+        let new = w.come_apart(&c.game, &c.shapes, m.0, from, speed)?;
+        drop(w);
+        c.steps.set(c.steps.get() + new.len() as u64 * 10);
+        c.log(What::Removed(was));
+        Ok(new.into_iter().map(|i| Dynamic::from(Me(i))).collect())
+    };
+    let c = s.clone();
+    e.register_fn("shatter", move |m: Me| apart(&c, m, None, 0.0));
+    let c = s.clone();
+    e.register_fn("shatter", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic, speed: Dynamic| -> Res<rhai::Array> {
+        let at = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
+        apart(&c, m, Some(at), within("shatter", &speed, 0.0, 1000.0)?)
     });
     let named = |c: &Shared, name: &str| -> Res<usize> {
         let known = c.game.sounds.iter().map(|s| s.name.as_str());
@@ -1664,7 +1684,7 @@ const CALLS: [(&str, &str, &[Names]); 72] = [
     ("engine", "engine(me).turns", &[Any]),
     ("depth", "depth(me)", &[Any]),
     ("blast", "blast(me, 6, 12)", &[Any, Any, Any]),
-    ("shatter", "shatter(me, \"chip\")", &[Any, Names::Kind]),
+    ("shatter", "shatter(me), shatter(me, x, y, z, 6) or shatter(me, \"chip\")", &[Any, Names::Kind, Any, Any, Any]),
     ("sound", "sound(\"ping\") or sound(me, \"ping\", 1.2, 0.5)", &[Sound, Sound, Any, Any]),
     ("hush", "hush(me, \"engine\")", &[Sound, Sound]),
     ("burst", "burst(me)", &[Any]),
@@ -2037,6 +2057,7 @@ impl<'a> Reading<'a> {
                 && given + 1 == args.len()
                 || ["join", "route"].contains(&name) && given == 3
                 || name == "menu" && given < 2
+                || name == "shatter" && given < 3
                 || ["face", "motor"].contains(&name) && (2..4).contains(&given)
                 || name == "shot" && [0, 1, 7].contains(&given)
                 || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);

@@ -286,6 +286,11 @@ function draw() {
   fill(gl.UNIFORM_BUFFER, 'globals', globals, globalCount);
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffers.globals);
   fill(gl.ARRAY_BUFFER, 'rects', rects, rectCount * 20);
+  const [cut, cutCount, cutAt] = list(engine.pieces());
+  if (cutCount) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.corners);
+    gl.bufferSubData(gl.ARRAY_BUFFER, cutAt, f32(cut, cutCount));
+  }
   fill(gl.ARRAY_BUFFER, 'things', things, thingCount);
   put(10, bones.texture);
   if (poseCount) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, bones.wide, poseCount / 4 / bones.wide, gl.RGBA, gl.FLOAT, f32(pose, poseCount));

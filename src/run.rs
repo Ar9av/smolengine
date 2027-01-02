@@ -291,7 +291,14 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     }
 
     let mut r = Report::default();
-    let triangles: Vec<usize> = game.kinds.iter().map(|k| k.drawn().indices.len() / 3).collect();
+    let triangles: Vec<usize> = game
+        .kinds
+        .iter()
+        .map(|k| {
+            // About as many as a piece of a wall or of a pane has.
+            if k.of.is_some() { 60 } else { k.drawn().indices.len() / 3 }
+        })
+        .collect();
     // Of a large world only a part is drawn. To find out which costs too much to do it on every tick.
     let mut large = many(game).then(|| {
         let mut shapes = Shapes::new(game);

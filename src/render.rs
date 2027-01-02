@@ -749,6 +749,9 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.things, 0, bytemuck::cast_slice(&p.things));
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&p.globals));
+        let new = std::mem::take(&mut self.shapes.new);
+        let corners = &self.shapes.corners[new.start * 16..new.end * 16];
+        self.queue.write_buffer(&self.corners, new.start as u64 * 64, bytemuck::cast_slice(corners));
         let maps = &mut self.shapes.ground;
         for map in maps.clip.iter_mut().flat_map(|c| std::mem::take(&mut c.changed)) {
             for (i, view) in self.ground.iter().enumerate() {

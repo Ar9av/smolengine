@@ -327,10 +327,10 @@ impl World {
         let waters = self.waters(game);
         for i in self.things.awake().take_while(|_| !waters.is_empty()).collect::<Vec<_>>() {
             let t = &self.things[i];
-            if !t.alive || game.kinds[t.kind].body != Body::Dynamic {
+            if !t.alive || t.held() || game.kinds[t.kind].body != Body::Dynamic {
                 continue;
             }
-            let (Some(shape), Some(body), pose) = (&shapes[t.kind], t.body, t.pose()) else { continue };
+            let (Some(shape), Some(body), pose) = (t.solid(shapes), t.body, t.pose()) else { continue };
             let (local, high) = (shape.compute_local_aabb(), shape.compute_aabb(&pose).half_extents().y.max(1e-3));
             let (middle, half) = (local.center(), local.half_extents());
             // Working out how much room it takes is slow, so only for what is in water.
@@ -388,7 +388,7 @@ impl World {
                 return self.surface(game, shapes, *n, pose.translation).is_some_and(|top| top > area.mins.y);
             }
             let apart = |other: &SharedShape| distance(&pose, &*shape.0, &t.pose(), &*other.0).is_ok_and(|d| d.distance <= TOUCH);
-            near.intersects(&area) && shapes[t.kind].as_ref().is_some_and(apart)
+            near.intersects(&area) && t.solid(shapes).is_some_and(apart)
         };
         flows.iter().find(inside).map_or(Vector::ZERO, |f| f.2)
     }
@@ -631,11 +631,29 @@ impl World {
     }
 
     /// Everything closer than `radius`. What is loose flies off, the faster the closer it is.
-    pub fn blast(&mut self, game: &Game, i: usize, radius: f32, speed: f32) -> Vec<usize> {
+    pub fn blast(&mut self, game: &Game, shapes: &Shapes, i: usize, radius: f32, speed: f32) -> Result<Vec<usize>, String> {
         let from = Vector::from(self.things[i].at);
         let solid = |t: &Thing| game.kinds[t.kind].has_shape() && game.kinds[t.kind].land.is_none();
-        let all = self.around(game, i, radius, solid);
-        for n in &all {
+        let mut all = self.around(game, i, radius, solid);
+        let mut pushed = all.clone();
+        if game.kinds.iter().any(|k| k.breaks.is_some()) {
+            // The end of a long wall can be close when its middle is far away.
+            let area = Aabb::new(from - Vector::splat(radius), from + Vector::splat(radius));
+            let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
+            let near = |c: &Collider| c.shape().project_point(c.position(), from, true).point.distance(from) < radius;
+            let near = fixed.intersect_aabb_conservative(area).filter(|(_, c)| near(c));
+            let breaks = |n: &usize| *n != i && (self.things[*n].held() || game.kinds[self.things[*n].kind].breaks.is_some());
+            let near: Vec<usize> = near.filter_map(|(_, c)| self.find(c.user_data as u32)).filter(breaks).collect();
+            all.extend(near);
+            all.sort_unstable();
+            all.dedup();
+            let strength = |at: Vector| speed * (1.0 - at.distance(from) / radius).max(0.0);
+            let pieces = self.blown_up(game, shapes, &all, from, strength)?;
+            pushed = all.iter().copied().chain(pieces).filter(|i| self.things[*i].alive && !self.things[*i].held()).collect();
+            pushed.sort_unstable();
+            pushed.dedup();
+        }
+        for n in &pushed {
             if self.things[*n].limp {
                 self.toss(*n, from, radius, speed);
             }
@@ -644,12 +662,12 @@ impl World {
             }
             let t = &mut self.things[*n];
             let way = Vector::from(t.at) - from;
-            let strength = speed * (1.0 - way.length() / radius);
+            let strength = speed * (1.0 - way.length() / radius).max(0.0);
             // A little upward, or things would only slide over the floor.
             let way = (way.normalize_or_zero() + Vector::Y * 0.5).normalize_or_zero() * strength;
             t.vel = (Vector::from(t.vel) + way).into();
         }
-        all
+        Ok(all)
     }
 
     /// Puts as many of another kind as fit into a thing in its place.

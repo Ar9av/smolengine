@@ -47,6 +47,23 @@ impl Vertex {
     pub fn new(at: [f32; 3], normal: [f32; 3], [r, g, b]: [f32; 3]) -> Self {
         Self { at, normal, color: [r, g, b, FOLLOWS], skin: NO_SKIN, uv: [0.0; 2] }
     }
+
+    /// Without the edges of a box, which are somewhere else once it is cut.
+    pub fn plain(mut self) -> Self {
+        if (BOX..FACE).contains(&self.color[3]) {
+            (self.color[3], self.uv) = (self.color[3] - BOX, [0.0; 2]);
+        }
+        self
+    }
+
+    /// A corner on the way from this one to another.
+    pub fn between(&self, to: &Self, part: f32) -> Self {
+        fn mix<const N: usize>(a: [f32; N], b: [f32; N], part: f32) -> [f32; N] {
+            std::array::from_fn(|n| a[n] + (b[n] - a[n]) * part)
+        }
+        let [at, normal] = [(self.at, to.at), (self.normal, to.normal)].map(|(a, b)| mix(a, b, part));
+        Self { at, normal, color: mix(self.color, to.color, part), uv: mix(self.uv, to.uv, part), skin: self.skin }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -494,6 +511,14 @@ fn hull(corners: &[[f32; 3]], faces: &[&[usize]]) -> Mesh {
         }
     }
     m
+}
+
+/// What lies inside some corners, as triangles.
+pub(crate) fn hull_of(corners: impl Iterator<Item = [f32; 3]>) -> Option<Mesh> {
+    let (corners, faces) = try_convex_hull(&corners.map(Vector::from).collect::<Vec<_>>()).ok()?;
+    let corners: Vec<[f32; 3]> = corners.into_iter().map(Into::into).collect();
+    let faces: Vec<[usize; 3]> = faces.iter().map(|f| f.map(|i| i as usize)).collect();
+    Some(hull(&corners, &faces.iter().map(|f| &f[..]).collect::<Vec<_>>()))
 }
 
 /// Rings of corners, listed from the bottom up, closed by a point or a flat face at both ends.

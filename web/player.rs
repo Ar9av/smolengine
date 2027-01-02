@@ -276,6 +276,15 @@ pub extern "C" fn shapes() -> *const usize {
     }))
 }
 
+/// The corners of things that broke since the last call: where they are, how many numbers, and where the first one goes.
+#[unsafe(no_mangle)]
+pub extern "C" fn pieces() -> *const usize {
+    list(with(|p| {
+        let new = std::mem::take(&mut p.shapes.new);
+        [&at(&p.shapes.corners[new.start * 16..new.end * 16])[..], &[new.start * 64]].concat()
+    }))
+}
+
 /// Where the heights and the slopes of all hills are, and which of their pictures are new since the last call.
 #[unsafe(no_mangle)]
 pub extern "C" fn ground() -> *const usize {

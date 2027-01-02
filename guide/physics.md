@@ -59,7 +59,14 @@ fn bomb_tick(g, me) {
 - `"gravity": 0.3` in a kind makes it fall slower, or with -0.1 rise, as a part of the game's gravity. For `dynamic` things and characters, which still jump as high as they say.
 - `"flow": [3, 0, 0]` in a `trigger` carries all that is loose, and characters, at that speed: `"river": { "shape": "plane 60 10", "body": "trigger", "liquid": 2, "pattern": "water", "flow": [3, 0, 0] }`. Without `liquid` it is wind: a flat box on a floor is a conveyor belt, and a high one with `[0, 8, 0]` lifts who steps in. It turns with the thing. Up to 30 each way.
 - `blast(me, 8, 20)` throws what is loose within 8 units, with a speed of up to 20, and gives a list of all that was hit.
-- `shatter(me, "brick")` puts as many bricks in its place as fit, up to 200, and gives the list.
+- `"breaks": 8` in a solid kind: a blow with a speed of 8 or more breaks it into pieces of itself, which look and weigh like the parts they are. What is light has to come faster. A `blast` that is strong enough breaks it too. All settings: `"wall": { "shape": "box 6 3 .4", "pattern": "bricks", "body": "fixed", "breaks": { "blow": 4, "pieces": 60, "holds": "bottom", "seconds": 8 } }`.
+  - `pieces` is how many at the most, up to 100. With the pattern `bricks` it breaks along the bricks, or blocks of them, and everything else into splinters, smaller ones where it was hit.
+  - `holds` is for what is `fixed`: only what was hit comes off, and what nothing holds any more falls. `"bottom"` stands on the ground like a wall, and `"edges"` sits in a frame like a window. Without it all pieces are loose.
+  - Loose pieces go after `seconds`, 8 if it is not said, and 0 keeps them. In a level there are at most 300; then the oldest go first.
+  - `fn wall_break(g, me, other)` runs once, just before. In rules the kind of its pieces is `"wall piece"`: `count("wall piece")`. They have no rules of their own.
+  - `shatter(me)` breaks it too, and `shatter(me, x, y, z, 6)` sends the pieces away from a place at that speed. Without `blow` only rules and blasts break it. Both give the list of pieces.
+  - It is not for hills, planes, cloth and models that move, and hollow models look filled where they broke.
+- `shatter(me, "brick")` puts as many things of another kind in its place as fit, up to 200, and gives the list.
 
 ## Cloth and jelly
 
