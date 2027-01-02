@@ -359,7 +359,7 @@ pub struct Thing {
     pub(crate) shot: bool,
     /// It lies there as `limp` left it. Its rules do not move it.
     pub(crate) limp: bool,
-    /// The tick in which it came. Only what is drawn asks for that.
+    /// The tick in which it came, without those that menus took. Only what is drawn asks for that.
     pub(crate) made: u32,
     pub(crate) body: Option<RigidBodyHandle>,
     pub(crate) soft: Option<SoftBodyHandle>,
@@ -460,6 +460,8 @@ pub struct World {
     lands: Vec<u32>,
     /// How many sleeping things the last questions had to look at, so that rules cannot ask without end.
     pub(crate) looked: Cell<u64>,
+    /// Ticks in which a menu stopped the game.
+    pub(crate) stood: u32,
     /// The squares of wide hills that the physics engine knows.
     tiles: BTreeMap<[usize; 2], ColliderHandle>,
     /// What grows on them around the players.
@@ -504,6 +506,7 @@ impl World {
             next_id: 1,
             lands: Vec::new(),
             looked: Cell::new(0),
+            stood: 0,
             tiles: BTreeMap::new(),
             grown: Grown::default(),
             waits: BTreeMap::new(),
@@ -595,7 +598,7 @@ impl World {
             drive: None,
             shot: false,
             limp: false,
-            made: self.tick,
+            made: self.tick - self.stood,
             body: None,
             soft: None,
             told: None,
@@ -779,6 +782,7 @@ impl World {
         self.later.iter_mut().for_each(|l| l.0 += 1);
         self.limps.iter_mut().for_each(|l| l.since += 1);
         self.waits.values_mut().flatten().for_each(|end| *end += 1);
+        self.stood += 1;
         for t in self.things.awake_mut() {
             t.glide.iter_mut().for_each(|g| g.start += 1);
             t.deed.iter_mut().for_each(|d| d.0 += 1);

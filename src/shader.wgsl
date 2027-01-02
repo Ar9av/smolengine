@@ -820,17 +820,18 @@ fn leaf(in: Lit) -> vec2f {
     // A twig that grows out of the crown, with needles on both sides, which lean to its tip.
     let out = vec2f(dot(in.normal, normalize(vec3f(g.view[0].x, g.view[1].x, g.view[2].x))), dot(in.normal, normalize(vec3f(g.view[0].y, g.view[1].y, g.view[2].y))));
     let way = normalize(out + 0.6 * vec2f(cos(own * 91.0), sin(own * 91.0)) + vec2f(0.0, 0.001));
-    let side = dot(p, vec2f(-way.y, way.x));
+    // All of it fits into its square, whichever way it grows, or one would see the straight edges of that.
+    let side = dot(p, vec2f(-way.y, way.x)) * 1.1;
     let wide = abs(side);
-    let along = dot(p, way) - wide * 0.8;
+    let along = dot(p, way) * 1.1 - wide * 0.8;
     // Needles that are thinner than a pixel would flicker: far away there are only a few wide ones.
-    let thin = 1.0 - smoothstep(7.0, 22.0, length(in.world - g.eye.xyz));
-    let long = 0.6 * (1.0 - smoothstep(-0.1, 1.0, along)) * smoothstep(-1.25, -0.9, along);
+    let thin = 1.0 - smoothstep(5.0, 13.0, length(in.world - g.eye.xyz));
+    let long = 0.6 * (1.0 - smoothstep(-0.1, 1.0, along)) * smoothstep(-1.15, -0.45, along);
     let tooth = abs(fract(along * 5.0 + own * 7.0 + step(0.0, side) * 0.5) - 0.5) * 2.0;
     let needle = abs(fract(along * 11.0 + step(0.0, side) * 0.5) - 0.5) * 2.0;
     let part = wide / max(long, 0.001);
     let open = mix(part - 0.35 - 0.65 * tooth, max(needle - 0.75 * (1.0 - part * part), part - 1.0), thin);
-    if (open > 0.0 && (wide > 0.03 || along > 0.9 || along < -1.1)) { return vec2f(-1.0); }
+    if (open > 0.0 && (wide > 0.03 || along > 0.9 || along < -1.05)) { return vec2f(-1.0); }
     return vec2f(wide, (0.72 + 0.35 * part + 0.15 * along + 0.2 * (1.0 - thin) * tooth) * (0.62 + 0.28 * own));
   }
   let far = length(p);

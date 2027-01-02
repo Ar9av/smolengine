@@ -274,7 +274,7 @@ fn rising(w: &World, t: &Thing, n: u32, e: &Emits, size: f32, now: u32, eye: Vec
     let (e, f, size) = (*e, e.form, e.size * size);
     let (at, vel, id, turned) = (Vec3::from(t.at), Vec3::from(t.vel), t.id, t.pose().rotation);
     let life = ((f.life * 60.0) as u32).max(1);
-    let old = now.saturating_sub(t.made);
+    let old = (now - w.stood.min(now)).saturating_sub(t.made);
     let deep = if e.lands { w.free(at.into(), (at - Vec3::Y * DEEP).into()) * DEEP } else { f32::INFINITY };
     (0..if e.once && old >= life { 0 } else { f.many }).map(move |i| {
         // Each begins again and again, at its own time, and every time another way.

@@ -212,7 +212,8 @@ impl Line {
         let long: f32 = p.windows(2).map(|p| apart(p[0], p[1])).sum();
         let step = (long / MOST_PIECES).max(4.0).max(if self.way == Way::Ridge { self.wide / 8.0 } else { 0.0 });
         let round = p[0] == p[last];
-        let mut out = Vec::new();
+        // How freely it winds: not at all in the places that were written.
+        let (mut out, mut pinned) = (Vec::new(), Vec::new());
         for i in 0..last {
             let (a, b) = (p[i], p[i + 1]);
             let before = if i > 0 {
@@ -237,6 +238,9 @@ impl Line {
             };
             let (from, to) = (way(before, a, b), way(a, b, after));
             let many = (side / step).ceil();
+            pinned.extend(
+                (0..many as usize).map(|k| soft(k.min(many as usize - k) as f32 * side / many / (self.wide * 1.5).max(16.0))),
+            );
             out.extend((0..many as usize).map(|k| {
                 let t = k as f32 / many;
                 let (u, t2, t3) = (soft(t), t * t, t * t * t);
@@ -244,15 +248,16 @@ impl Line {
             }));
         }
         out.push(p[last]);
+        pinned.push(0.0);
         if self.way != Way::River {
             return out;
         }
-        // No river is as straight as it is written. Its ends stay where they are.
-        let (last, apart_by) = (out.len() - 1, self.wide.max(4.0) * 3.0);
+        // No river is as straight as it is written, but a bridge has to find it where it was written.
+        let (last, apart_by) = (out.len() - 1, self.wide.max(10.0) * 3.0);
         let winds = |i: usize| {
             let ([x, z], a, b) = (out[i], out[i.saturating_sub(1)], out[(i + 1).min(last)]);
-            let (long, end) = (apart(a, b).max(1e-3), (i.min(last - i) as f32 / 5.0).min(1.0));
-            let aside = (noise(4001, x / apart_by, z / apart_by) - 0.5) * (self.wide * 0.9).min(20.0) * end / long;
+            let wide = (self.wide * 0.9).min(20.0) * pinned[i] / apart(a, b).max(1e-3);
+            let aside = (noise(4001, x / apart_by, z / apart_by) - 0.5) * wide;
             [x + (b[1] - a[1]) * aside, z - (b[0] - a[0]) * aside]
         };
         (0..=last).map(winds).collect()
@@ -444,12 +449,12 @@ impl Land {
                 }
             }
             if line.way == Way::Road {
-                // Where it crosses a river it goes down to a low dam, just above the water.
+                // Where it crosses a river it goes down or up to a low dam, just above the water.
                 for (p, h) in points.iter().zip(&mut high) {
                     self.lines.each(p[0], p[1], |river, far, to| {
                         if river.way == Way::River {
-                            let down = (*h - (to - river.high * DRY + OVER)).max(0.0);
-                            *h -= down * soft(1.0 - (far - river.half()) / (OVER * 30.0 + down * 5.0));
+                            let by = to - river.high * DRY + OVER - *h;
+                            *h += by * soft(1.0 - (far - river.half()) / (OVER * 30.0 + by.abs() * 5.0));
                         }
                     });
                 }
@@ -532,19 +537,19 @@ impl Land {
         let mut out = Vec::new();
         for (line, points) in self.lines.all.iter().zip(&self.lines.points).filter(|l| l.0.way == Way::River) {
             let last = points.len() - 1;
-            let sides: Vec<[[f32; 3]; 2]> = (0..=last)
-                .map(|i| {
+            // Its ends are round, like those of the bed: how far on each piece is, and how much of the width it has.
+            let round = [[-1.0, 0.15], [-0.87, 0.5], [-0.5, 0.87], [0.0, 1.0]];
+            let pieces = (0..=last).flat_map(|i| match i {
+                0 => round.map(|r| (i, r)).to_vec(),
+                _ if i == last => round.map(|[on, part]| (i, [-on, part])).into_iter().rev().collect(),
+                _ => vec![(i, [0.0, 1.0])],
+            });
+            let sides: Vec<[[f32; 3]; 2]> = pieces
+                .map(|(i, [on, part])| {
                     let ([a, b], p) = ([points[i.saturating_sub(1)], points[(i + 1).min(last)]], points[i]);
                     let long = apart([a[0], a[1]], [b[0], b[1]]).max(1e-3);
                     let (dx, dz, half) = ((b[0] - a[0]) / long, (b[1] - a[1]) / long, line.half() + line.uneven());
-                    // Round the ends of the bed there is water too.
-                    let on = if i == 0 {
-                        -half
-                    } else if i == last {
-                        half
-                    } else {
-                        0.0
-                    };
+                    let (on, half) = (on * half, part * half);
                     [1.0, -1.0].map(|s| [p[0] + dx * on + dz * half * s, p[2] - line.high * DRY, p[1] + dz * on - dx * half * s])
                 })
                 .collect();
@@ -1123,6 +1128,11 @@ mod tests {
                         assert!(!free || at(x, z) > top, "{text}: water at {top} beside the bank at {x} {z}, {}", at(x, z));
                     }
                 }
+            }
+            // Rivers wind, and yet go through every place that was written.
+            for n in [1, 2] {
+                let near = |p: &[f32; 2]| l.lines.points[n].iter().map(|q| apart(*p, [q[0], q[1]])).fold(f32::MAX, f32::min);
+                assert!(l.lines.all[n].through.iter().all(|p| near(p) < 0.1), "{text}: river {n}");
             }
             assert!((at(-50.0, -100.0) - old.at(-50.0, -100.0).unwrap() - 50.0).abs() < 1.0);
             assert_eq!(l.at(-400.0, -480.0), old.at(-400.0, -480.0), "nothing changes far away from all of them");
