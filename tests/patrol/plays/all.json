@@ -1,0 +1,2 @@
+{ "input": "wait 600; tap fire; wait 500",
+  "expect": ["caught > 0", "crossed >= 6", "all(\"guard\").len == 2"] }

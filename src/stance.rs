@@ -507,7 +507,7 @@ impl World {
         let over = tick + 1 >= c.start + c.ticks;
         t.vel = if over { [0.0; 3] } else { ((to - Vector::from(t.at)) / DT).into() };
         (t.at, t.turn, t.motion.went) = (to.into(), c.turn, [0.0; 2]);
-        (t.grounded, t.ride, t.stood) = if over { (true, Some(c.on), Some(tick)) } else { (false, None, None) };
+        (t.grounded, t.ride, t.stood) = if over { (true, Some(c.on).filter(|_| matches!(c.by, By::Edge | By::Link)), Some(tick)) } else { (false, None, None) };
         if over {
             t.climb = None;
         }

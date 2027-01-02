@@ -1360,6 +1360,8 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let with = from_script(&with, &c.world.borrow())?;
         tell(&c, to, rule, Some(with))
     });
+    // Kinds that somebody has senses for.
+    let senses: Vec<usize> = (0..s.game.kinds.len()).filter(|of| (0..s.game.kinds.len()).any(|k| World::minds(&s.game, k, *of))).collect();
     // Most kinds have no ears.
     let hears: Vec<bool> = s.game.kind_names().map(|k| s.game.rules.contains(&format!("{k}_hear"))).collect();
     let c = s.clone();
@@ -1367,8 +1369,28 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let radius = within("noise", &radius, 0.0, 1e6)?;
         let all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| hears[t.kind]));
         let from = c.world.borrow().things[m.0].id;
-        all.into_iter().try_for_each(|i| tell(&c, Me(i), "hear", Some(Value::Thing(Some(from)))))
+        all.into_iter().try_for_each(|i| tell(&c, Me(i), "hear", Some(Value::Thing(Some(from)))))?;
+        let kind = c.world.borrow().things[m.0].kind;
+        if senses.contains(&kind) {
+            let all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| World::minds(&c.game, t.kind, kind)));
+            all.into_iter().for_each(|i| c.world.borrow_mut().notice(&c.game, i, m.0, "noise"));
+        }
+        Ok(())
     });
+    let notice = |c: &Shared, m: Me, other: Me, by: &str| -> Res<()> {
+        let kind = &c.game.kinds[c.world.borrow().things[m.0].kind];
+        if kind.mind.is_none() {
+            return Err(format!("notice needs \"senses\" in game.json for {}", kind.name).into());
+        }
+        c.world.borrow_mut().notice(&c.game, m.0, other.0, &by.chars().take(20).collect::<String>());
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("notice", move |m: Me, other: Me| notice(&c, m, other, "rule"));
+    let c = s.clone();
+    e.register_fn("notice", move |m: Me, other: Me, by: &str| notice(&c, m, other, by));
+    let c = s.clone();
+    e.register_fn("done", move |m: Me| c.world.borrow_mut().done(m.0));
     e.register_fn("toward", |from: Dynamic, to: Dynamic, step: Dynamic| -> Res<f64> {
         let (from, to, step) = (number(&from)?, number(&to)?, number(&step)?.abs());
         Ok(from + (to - from).clamp(-step, step))
@@ -1482,8 +1504,23 @@ impl Rules {
         self.hooks[kind][event].is_some() || event == 1 && !self.states[kind].1.is_empty()
     }
 
-    /// Runs the rule that the thing's field `state` names.
+    /// Runs the rule that the thing's field `state` names. One inside others comes after those.
     pub fn state(&self, me: usize) -> Result<(), String> {
+        let all: Option<Vec<String>> = {
+            let w = self.shared.world.borrow();
+            let (kind, t) = (&self.shared.game.kinds[w.things[me].kind], &w.things[me]);
+            let names = |now| kind.mind.iter().flat_map(|m| m.names(now)).map(|n| format!("{}_{n}", kind.name)).collect();
+            t.mind.as_ref().map(names)
+        };
+        if let Some(all) = all {
+            let known = &self.states[self.shared.world.borrow().things[me].kind].1;
+            for name in all.iter().filter(|n| known.contains(n)) {
+                if self.shared.world.borrow().things[me].alive {
+                    self.run(name, me, None)?;
+                }
+            }
+            return Ok(());
+        }
         let (name, known) = {
             let w = self.shared.world.borrow();
             let (kind, t) = (&self.shared.game.kinds[w.things[me].kind], &w.things[me]);
@@ -1766,7 +1803,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 77] = [
+const CALLS: [(&str, &str, &[Names]); 79] = [
     ("amount", "amount(\"right\")", &[Control]),
     ("rumble", "rumble(0.5, 0.2)", &[Any, Any, Any]),
     ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
@@ -1826,6 +1863,8 @@ const CALLS: [(&str, &str, &[Names]); 77] = [
     ("seek", "seek(me, other, 3)", &[Any, Any, Any]),
     ("route", "route(me, other, 3) or route(me, x, y, z, 3)", &[Any, Any, Any, Any, Any]),
     ("sees", "sees(me, other, 90)", &[Any, Any, Any]),
+    ("notice", "notice(me, other, \"pain\")", &[Any, Any, Any]),
+    ("done", "done(me)", &[Any]),
     ("every", "every(0.5)", &[Any]),
     ("after", "after(me, 2, \"explode\")", &[Any, Any, Names::Rule("(g, me)")]),
     ("timeline", "timeline(me, \"open\"), timeline(\"intro\") or timeline(me, \"open\", -1)", &[Names::Timeline, Names::Timeline, Any]),
@@ -1986,6 +2025,15 @@ impl<'a> Reading<'a> {
             self.used.push(name);
         }
         for k in &self.game.kinds {
+            for (name, needs) in k.mind.iter().flat_map(|m| m.all_names()) {
+                let name = format!("{}_{name}", k.name);
+                if needs && self.functions.get(&name).is_none_or(|n| !n.contains(&2)) {
+                    self.out.push(format!("game.rhai: \"thinks\" of {} in game.json names this: write fn {name}(g, me)", k.name));
+                }
+            }
+            if k.mind.is_some() {
+                self.used.push(format!("{}_notice", k.name));
+            }
             let knock = format!("{}_knock", k.name);
             if k.ways.door.is_some() {
                 if self.functions.get(&knock).is_none_or(|n| !n.contains(&3)) {
@@ -2079,7 +2127,8 @@ impl<'a> Reading<'a> {
             let field = k.fields.iter().position(|f| f.0 == "state")?;
             let is = |v: &Value| matches!(v, Value::Text(t) if t == state);
             let mut placed = self.game.levels.iter().flat_map(|l| &l.1).filter(|p| p.kind == i);
-            let written = self.game.rules.contains(&format!("\"{state}\"")) || is(&k.fields[field].1);
+            let thinks = k.mind.iter().flat_map(|m| m.all_names()).any(|n| n.0 == state);
+            let written = thinks || self.game.rules.contains(&format!("\"{state}\"")) || is(&k.fields[field].1);
             (written || placed.any(|p| is(&p.fields[field]))).then_some((i, field))
         })
     }
@@ -2237,7 +2286,7 @@ impl<'a> Reading<'a> {
         };
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
         let shorter = [
-            "look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "rumble",
+            "look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "rumble", "notice",
         ]
         .contains(&name)
             && given + 1 == args.len()

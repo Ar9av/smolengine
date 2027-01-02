@@ -81,6 +81,7 @@ pub mod link;
 pub mod links;
 pub mod live;
 pub mod mesh;
+pub mod mind;
 pub mod model;
 #[cfg(not(target_family = "wasm"))]
 pub mod net;

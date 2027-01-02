@@ -165,3 +165,21 @@ fn a_crowd_does_not_get_stuck() {
         assert!(ticks < most && stood < 50, "{many} through {gap}: {ticks} ticks, and {stood} times somebody stood");
     }
 }
+
+#[test]
+fn mistakes_in_ways_are_found() {
+    let no = |kind: &str, text: &str| {
+        let e = open(0.0, &format!(r#", "way": {{ {kind} }}"#), "", "").err().unwrap_or_default();
+        assert!(e.contains(text), "{kind}: {e}");
+    };
+    no(r#""links": [{ "by": "jmup", "from": [0, 0, 0], "to": [0, 0, 3] }]"#, "did you mean \"jump\"");
+    no(r#""links": [{ "by": "jump", "from": [0, 0, 0], "to": [0, 0, 0] }]"#, "must be from 0.3 to 100");
+    no(r#""links": [{ "by": "jump", "from": [0, 0, 0] }]"#, "must be [x, y, z]");
+    no(r#""links": [{ "by": "climb", "from": [0, 2, 0], "to": [0, 0, 1] }]"#, "a climb leads up");
+    no(r#""links": [{ "by": "climb", "from": [0, 0, 0], "to": [0, 1, 1], "both": true }]"#, "a climb leads up only");
+    let many = vec![r#"{ "by": "jump", "from": [0, 0, 0], "to": [0, 0, 3] }"#; 17].join(",");
+    no(&format!(r#""links": [{many}]"#), "the limit is 16");
+    no(r#""door": true"#, "needs the body \"fixed\" or \"moving\"");
+    no(r#""shape": "box 1 1 1", "body": "fixed", "door": "opne""#, "unknown name");
+    no(r#""avoids": true"#, "needs the body \"character\" or \"moving\"");
+}

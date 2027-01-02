@@ -12,6 +12,7 @@ use crate::sim::{self, MOST_SCENE, Rng, SCENE};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown};
 use crate::links::Ways;
+use crate::mind::Mind;
 use crate::stance::{self, Low, Stance, When};
 use crate::texture::{self, Grey, Icon, Texture};
 use crate::timeline::{self, Timeline};
@@ -178,6 +179,8 @@ pub struct Kind {
     pub figure: Option<Figure>,
     /// What it can do with its whole body, like standing and crouching. Mostly none.
     pub stances: Vec<Stance>,
+    /// Its senses, and what it does about what it knows.
+    pub mind: Option<Arc<Mind>>,
     /// What it is to those on a way, and how it goes around others.
     pub ways: Ways,
     /// What `check` says about its model.
@@ -1727,7 +1730,7 @@ impl Reader {
     }
 
     /// Kinds, fields and controls are used as names inside rules, so they must read as names there.
-    fn name(&mut self, at: &str, name: &str) {
+    pub(crate) fn name(&mut self, at: &str, name: &str) {
         let mut chars = name.chars();
         let plain = chars.next().is_some_and(|c| c.is_ascii_lowercase())
             && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
@@ -1989,6 +1992,9 @@ impl Reader {
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("carries").is_some()) {
             self.carries(&format!("kinds.{name}.carries"), &v["carries"], i, &mut kinds);
         }
+        for (i, (name, v)) in members.iter().enumerate() {
+            self.mind(&format!("kinds.{name}"), v, i, &mut kinds);
+        }
         for (name, _) in fields.iter().filter(|f| kinds.iter().any(|k| k.name == f.0)) {
             self.say(&format!("game.{name}"), "a kind has this name too, pick another");
         }
@@ -2082,6 +2088,7 @@ impl Reader {
                 note: None,
                 stances: Vec::new(),
                 ways: Ways::default(),
+                mind: None,
                 model: None,
                 far: None,
                 fine: None,
@@ -2548,8 +2555,8 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 47] = [
-            "timelines", "links", "door", "avoids",
+        const KNOWN: [&str; 49] = [
+            "timelines", "senses", "thinks", "links", "door", "avoids",
             "label", "stances", "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size",
             "opacity", "arc", "metal", "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels",
             "emits", "grass", "fields", "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges",
@@ -2822,11 +2829,13 @@ impl Reader {
         if lower && body != Some(Body::Character) {
             self.say(&format!("{at}.stances"), "only the body \"character\" can be lower in one of them: leave out \"high\"");
         }
+        self.mind_fields(&at, v, &mut fields);
         let stances = self.stances(&at, v, shape.as_ref(), figure.as_ref(), &mut fields);
         let ways = self.ways(&at, v, body, &fields);
         Kind {
             name: name.to_string(),
             ways,
+            mind: None,
             mass,
             soft,
             gravity: self.number(&format!("{at}.gravity"), v.get("gravity"), 1.0, -10.0, 10.0),

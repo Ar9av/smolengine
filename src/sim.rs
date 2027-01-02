@@ -12,6 +12,7 @@ use crate::play::Keys;
 use crate::route::Way;
 use crate::rules::{HIT, LEAVE, Rules, Shared};
 use crate::sow::Grown;
+use crate::mind::Thought;
 use crate::stance::{Climb, Mood};
 use crate::things::Things;
 use crate::timeline::Run;
@@ -374,6 +375,8 @@ pub struct Thing {
     /// Which of the stances of its kind it is in, if that has any, and the edge that it climbs over.
     pub(crate) mood: Option<Mood>,
     pub(crate) climb: Option<Climb>,
+    /// What it chose to do.
+    pub(crate) mind: Option<Thought>,
     /// The movement with events, or with a way of its own, that it does: since which tick, which one, and whether it stays as it ends.
     pub(crate) deed: Option<(u32, usize, bool)>,
     /// If it looks different from its kind.
@@ -423,7 +426,7 @@ impl Thing {
         };
         // Lamps are looked for among all of their kind, or among what is awake.
         let plain = k.paint.looks[1] > 0.0 || self.paint.is_none_or(|p| p.looks[1] <= 0.0);
-        still && plain && self.started && k.figure.is_none()
+        still && plain && self.started && k.figure.is_none() && k.mind.is_none()
     }
 }
 
@@ -661,6 +664,7 @@ impl World {
             deed: None,
             mood: None,
             climb: None,
+            mind: None,
             paint: None,
             way: None,
             drive: None,
@@ -868,6 +872,7 @@ impl World {
             t.deed.iter_mut().for_each(|d| d.0 += 1);
             t.mood.iter_mut().for_each(|m| m.since += 1);
             t.climb.iter_mut().for_each(|c| c.start += 1);
+            t.mind.iter_mut().for_each(|m| m.since += 1);
         }
     }
 
@@ -1510,6 +1515,9 @@ impl World {
             if let Some(c) = &t.climb {
                 b.extend(format!("{c:?}").bytes());
             }
+            if let Some(m) = &t.mind {
+                b.extend(format!("{m:?}").bytes());
+            }
             if let Some(w) = &t.way {
                 b.extend(format!("{} {:?}", w.made, w.points.first().map(|p| p.0)).bytes());
             }
@@ -1664,6 +1672,7 @@ impl Sim {
         for (i, name) in moments.into_iter().filter(|m| alive(m.0)) {
             self.rules.later(i, name)?;
         }
+        s.world.borrow_mut().sense(&s.game, &s.shapes);
         let mut from = 0;
         // The list can grow while this runs, so that a thing made now also starts now.
         while let Some(i) = { s.world.borrow().things.next(from) } {
@@ -1671,6 +1680,12 @@ impl Sim {
             if alive(i) && !started {
                 s.world.borrow_mut().things[i].started = true;
                 self.rules.call(0, i, None)?;
+            }
+            let new = if alive(i) { s.world.borrow_mut().think(&s.game, i) } else { None };
+            if let Some((name, why)) = new {
+                let kind = s.world.borrow().things[i].kind;
+                s.log(What::Act(kind, name));
+                self.rules.look(|| format!("thinks of {}: {why}", s.game.kinds[kind].name));
             }
             if alive(i) {
                 self.rules.call(1, i, None)?;
@@ -1701,7 +1716,7 @@ impl Sim {
             k.breaks.is_some() || k.of.is_some_and(|of| s.game.kinds[of].breaks.as_ref().is_some_and(|b| b.holds.is_some()))
         };
         let meets = |kind: usize| self.rules.has(kind, HIT) || self.rules.has(kind, LEAVE);
-        let wants = |kind: usize| self.rules.has(kind, 2) || meets(kind) || breaks(kind);
+        let wants = |kind: usize| self.rules.has(kind, 2) || meets(kind) || breaks(kind) || s.game.kinds[kind].mind.is_some();
         let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, wants, false);
         let (now, speeds) = {
             let w = s.world.borrow();
@@ -1727,6 +1742,13 @@ impl Sim {
         s.world.borrow_mut().touches.extend(now);
         for (((a, b), speed), blows) in pairs.into_iter().zip(speeds).zip(blows) {
             for (me, other) in [(a, b), (b, a)] {
+                let feels = {
+                    let w = s.world.borrow();
+                    alive(a) && alive(b) && World::minds(&s.game, w.things[me].kind, w.things[other].kind)
+                };
+                if feels {
+                    s.world.borrow_mut().notice(&s.game, me, other, "touch");
+                }
                 if let Some(speed) = speed.filter(|_| alive(a) && alive(b)) {
                     self.rules.hit(me, other, speed)?;
                 }
