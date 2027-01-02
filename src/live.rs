@@ -3,7 +3,7 @@
 use crate::aim::{Aim, STEEPEST, ahead};
 use crate::audio::{Voice, heard};
 use crate::link::Next;
-use crate::picture::pointed;
+use crate::picture::{choices, pointed};
 use crate::play::{Keys, TICKS_PER_SECOND};
 use crate::saved;
 use crate::sim::{Event, Sim};
@@ -13,6 +13,9 @@ use std::rc::Rc;
 
 /// After a pause longer than this, such as a moved window, the game goes on instead of catching up.
 const LONGEST_PAUSE: f64 = 0.1;
+
+/// The finger of who chooses in a menu with keys.
+const KEYS: i32 = i32::MIN;
 
 /// Ticks after the end before Enter starts again, so that a key of the game that was still down does not do it.
 const REST: u32 = 30;
@@ -46,6 +49,8 @@ pub struct Live {
     pub note: String,
     /// Which finger is on the button of which control. The mouse is a finger too.
     clicked: Vec<(i32, usize)>,
+    /// The control that was last chosen in a menu with keys.
+    choice: Option<usize>,
     /// Where the pointer is, in a picture of this size.
     pointer: Option<((f32, f32), (u32, u32))>,
     /// Which way the player looks, for a camera that turns, since this tick at which the level began.
@@ -94,6 +99,7 @@ impl Live {
             after: 0,
             note: String::new(),
             clicked: Vec::new(),
+            choice: None,
             pointer: None,
             look: None,
             paused: false,
@@ -125,6 +131,13 @@ impl Live {
         self.note_presses(&before);
     }
 
+    /// The control whose button has the light, when the game waits for a choice in a menu.
+    pub fn chosen(&self) -> Option<usize> {
+        let w = self.sim.world();
+        let all = w.menu.filter(|m| m.1 && w.over.is_none()).map(|_| choices(&self.game, &w))?;
+        self.choice.filter(|c| all.contains(c)).or(all.first().copied())
+    }
+
     /// The pointer is at a pixel now.
     pub fn point(&mut self, at: (f32, f32), size: (u32, u32)) {
         self.pointer = Some((at, size));
@@ -134,7 +147,7 @@ impl Live {
     pub fn steers(&self) -> bool {
         let on = self.game.aims && self.game.look.view != View::Fixed && !self.paused && self.mistake.is_empty();
         let w = self.sim.world();
-        on && w.over.is_none() && w.followed(&self.game, self.player()).is_some()
+        on && w.over.is_none() && !w.menu.is_some_and(|m| m.1) && w.followed(&self.game, self.player()).is_some()
     }
 
     /// The mouse moved by so many degrees to the right and up, which turns the player.
@@ -261,6 +274,22 @@ impl Live {
     /// Every game has three keys more, unless it uses them itself: P or Escape, M, and Enter after the end.
     pub fn key(&mut self, name: &str, down: bool) -> bool {
         self.moment += 1;
+        if !down && self.clicked.iter().any(|c| c.0 == KEYS) {
+            self.click(KEYS, None);
+        }
+        if let Some(now) = self.chosen().filter(|_| down && !self.paused) {
+            let all = choices(&self.game, &self.sim.world());
+            let (at, many) = (all.iter().position(|c| *c == now).unwrap_or(0), all.len());
+            match name {
+                "Up" | "W" => self.choice = Some(all[(at + many - 1) % many]),
+                "Down" | "S" => self.choice = Some(all[(at + 1) % many]),
+                "Enter" | "Space" => self.click(KEYS, Some(now)),
+                _ => {}
+            }
+            if ["Up", "W", "Down", "S", "Enter", "Space"].contains(&name) {
+                return true;
+            }
+        }
         let used = self.game.uses(name);
         if !used {
             match name {
@@ -574,6 +603,56 @@ mod tests {
         assert_eq!(l.sim.world().level, 1, "in the same level");
         l.edit(&JSON.replace("\"b\"", "\"c\""), RULES);
         assert_eq!(l.mistake, "");
+    }
+
+    /// The game waits for a choice, and keys, a finger and a script all make one.
+    #[test]
+    fn a_menu_stops_the_game_until_somebody_chooses() {
+        let json = r#"{ "smolengine": 1, "name": "T", "controls": { "open": "E", "buy": "B", "leave": "Q", "walk": "W" }, "game": { "count": 0, "late": 0, "stuff": ["rope"] },
+            "kinds": { "one": { "body": "none" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] },
+            "hud": [{ "text": "{each}!", "each": "stuff", "at": "top" }, { "text": "Shop", "menu": "shop" },
+                { "text": "Buy", "button": "buy", "menu": "shop" }, { "text": "Leave", "button": "leave", "menu": "shop" }, { "text": "x", "menu": "other" }] }"#;
+        let rules = r#"fn one_start(g, me) { after(me, 0.1, "ring"); } fn one_ring(g, me) { g.late += 1; }
+            fn one_tick(g, me) { g.count += 1; if pressed("open") { menu("shop", true); } if pressed("leave") { menu(""); } if pressed("buy") { g.stuff.push(menu()); } }"#;
+        let mut l = Live::new(json, rules, None).unwrap();
+        let tap = |l: &mut Live, key: &str| {
+            l.key(key, true);
+            l.key(key, false);
+            l.advance(TICK);
+        };
+        let texts = |l: &Live| crate::picture::lines(&l.game, &l.sim.world()).into_iter().map(|l| l.1).collect::<Vec<_>>();
+        l.advance(TICK);
+        assert_eq!((texts(&l), l.chosen()), (vec!["rope!".to_string()], None));
+        let hash = l.sim.world().hash();
+        tap(&mut l, "E");
+        assert_eq!(texts(&l), ["rope!", "Shop", "Buy", "Leave"]);
+        for _ in 0..60 {
+            tap(&mut l, "Q0");
+        }
+        assert_eq!(numbers(&l), (62, "2".into(), "0".into()), "time goes on, and nothing else, also not what is due later");
+        assert_ne!(l.sim.world().hash(), hash);
+        // The light begins at the first button, and goes around.
+        for (key, light, bag) in
+            [("Enter", 0, 1), ("Down", 1, 1), ("S", 0, 1), ("Up", 1, 1), ("W", 0, 1), ("Space", 0, 2), ("B", 0, 3)]
+        {
+            tap(&mut l, key);
+            assert_eq!((l.chosen(), texts(&l).len() - 4), (Some(light), bag), "{key}");
+        }
+        assert_eq!(texts(&l)[1], "shop!");
+        l.click(0, Some(1));
+        l.advance(TICK);
+        assert_eq!((l.chosen(), texts(&l).len()), (None, 4), "a finger closes it");
+        l.advance(TICK * 5.0);
+        assert_eq!(numbers(&l).2, "1", "what was due comes");
+        for (bad, says) in [("menu(\"shpo\");", "did you mean \"shop\""), ("menu(\"other\", true);", "no line with a \"button\"")]
+        {
+            let said = Live::new(json, &format!("fn one_start(g, me) {{ {bad} }}"), None).map(|mut l| {
+                l.advance(TICK);
+                l.mistake
+            });
+            let said = said.unwrap_or_else(|e| e.join("\n"));
+            assert!(said.contains(says), "{said}");
+        }
     }
 
     #[test]

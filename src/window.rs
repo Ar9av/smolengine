@@ -461,6 +461,7 @@ impl App {
                     note: live.note.clone(),
                     player: live.player(),
                     look: live.looked(),
+                    chosen: live.chosen(),
                     caption,
                     ..Extra::default()
                 };

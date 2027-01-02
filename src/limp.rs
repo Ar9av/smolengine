@@ -22,7 +22,7 @@ pub struct Limp {
     /// Nothing while it gets up, and how they lay then, seen from the thing.
     bodies: Vec<RigidBodyHandle>,
     lay: Vec<Mat4>,
-    since: u32,
+    pub(crate) since: u32,
 }
 
 /// A part of the body, seen from between the feet of somebody who is 1 high and looks toward +z.

@@ -191,6 +191,21 @@ A `.glb` with movements (bones, or parts that move) stands, walks, runs and jump
 
 - A bar: `{ "text": "health", "bar": "health", "of": 5, "at": "top right" }` is full when the `game` field `health` is 5, and red when little is left.
 - A button: `{ "text": "Jump", "button": "jump", "at": "bottom right" }`. A click on it holds the control `jump`, so rules, plays and `find` treat it like the key. Phones get a stick and buttons by themselves.
+- A picture: `{ "text": "{hearts}", "picture": "assets/heart.png", "size": 14, "at": "top left" }` stands before the text, or alone. `size` is its height, 10 if you leave it out, where a letter is 7. Corners can be see-through. Draw it small, like 16 x 16: it is drawn with up to 64 x 64 pixels, and coarser, down to 16 x 16, when it has many colors, so photos look like mosaics. Up to 32 different ones.
+- A list: `{ "text": "- {each}", "each": "bag", "at": "right" }` has one line for each value of the `game` field `bag`, up to 20.
+- A menu: lines with `"menu": "shop"` instead of `at` stand in a panel in the middle, but only while it is open. `menu("shop", true)` opens it and stops the game, `menu("shop")` lets the game go on behind it, `menu("")` closes it, and `menu()` is the name of the open one or `""`.
+
+```json
+"hud": [{ "text": "You have {gold} gold", "menu": "shop" },
+  { "text": "A heart for 10", "button": "buy", "menu": "shop" }, { "text": "Leave", "button": "leave", "menu": "shop" }]
+```
+
+```rust
+if pressed("buy") && menu() == "shop" && g.gold >= 10 { g.gold -= 10; g.hearts += 1; }
+if pressed("leave") { menu(""); }
+```
+
+  While it stops the game, arrows or W and S choose, Enter or Space presses, and so do the mouse, a finger and a gamepad. In a play, `tap buy` does. Each press of one of its buttons lets one tick pass, in which your rules see it; then the game waits again until a rule closes the menu. `tick()` counts on meanwhile, but `after`, `glide` and movements wait. A new level closes it. Every button needs its control in `controls`.
 - The end: `win("You kept {wood} logs")` and `lose("why")` show a panel at the top with a title, that text, and how to play again, and in a game for two also when the other one has left. It covers the upper third of the middle, so bring the winner below that first. `"end": { "won": "Good morning", "lost": "Too cold" }` in game.json changes the titles. Do not build your own end screen.
 
 ## Limits

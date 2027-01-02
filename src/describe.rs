@@ -1,8 +1,9 @@
 //! The world in words, for an agent that cannot see it or does not want to pay for a picture.
 
+use crate::picture::lines;
 use crate::play::TICKS_PER_SECOND;
 use crate::sim::{Over, Thing, World};
-use crate::world::{Body, Game, Value, fill};
+use crate::world::{Body, Game, Value};
 
 /// Things listed one by one for each kind. The rest are only counted.
 const LISTED: usize = 12;
@@ -19,10 +20,11 @@ pub fn describe(game: &Game, w: &World) -> String {
     if !names.is_empty() {
         out += &format!("game: {}\n", pairs(&names, &w.game));
     }
-    for h in &game.hud {
+    for (h, text) in lines(game, w) {
         let bar = h.bar.map_or(String::new(), |(field, of)| format!(" (a bar: {} of {of})", w.game[field]));
         let button = h.button.map_or(String::new(), |b| format!(" (a button for {})", game.controls[b].0));
-        out += &format!("on screen, {}: {}{bar}{button}\n", h.at, fill(&h.text, &game.fields, &w.game));
+        let picture = h.picture.as_ref().map_or(String::new(), |p| format!(" (with {})", p.0.path));
+        out += &format!("on screen, {}: {text}{bar}{button}{picture}\n", h.at);
     }
     // Positions are easier to use from where the player is.
     let hero = w.player(game);

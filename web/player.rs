@@ -280,6 +280,7 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
             note: l.note.clone(),
             player: l.player(),
             look: l.looked(),
+            chosen: l.chosen(),
             ..Extra::default()
         };
         let new = Picture::new(&l.game, &mut p.shapes, &l.sim.world(), (wide, high), &extra);
@@ -377,12 +378,20 @@ pub extern "C" fn moment() -> u32 {
 }
 
 /// 1 when paused, 2 when muted, 4 when the game can start again, 8 with another computer, 16 when the mouse turns the
-/// player, 32 when nothing should be heard: their sum.
+/// player, 32 when nothing should be heard, 64 when the game waits for a choice in a menu: their sum.
 #[unsafe(no_mangle)]
 pub extern "C" fn state() -> u32 {
     with(|p| {
         let live = &p.live;
-        let all = [live.paused, live.muted, live.can_again(), live.link.is_some(), live.steers(), live.quiet()];
+        let all = [
+            live.paused,
+            live.muted,
+            live.can_again(),
+            live.link.is_some(),
+            live.steers(),
+            live.quiet(),
+            live.chosen().is_some(),
+        ];
         all.iter().rev().fold(0, |sum, is| sum * 2 + u32::from(*is))
     })
 }

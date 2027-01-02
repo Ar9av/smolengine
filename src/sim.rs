@@ -452,6 +452,8 @@ pub struct World {
     pub(crate) searched: (u32, usize),
     pub(crate) cars: Vec<Car>,
     pub(crate) limps: Vec<Limp>,
+    /// The menu that is open, and whether the game waits until one of its buttons is pressed.
+    pub menu: Option<(usize, bool)>,
     pub(crate) physics: Physics,
 }
 
@@ -484,6 +486,7 @@ impl World {
             searched: (0, 0),
             cars: Vec::new(),
             limps: Vec::new(),
+            menu: None,
             physics: Physics(PhysicsWorld::default()),
         };
         w.enter(game, shapes, level)?;
@@ -500,6 +503,7 @@ impl World {
         self.told.clear();
         self.cars.clear();
         self.limps.clear();
+        self.menu = None;
         (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
         self.entered = self.tick;
         // A place means nothing in another level.
@@ -736,6 +740,17 @@ impl World {
         }
         self.look_around(game);
         was
+    }
+
+    /// A tick in which nothing happens, because a menu is open: what is due comes one tick later.
+    fn wait(&mut self) {
+        self.tick += 1;
+        self.later.iter_mut().for_each(|l| l.0 += 1);
+        self.limps.iter_mut().for_each(|l| l.since += 1);
+        for t in self.things.awake_mut() {
+            t.glide.iter_mut().for_each(|g| g.start += 1);
+            t.deed.iter_mut().for_each(|d| d.0 += 1);
+        }
     }
 
     /// Whose movements are at their `Move::at` in this tick, and the names of those.
@@ -1184,6 +1199,9 @@ impl World {
         if !self.grown.taken.is_empty() {
             b.extend(format!("{:?}", self.grown.taken).bytes());
         }
+        if let Some(menu) = self.menu {
+            b.extend(format!("{menu:?}").bytes());
+        }
         b.extend(self.limbs().flatten().flat_map(|n| n.to_bits().to_le_bytes()));
         let mut h = hash(&b);
         for t in self.things.iter() {
@@ -1295,6 +1313,13 @@ impl Sim {
         let s = &self.shared;
         if s.world.borrow().over.is_some() {
             return Ok(());
+        }
+        if let Some((menu, true)) = { s.world.borrow().menu } {
+            let chosen = |b: usize| s.game.controls.get(b).is_some_and(|c| keys.pressed.contains(&c.0));
+            if !s.game.hud.iter().any(|h| h.menu == Some(menu) && h.button.is_some_and(chosen)) {
+                s.world.borrow_mut().wait();
+                return Ok(());
+            }
         }
         for (now, new) in s.world.borrow_mut().aim.iter_mut().zip(keys.aim) {
             *now = new.or(*now);

@@ -10,7 +10,7 @@ use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, Rng};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown};
-use crate::texture::{self, Texture};
+use crate::texture::{self, Icon, Texture};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::Aabb;
@@ -296,6 +296,12 @@ pub struct Hud {
     /// A control that a click on this presses.
     pub button: Option<usize>,
     pub color: u32,
+    /// A picture before the text, and how high it is in dots.
+    pub picture: Option<(Arc<Icon>, f32)>,
+    /// The game field with a list that has one line for each of its values.
+    pub each: Option<usize>,
+    /// The menu that must be open.
+    pub menu: Option<usize>,
 }
 
 /// One of the game's own sounds.
@@ -335,6 +341,8 @@ pub struct Game {
     pub sown: Vec<Vec<Sown>>,
     pub first: usize,
     pub hud: Vec<Hud>,
+    /// The names of the menus that lines of the HUD are in.
+    pub menus: Vec<String>,
     /// The words when the game is won, and when it is lost.
     pub end: [String; 2],
     /// What `check` says about the levels.
@@ -1166,10 +1174,10 @@ impl Reader {
             self.say("levels", "a game needs at least one level");
         }
 
-        let mut hud = Vec::new();
+        let (mut hud, mut menus, mut icons) = (Vec::new(), Vec::new(), Vec::<Arc<Icon>>::new());
         for (i, v) in self.list("hud", get("hud")).iter().enumerate() {
             let at = format!("hud[{i}]");
-            self.object(&at, Some(v), &["text", "at", "bar", "of", "button", "color"]);
+            self.object(&at, Some(v), &["text", "at", "bar", "of", "button", "color", "picture", "size", "each", "menu"]);
             let bar = v.get("bar").and_then(|b| {
                 let name = self.text(&format!("{at}.bar"), Some(b));
                 let found = fields.iter().position(|f| f.0 == name && matches!(f.1, Value::Int(_) | Value::Float(_)));
@@ -1192,13 +1200,56 @@ impl Reader {
             if bar.is_some() && button.is_some() {
                 self.say(&at, "cannot be a bar and a button at once: make two lines");
             }
-            let text =
-                if bar.is_some() && v.get("text").is_none() { "" } else { self.text(&format!("{at}.text"), v.get("text")) };
-            self.shown(&format!("{at}.text"), text, &fields);
+            let each = v.get("each").and_then(|e| {
+                let name = self.text(&format!("{at}.each"), Some(e));
+                let lists = || fields.iter().filter(|f| matches!(f.1, Value::List(_))).map(|f| f.0.as_str());
+                if !lists().any(|l| l == name) {
+                    self.say(&format!("{at}.each"), unknown("game field with a list", name, lists()));
+                }
+                fields.iter().position(|f| f.0 == name)
+            });
+            if each.is_some() && button.is_some() {
+                self.say(&at, "cannot be a list and a button at once: a button presses one control");
+            }
+            let menu = v.get("menu").map(|m| {
+                let name = self.text(&format!("{at}.menu"), Some(m));
+                self.short(&format!("{at}.menu"), name);
+                if name.is_empty() || v.get("at").is_some() {
+                    self.say(&at, "needs the name of a menu, and then no \"at\": a menu is in the middle");
+                }
+                menus.iter().position(|m| m == name).unwrap_or_else(|| {
+                    menus.push(name.to_string());
+                    menus.len() - 1
+                })
+            });
+            let picture = v.get("picture").and_then(|p| {
+                let size = self.number(&format!("{at}.size"), v.get("size"), 10.0, 4.0, 200.0);
+                let at = format!("{at}.picture");
+                let path = self.text(&at, Some(p));
+                let known = icons.iter().find(|i| i.path == path).cloned();
+                if known.is_none() && icons.len() == MOST_ICONS {
+                    self.say(&at, format!("the HUD can have up to {MOST_ICONS} different pictures"));
+                    return None;
+                }
+                let icon = known.or_else(|| {
+                    let new = Icon::new(path, &self.file(&at, path, load)?);
+                    new.map_err(|e| self.say(&at, format!("{path}: {e}"))).ok().map(Arc::new)
+                })?;
+                icons.push(icon.clone());
+                icons.dedup_by(|a, b| a.path == b.path);
+                Some((icon, size))
+            });
+            let text = match v.get("text") {
+                None if bar.is_some() || picture.is_some() => "",
+                text => self.text(&format!("{at}.text"), text),
+            };
+            // What stands for a value of the list is no field.
+            self.shown(&format!("{at}.text"), &if each.is_some() { text.replace("{each}", "") } else { text.into() }, &fields);
             let color = self.color(&format!("{at}.color"), v.get("color")).unwrap_or(0xffffff);
             self.one_of(&format!("{at}.at"), "place", v.get("at"), &ANCHORS);
-            let at = v.get("at").and_then(Json::as_str).unwrap_or("top left").to_string();
-            hud.push(Hud { text: text.to_string(), at, bar, button, color });
+            let usual = if menu.is_some() { "menu" } else { "top left" };
+            let at = v.get("at").and_then(Json::as_str).unwrap_or(usual).to_string();
+            hud.push(Hud { text: text.to_string(), at, bar, button, color, picture, each, menu });
         }
         self.object("end", get("end"), &["won", "lost"]);
         let end = [("won", "You won"), ("lost", "You lost")].map(|(key, usual)| {
@@ -1224,6 +1275,7 @@ impl Reader {
             sown: std::mem::take(&mut self.sown),
             first,
             hud,
+            menus,
             end,
             notes: std::mem::take(&mut self.notes),
             pages: self.pages,
@@ -1990,6 +2042,9 @@ fn repeated(json: &str) -> Option<String> {
 fn holes(text: &str) -> impl Iterator<Item = &str> {
     text.split('{').skip(1).map(|rest| rest.split('}').next().unwrap_or(rest))
 }
+
+/// Different pictures in the HUD of a game.
+const MOST_ICONS: usize = 32;
 
 /// A HUD text with its `{names}` filled in.
 pub fn fill(text: &str, fields: &Fields, values: &[Value]) -> String {

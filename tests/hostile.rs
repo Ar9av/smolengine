@@ -268,6 +268,42 @@ fn a_crowd_that_goes_limp_does_not_stop_time() {
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }
 
+/// Lines of the HUD without end, with long lists and wild pictures.
+#[test]
+fn a_hud_from_strangers_stays_small() {
+    let file = std::fs::read("docs/games.png").unwrap();
+    let open = |hud: &str, rules: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "controls": {{ "hop": "G" }}, "game": {{ "all": [], "n": 1 }}, "kinds": {{ "a": {{ "body": "none" }} }},
+            "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }}, "hud": [{hud}] }}"#
+        );
+        Game::open(&json, rules, &|_| Ok(file.clone())).map(Rc::new).map_err(|e| e.join("\n"))
+    };
+    for (hud, says) in [
+        (r#"{ "text": "x", "each": "n" }"#, "a list"),
+        (r#"{ "text": "x", "each": "all", "button": "hop" }"#, "a list and a button"),
+        (r#"{ "text": "{each}" }"#, "unknown game field"),
+        (r#"{ "text": "x", "menu": "" }"#, "the name of a menu"),
+        (r#"{ "text": "x", "menu": "m", "at": "top" }"#, "no \"at\""),
+        (r#"{ "picture": "../a.png" }"#, "inside the game's folder"),
+        (r#"{ "picture": "a.png", "size": 1e30 }"#, "hud[0].size"),
+        (r#"{ "text": "x", "picture": 5 }"#, "hud[0].picture"),
+    ] {
+        let said = open(hud, "").unwrap_err();
+        assert!(said.contains(says), "{hud}: {said}");
+    }
+    let many: Vec<String> = (0..40).map(|i| format!(r#"{{ "picture": "{i}.png" }}"#)).collect();
+    assert!(open(&many.join(", "), "").unwrap_err().contains("32 different pictures"));
+    let line = r#"{ "text": "EACH", "each": "all", "picture": "a.png", "size": 200 }"#.replace("EACH", &"{each}".repeat(100));
+    let rules = r#"fn a_start(g, me) { let t = "{each}"; for i in 0..6 { t += t; } for i in 0..24 { g.all.push(t); } }"#;
+    let start = std::time::Instant::now();
+    let game = open(&vec![line; 500].join(", "), rules).unwrap();
+    let sim = Sim::new(&game, 1, 0).unwrap();
+    sim.step(Keys::default()).unwrap();
+    let p = Picture::new(&game, &mut Shapes::new(&game), &sim.world(), (100, 100), &Extra::default());
+    assert!(p.rects.len() < 100_000 && start.elapsed().as_secs() < 8, "{} {:?}", p.rects.len(), start.elapsed());
+}
+
 /// A few small files that name each other again and again stand for more things than there are atoms.
 #[test]
 fn small_files_cannot_fill_a_level() {
