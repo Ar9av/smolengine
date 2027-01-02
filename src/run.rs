@@ -300,20 +300,30 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         })
         .collect();
     // Of a large world only a part is drawn. To find out which costs too much to do it on every tick.
-    let mut large = many(game).then(|| {
-        let mut shapes = Shapes::new(game);
-        shapes.counting = true;
-        shapes
-    });
+    let large = many(game);
+    let modelled = game.kinds.iter().any(|k| k.model.is_some() && k.far.is_none());
+    let mut shapes = None;
+    let mut wanted = (0, 0);
     let mut drawn = |w: &World| {
-        if let Some(shapes) = &mut large {
-            if !w.tick.is_multiple_of(TICKS_PER_SECOND) {
-                return (0, 0);
+        if !large {
+            let shown: Vec<usize> = w.things.iter().filter(|t| t.alive && triangles[t.kind] > 0).map(|t| t.kind).collect();
+            let sum = shown.iter().map(|k| triangles[*k]).sum::<usize>();
+            // Models have simpler versions, and if it is too much everything else has too.
+            if sum <= game.budget.triangles && !modelled {
+                return (shown.iter().collect::<BTreeSet<_>>().len(), sum);
             }
-            return Picture::new(game, shapes, w, (1280, 720), &Extra::default()).count(shapes);
         }
-        let shown: Vec<usize> = w.things.iter().filter(|t| t.alive && triangles[t.kind] > 0).map(|t| t.kind).collect();
-        (shown.iter().collect::<BTreeSet<_>>().len(), shown.iter().map(|k| triangles[*k]).sum::<usize>())
+        if (large || modelled) && !w.tick.is_multiple_of(TICKS_PER_SECOND) {
+            return (0, 0);
+        }
+        let shapes = shapes.get_or_insert_with(|| {
+            let mut new = Shapes::new(game);
+            new.counting = true;
+            new
+        });
+        let picture = Picture::new(game, shapes, w, (1280, 720), &Extra::default());
+        wanted = wanted.max((picture.wanted, w.tick));
+        picture.count(shapes)
     };
     // The start is drawn too, before any rule can remove something. The first tick compares this with the budget.
     (r.draws, r.triangles) = drawn(&sim.world());
@@ -394,7 +404,6 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         for (used, limit, what, key) in [
             (steps, b.script, "script steps in one tick", "script"),
             (r.draws as u64, b.draws as u64, "kinds drawn at once", "draws"),
-            (r.triangles as u64, b.triangles as u64, "triangles", "triangles"),
         ] {
             if used > limit {
                 r.failures
@@ -445,6 +454,15 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     }
     if sim.shared.events.borrow().len() >= MOST_EVENTS {
         r.notes.push(format!("this list holds {MOST_EVENTS} events, so later sounds and prints are missing"));
+    }
+    if wanted.0 > 0 {
+        // Too much only looks worse, and that is no reason to stop.
+        let (limit, now, (all, tick)) = (game.budget.triangles, r.triangles, wanted);
+        r.notes.push(if now > limit {
+            format!("{now} triangles, over the limit of {limit} (budget.triangles in game.json), though everything has its simplest look")
+        } else {
+            format!("things look simpler than they should, to stay within {limit} triangles (budget.triangles in game.json): without that there were {all} at tick {tick}")
+        });
     }
     if let Some(k) = &walk {
         let name = &game.kinds[k.kind].name;
@@ -580,6 +598,7 @@ pub fn check_game(game: &Rc<Game>, plays: &[(String, String)]) -> Result<String,
         notes.extend(kind.note.iter().map(|n| n.replacen("the model is", &format!("the model of {} is", kind.name), 1)));
     }
     notes.extend(game.notes.iter().cloned());
+    notes.extend(game.in_browser().err().map(|e| format!("note: {e}: it plays only as a program")));
     let mut most = (0, 0, 0);
     for (i, (name, _)) in game.levels.iter().enumerate() {
         // A mistake in the rules is the same in every level.
@@ -592,10 +611,14 @@ pub fn check_game(game: &Rc<Game>, plays: &[(String, String)]) -> Result<String,
         let idle = Play { seed: 1, level: Some(name.clone()), ticks: Some(TICKS_PER_SECOND), ..Play::default() };
         let r = play(game, &idle)?;
         wrong.extend(r.failures.into_iter().map(|e| format!("level \"{name}\": {e}")));
+        // A play only warns of this, but here somebody is still writing the game.
+        let (heavy, others): (Vec<_>, Vec<_>) =
+            r.notes.into_iter().partition(|n| r.triangles > game.budget.triangles && n.contains("budget.triangles"));
+        wrong.extend(heavy.into_iter().map(|e| format!("level \"{name}\": {e}")));
         if r.result.starts_with("won") {
             notes.push(format!("note: level \"{name}\": won without any keys"));
         }
-        notes.extend(r.notes.into_iter().map(|n| format!("note: level \"{name}\": {n}")));
+        notes.extend(others.into_iter().map(|n| format!("note: level \"{name}\": {n}")));
         most = (most.0.max(r.draws), most.1.max(r.triangles), most.2.max(r.script));
     }
     let b = &game.budget;

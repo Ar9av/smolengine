@@ -676,6 +676,21 @@ const LONGEST_MATERIAL: usize = 5000;
 const MOST_MATERIAL: usize = 1_000_000;
 
 impl Game {
+    /// Why a browser does not take it. There models can have fewer corners.
+    pub fn in_browser(&self) -> Result<(), String> {
+        let corners = |k: &Kind| k.fine.as_ref().or(k.model.as_ref()).map_or(0, |m| m.vertices.len());
+        let most = self.kinds.iter().max_by_key(|k| corners(k)).filter(|k| corners(k) > model::MOST_IN_BROWSER);
+        if let Some(k) = most {
+            let (many, most) = (corners(k), model::MOST_IN_BROWSER);
+            return Err(format!("the model of {} has {many} corners, and a browser takes up to {most}", k.name));
+        }
+        let all: usize = self.kinds.iter().map(corners).sum();
+        if all > MOST_IN_BROWSER {
+            return Err(format!("all models together have {all} corners, and a browser takes up to {MOST_IN_BROWSER}"));
+        }
+        Ok(())
+    }
+
     /// Whether the layers of some ground hide it here, so that no grass grows. `at`: x and z seen from its middle, how high it is in
     /// the world, and how much it faces up. Their ragged edges only the graphics card knows.
     pub fn hidden(&self, kind: &Kind, [x, high, z]: [f32; 3], flat: f32) -> bool {
@@ -759,7 +774,8 @@ impl Game {
 const MOST_MISTAKES: usize = 100;
 /// In seconds.
 const MOST_SOUND: f32 = 300.0;
-const MOST_CORNERS: usize = 1_000_000;
+const MOST_IN_BROWSER: usize = 1_000_000;
+const MOST_CORNERS: usize = if cfg!(target_arch = "wasm32") { MOST_IN_BROWSER } else { 3_000_000 };
 /// Kinds of hills in a game, and things in all levels together.
 const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
@@ -3581,7 +3597,7 @@ mod tests {
             (many(40, r##""s#": "noise 10""##), String::new(), "300 seconds"),
             (format!(r#""s": "{layers}""#), String::new(), "16 layers"),
             (String::new(), many(900, r##""k#": { "nonsense": 1 }"##), "nonsense"),
-            (String::new(), many(60, r##""k#": { "parts": [{ "shape": "sphere 1", "copies": 100 }] }"##), "corners"),
+            (String::new(), many(180, r##""k#": { "parts": [{ "shape": "sphere 1", "copies": 100 }] }"##), "corners"),
         ] {
             let json = format!(
                 r#"{{ "smolengine": 1, "name": "T", "sounds": {{ {sounds} }}, "kinds": {{ {kinds} }}, "levels": {{ "l": [] }} }}"#

@@ -203,7 +203,9 @@ All of it is only drawn: rules cannot ask about it, and it never changes how a g
 
 `"model": "assets/ship.glb"` in a kind draws that file instead of the shape. The shape is still needed: the model is made as large as fits into it, standing on its bottom, and others touch the shape, not the model. `check` says when the two differ much, and which box would fit.
 
-`color` multiplies the colors of the model. Only what is in the one file counts: triangles, colors, and PNG or JPEG pictures for color, relief, roughness and metal. Models packed with meshopt are read, those with Draco are a mistake. Models count for the triangle budget. No game needs them.
+`color` multiplies the colors of the model. Only what is in the one file counts: triangles, colors, and PNG or JPEG pictures for color, relief, roughness and metal. Models packed with meshopt are read, those with Draco are a mistake. No game needs them.
+
+A model can be fine: up to 1,500,000 corners and a file of 100 MB, and 3,000,000 corners in all of a game. A browser takes up to 500,000 and 1,000,000, and `check` says when a game has more. When it is read, the engine makes simpler versions of each, which keep its edges, materials and bones, and draws the one that is at most one pixel off: so a hundred statues of 40,000 triangles are no problem (`tests/fine`). That takes about 0.3 s for a model of 400,000 triangles, and 3 s for the largest. Crowns made of thousands of loose leaves stay whole until they are tiny, so plants of the engine are cheaper.
 
 ## Figures that move
 
@@ -283,4 +285,4 @@ if pressed("leave") { menu(""); }
 
 ## Limits
 
-`"budget": { "draws": 100, "triangles": 200000, "script": 50000 }` in game.json limits one tick: kinds drawn, triangles, and script steps. Over it, `play` stops and fails.
+`"budget": { "draws": 100, "triangles": 200000, "script": 50000 }` in game.json limits one tick: kinds drawn, triangles, and script steps. Over those for kinds and script, `play` stops and fails. Over that for triangles everything gets simpler earlier, until it fits, and the report says how many there would have been. If it does not fit even so, `check` says it is a mistake.

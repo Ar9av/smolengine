@@ -9,6 +9,7 @@ use crate::land::{Land, Maps};
 use crate::mesh;
 use crate::puffs;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
+use crate::simple;
 use crate::soft::PARTS;
 use crate::sow::{SHRINKS, Sown};
 use crate::text::{Flat, HIGH, Rect};
@@ -57,10 +58,11 @@ const MANY: usize = 1000;
 /// How large a thing is on the screen, as a part of its height, below which it gets each of its simpler looks. Twice as large for
 /// what has leaves, as its edges are not smooth.
 const SMALL: [f32; 3] = [0.08, 0.03, 0.012];
-/// So many cells along its longest side a model has then, which is about as many as it has pixels, and it gets these looks only
-/// if it has more triangles than this.
-const GRID: [f32; 3] = [48.0, 20.0, 9.0];
-const FINE: usize = 1500;
+/// How many pixels off a simpler version of a model may be.
+const OFF: f32 = 1.0;
+/// Over the budget for triangles everything gets its simpler looks so much earlier, again and again, but not more often than this.
+const COARSER: f32 = std::f32::consts::SQRT_2;
+const AT_MOST: usize = 24;
 /// Up to here crowns have leaves. Further away their pattern has to do.
 const LEAFY: f32 = 95.0;
 /// The number of their pattern, there and in `PATTERNS`.
@@ -312,8 +314,9 @@ pub struct Shapes {
     pub leaves: (Vec<u8>, usize),
     /// Half the width, height and depth of each kind.
     pub half: Vec<Vec3>,
-    /// The mesh of each kind, and those for things that are further away. The same number again when there is none.
-    looks: Vec<[usize; 4]>,
+    /// The simpler looks of each kind, from fine to coarse: below which size it gets each, and its mesh. For a model that size is
+    /// in pixels, and else a part of the height of the screen.
+    looks: Vec<(bool, Vec<(f32, usize)>)>,
     /// The mesh of each kind's sprigs of leaves, which things have that are near. The number of the kind when there is none.
     leafy: Vec<usize>,
     /// The heights and slopes of all hills.
@@ -334,6 +337,8 @@ pub struct Shapes {
     woods: Vec<[[f32; 12]; WOODS]>,
     /// Whether anything is so smooth that it can mirror what is beside it.
     mirrors: bool,
+    /// Whether the world is so large that not all of it is drawn.
+    large: bool,
     /// Only to count what would be drawn, without the light.
     pub counting: bool,
 }
@@ -414,7 +419,8 @@ impl Shapes {
         // The last and smallest pictures have one pixel each.
         let last = &layers.color[layers.color.len() - layers.count * 4..];
         let mean = |c: &[u8]| Vec3::from(linear(u32::from_be_bytes([0, c[0], c[1], c[2]])));
-        let mut s = Self { half: sizes(game), means: last.chunks(4).map(mean).collect(), layers, ..Self::default() };
+        let mut s =
+            Self { half: sizes(game), large: many(game), means: last.chunks(4).map(mean).collect(), layers, ..Self::default() };
         let figures = || game.kinds.iter().filter_map(|k| k.figure.as_ref());
         let soft = game.kinds.iter().filter_map(|k| Some(k.soft.as_ref()?.points()));
         s.bones = figures()
@@ -440,31 +446,38 @@ impl Shapes {
                 );
             }
         }
+        let mut bases = Vec::new();
         for (m, holds) in all.chain(small.into_iter().flatten().map(|m| (Cow::Owned(m), None))) {
             s.holds.extend(holds.into_iter().flatten());
             s.holds.resize(s.corners.len() / 16 + m.vertices.len(), [0; 8]);
+            bases.push(s.corners.len() as u32 / 16);
             s.put(&m, s.meshes.len());
         }
         s.kinds = (0..s.meshes.len()).collect();
-        s.looks = s.kinds.iter().map(|i| [*i; 4]).collect();
+        s.looks = vec![(false, Vec::new()); s.kinds.len()];
         s.ground = Maps::new(game.kinds.iter().filter_map(|k| k.land.as_ref()));
         s.leafy = s.kinds.clone();
         for (i, k) in game.kinds.iter().enumerate().filter(|(_, k)| k.land.is_none() && k.of.is_none()) {
-            let model = k.model.as_ref().filter(|m| k.far.is_none() && m.indices.len() > FINE * 3);
-            let mut last = model.map(|m| (m.clone(), k.figure.as_ref().map_or_else(Vec::new, |f| f.holds.to_vec())));
-            for (look, cells) in GRID.into_iter().enumerate() {
-                let new = match &mut last {
-                    Some((m, holds)) => {
-                        let (new, from) = mesh::merged(m, cells);
-                        *holds = from.iter().filter_map(|n| holds.get(*n).copied()).collect();
-                        *m = new;
-                        Some((m.clone(), holds.clone()))
-                    }
-                    None => k.rough(look).filter(|_| many(game)).map(|m| (m, Vec::new())),
+            if let Some(m) = k.model.as_ref().filter(|_| k.far.is_none()) {
+                let all = match &k.figure {
+                    Some(f) => simple::known(&f.still(m), &f.holds),
+                    None => simple::known(m, &[]),
                 };
-                let before = s.looks[i][look];
-                let fewer = new.filter(|m| m.0.indices.len() * 5 < s.meshes[before].len() * 4);
-                s.looks[i][look + 1] = fewer.map_or(before, |(m, holds)| s.more(i, &m, &holds));
+                for l in all.iter() {
+                    s.list(m, &l.indices, bases[i]);
+                    s.kinds.push(i);
+                    // `Seen::size` counts half the screen as 1, and a thing as larger than it is.
+                    s.looks[i].1.push((2.6 * OFF / l.error, s.meshes.len() - 1));
+                }
+                s.looks[i].0 = true;
+                continue;
+            }
+            for (look, size) in SMALL.into_iter().enumerate() {
+                let before = s.looks[i].1.last().map_or(i, |l| l.1);
+                if let Some(m) = k.rough(look).filter(|m| m.indices.len() * 5 < s.meshes[before].len() * 4) {
+                    let new = s.more(i, &m, &[]);
+                    s.looks[i].1.push((size, new));
+                }
             }
         }
         if game.look.real {
@@ -526,18 +539,43 @@ impl Shapes {
     /// Adds a mesh of a kind.
     fn put(&mut self, m: &mesh::Mesh, i: usize) {
         let first = self.firsts.get(i).copied().unwrap_or(0.0);
-        let (from, base) = (self.indices.len() as u32, self.corners.len() as u32 / 16);
-        let card = |t: &&[u32; 3]| (tree::CARDS..99.0).contains(&m.vertices[t[0] as usize].skin[1]);
-        let all = m.indices.as_chunks::<3>().0;
-        self.indices.extend(all.iter().filter(|t| !card(t)).flatten().map(|i| i + base));
-        self.cards.push(self.indices.len() as u32);
-        self.indices.extend(all.iter().filter(card).flatten().map(|i| i + base));
-        self.meshes.push(from..self.indices.len() as u32);
+        self.list(m, &m.indices, self.corners.len() as u32 / 16);
         for v in &m.vertices {
             let [r, g, b, flags] = v.color;
             let color = [r, g, b, if flags >= mesh::FACE { flags + first } else { flags }];
             self.corners.extend([&v.at[..], &v.normal, &color, &v.skin, &v.uv].into_iter().flatten());
         }
+    }
+
+    /// Adds triangles between the corners of this mesh, which begin at `base`.
+    fn list(&mut self, m: &mesh::Mesh, indices: &[u32], base: u32) {
+        let from = self.indices.len() as u32;
+        let card = |t: &&[u32; 3]| (tree::CARDS..99.0).contains(&m.vertices[t[0] as usize].skin[1]);
+        let all = indices.as_chunks::<3>().0;
+        self.indices.extend(all.iter().filter(|t| !card(t)).flatten().map(|i| i + base));
+        self.cards.push(self.indices.len() as u32);
+        self.indices.extend(all.iter().filter(card).flatten().map(|i| i + base));
+        self.meshes.push(from..self.indices.len() as u32);
+    }
+
+    /// The triangles of a kind, without what is finer than a fiftieth of it: light that bounces does not need that.
+    pub fn outline(&self, kind: usize) -> Range<u32> {
+        let (model, looks) = &self.looks[kind];
+        let fine = |l: &&(f32, usize)| *model && l.0 > 2.6 * OFF * 50.0;
+        self.meshes[looks.iter().rfind(fine).map_or(kind, |l| l.1)].clone()
+    }
+
+    /// Which mesh a thing of this kind has: 0 for all of it, or else the number of its simpler look. `n`: as `Seen::size` says.
+    /// `coarse`: how much earlier it gets these than usual.
+    fn simpler(&self, kind: usize, n: f32, pixels: f32, coarse: f32) -> usize {
+        let (model, looks) = &self.looks[kind];
+        // Of a model the nearest place counts. In a small world shapes only get simpler if they must.
+        let n = match model {
+            true => n * pixels / (1.0 - n * HALF_VIEW.tan()).max(1e-6),
+            false if coarse > 1.0 || self.large => n,
+            false => return 0,
+        };
+        looks.iter().take_while(|l| n < l.0 * coarse).count()
     }
 
     /// Adds another look of a kind, and says which mesh it is.
@@ -558,7 +596,7 @@ pub fn many(game: &Game) -> bool {
 /// What can be seen: the sides of the view, and the box that throws shadows into it.
 struct Seen {
     eye: Vec3,
-    /// In a small world everything is drawn.
+    /// In a small world without fine models everything is drawn.
     all: bool,
     sides: [Vec4; 4],
     /// That box, and the smaller one around the player: what says how far to its sides something is, and how wide each is.
@@ -729,6 +767,8 @@ pub struct Picture {
     pub clear: Vec<(usize, u32, f32)>,
     /// Smoke and the like, drawn last: which things, and how much they glow.
     pub puffs: Vec<(Range<u32>, f32)>,
+    /// How many triangles there would be if nothing was simpler than usual to stay within the budget. 0: nothing is.
+    pub wanted: usize,
     /// Each flat box: its middle in pixels, the size of a pixel, and then as in `Rect`.
     pub rects: Vec<[f32; 20]>,
 }
@@ -774,7 +814,8 @@ impl Picture {
         // Shadows from far away count too, where there are any.
         let far_sun = if globals.look[2] > 0.0 { globals.sun_far } else { globals.sun_view };
         let suns = [far_sun, globals.sun_view].map(|s| Mat4::from_cols_array(&s) * from_middle);
-        let mut seen = Seen::new(eye, view, suns, !many(game));
+        let all = !shapes.large && shapes.looks.iter().all(|l| !l.0 || l.1.is_empty());
+        let mut seen = Seen::new(eye, view, suns, all);
         for (i, land) in game.kinds.iter().enumerate().filter_map(|(i, k)| Some((i, k.land.as_ref()?))).filter(|l| !l.1.wide()) {
             for t in w.alive(i).map(|n| &w.things[n]).filter(|t| t.pose().rotation == Rotation::IDENTITY) {
                 let looks = paint(game, t).looks;
@@ -888,8 +929,19 @@ impl Picture {
         let radius = |kind: usize| shapes.half[kind].length() * 1.3;
         let largest = |kind: usize, s: &Square| radius(kind) * s.size.max(game.kinds[kind].paint.looks[3]);
         let near = w.things.some(game.kinds.len(), |kind, at, around, s| seen.any(at.into(), around, largest(kind, s)));
-        for i in (0..game.kinds.len()).filter(|i| !shapes.meshes[*i].is_empty() || game.kinds[*i].of.is_some()) {
-            let from = things.len() as u32 / 16;
+        let grass = if game.kinds.iter().any(|k| k.grass > 0.0) { 2 } else { 0 };
+        let mut lawn = Vec::new();
+        let sees = puffs::in_view(view);
+        let whole = (grass > 0 && game.look.real).then(|| meadow.grass(game, w, eye, &sees, &mut lawn));
+        if grass > 0 && whole.is_none() {
+            puffs::grass(game, w, now, eye, sees, &mut lawn);
+        }
+        let whole = whole.unwrap_or(lawn.len() as u32 / 16);
+        // What is in view of each kind: how large it is on the screen, when it is drawn and how far away it is.
+        let mut shown = vec![Vec::<(f32, usize, f32, &Thing)>::new(); game.kinds.len()];
+        let mut grounds = Vec::new();
+        let drawn = |i: &usize| !shapes.meshes[*i].is_empty() || game.kinds[*i].of.is_some();
+        for i in (0..game.kinds.len()).filter(drawn) {
             if let Some(land) = &game.kinds[i].land {
                 let layer = game.kinds[..i].iter().filter(|k| k.land.is_some()).count();
                 let mut patches = Vec::new();
@@ -909,15 +961,9 @@ impl Picture {
                     }));
                 }
                 patches.sort_by_key(|p| p.0);
-                things.extend(patches.iter().flat_map(|p| p.1));
-                parts.push(divided(from, patches.iter().map(|p| p.0)));
-                draws.push((i, from..things.len() as u32 / 16));
+                grounds.push((i, patches));
                 continue;
             }
-            // First with its sprigs of leaves, and then one list for each of its looks.
-            let mut looks = [const { Vec::<(usize, &Thing)>::new() }; 5];
-            let [a, b, c, d] = shapes.looks[i];
-            let meshes = [i, a, b, c, d];
             let radius = radius(i);
             for t in (near[i].iter().map(|n| &w.things[*n]))
                 .filter(|t| t.alive && !(game.look.view == View::Eyes && me.is_some_and(|me| me.id == t.id)))
@@ -927,26 +973,74 @@ impl Picture {
                 let large = seen.size(t.at.into(), radius * size);
                 if opacity < 1.0 || covers(t) {
                     seen_through.extend(large.map(|_| t));
-                } else if let Some(piece) = t.part.as_ref().and(shapes.mesh(t)) {
-                    if let Some((_, turn)) = large.filter(|_| size > 0.0) {
-                        let from = things.len() as u32 / 16;
-                        add(&mut things, t);
-                        parts.push(divided(from, std::iter::once(turn)));
-                        draws.push((piece, from..from + 1));
-                    }
-                } else if let Some((n, turn)) = large.filter(|_| size > 0.0 && t.part.is_none()) {
-                    let far = (Vec3::from(t.at) - eye).length();
-                    let leaves = shapes.leafy[i] != i;
-                    let n = if leaves || shapes.cards[i] < shapes.meshes[i].end { n / 2.0 } else { n };
-                    let simple = meshes[1 + SMALL.iter().filter(|s| n < **s).count()];
-                    let look =
-                        if leaves && far < LEAFY { 0 } else { 1 + meshes[1..].iter().position(|m| *m == simple).unwrap_or(0) };
-                    looks[look].push((turn * SHELVES + shelf(far), t));
+                } else if let Some((n, turn)) = large.filter(|_| size > 0.0) {
+                    let soft = shapes.leafy[i] != i || shapes.cards[i] < shapes.meshes[i].end;
+                    shown[i].push((if soft { n / 2.0 } else { n }, turn, (Vec3::from(t.at) - eye).length(), t));
+                }
+            }
+        }
+        let pixels = size.0.min(size.1) as f32;
+        // Its number among the meshes of its kind, where the first is that of its sprigs of leaves, which comes with the next.
+        let look = |i: usize, (n, _, far, _): &(f32, usize, f32, &Thing), coarse: f32| {
+            let leaves = shapes.leafy[i] != i && *far * coarse < LEAFY;
+            if leaves { 0 } else { 1 + shapes.simpler(i, *n, pixels, coarse) }
+        };
+        let meshes: Vec<Vec<usize>> = (0..game.kinds.len())
+            .map(|i| [shapes.leafy[i], i].into_iter().chain(shapes.looks[i].1.iter().map(|l| l.1)).collect())
+            .collect();
+        let long = |mesh: usize| shapes.meshes[mesh].len() / 3;
+        let (coarse, wanted) = {
+            let clear = seen_through.iter().filter_map(|t| shapes.mesh(t)).map(long).sum::<usize>();
+            let lawn =
+                long(game.kinds.len() + 2) * whole as usize + long(game.kinds.len() + 3) * (lawn.len() / 16 - whole as usize);
+            let other = clear + lawn + grounds.iter().map(|(i, all)| long(*i) * all.len()).sum::<usize>();
+            let most = |i: usize| long(i) + if shapes.leafy[i] != i { long(shapes.leafy[i]) } else { 0 };
+            let sum = |coarse: f32| {
+                let one = |i: usize, s: &(f32, usize, f32, &Thing)| match (&s.3.part, look(i, s, coarse)) {
+                    (Some(_), _) => shapes.mesh(s.3).map_or(0, long),
+                    (_, 0) => most(i),
+                    (_, n) => long(meshes[i][n]),
+                };
+                shown.iter().enumerate().map(|(i, all)| all.iter().map(|s| one(i, s)).sum::<usize>()).sum::<usize>()
+            };
+            // Mostly it is enough to know that it would fit if nothing were any simpler.
+            let fits = |sum: usize| other + sum <= game.budget.triangles;
+            let all = shown.iter().enumerate().map(|(i, all)| all.len() * most(i).max(60)).sum();
+            let (mut coarse, mut wanted) = (1.0, 0);
+            for _ in 0..if fits(all) { 0 } else { AT_MOST } {
+                let sum = sum(coarse);
+                if fits(sum) {
+                    break;
+                }
+                (coarse, wanted) = (coarse * COARSER, wanted.max(other + sum));
+            }
+            (coarse, wanted)
+        };
+        let mut grounds = grounds.into_iter().peekable();
+        for i in (0..game.kinds.len()).filter(drawn) {
+            let from = things.len() as u32 / 16;
+            if let Some((_, patches)) = grounds.next_if(|g| g.0 == i) {
+                things.extend(patches.iter().flat_map(|p| p.1));
+                parts.push(divided(from, patches.iter().map(|p| p.0)));
+                draws.push((i, from..things.len() as u32 / 16));
+                continue;
+            }
+            // First with its sprigs of leaves, and then one list for each of its looks.
+            let mut looks = vec![Vec::<(usize, &Thing)>::new(); meshes[i].len()];
+            for s in &shown[i] {
+                let (_, turn, far, t) = *s;
+                if t.part.is_none() {
+                    looks[look(i, s, coarse)].push((turn * SHELVES + shelf(far), t));
+                } else if let Some(piece) = shapes.mesh(t) {
+                    let from = things.len() as u32 / 16;
+                    add(&mut things, t);
+                    parts.push(divided(from, std::iter::once(turn)));
+                    draws.push((piece, from..from + 1));
                 }
             }
             for (look, all) in looks.iter().enumerate() {
                 if !all.is_empty() {
-                    let (all, mesh) = (shelved(all), meshes[look]);
+                    let (all, mesh) = (shelved(all), meshes[i][look.max(1)]);
                     let from = things.len() as u32 / 16;
                     all.iter().for_each(|t| add(&mut things, t.1));
                     let turns = all.iter().map(|t| t.0 / SHELVES);
@@ -988,15 +1082,10 @@ impl Picture {
         }
         draws.push((game.kinds.len(), from..things.len() as u32 / 16));
         // Last, as it throws no shadows.
-        let grass = if game.kinds.iter().any(|k| k.grass > 0.0) { 2 } else { 0 };
         if grass > 0 {
-            let (from, sees) = (things.len() as u32 / 16, puffs::in_view(view));
-            let whole = game.look.real.then(|| meadow.grass(game, w, eye, &sees, &mut things));
-            if whole.is_none() {
-                puffs::grass(game, w, now, eye, sees, &mut things);
-            }
-            let to = things.len() as u32 / 16;
-            let thin = whole.map_or(to, |n| from + n);
+            let from = things.len() as u32 / 16;
+            things.extend(lawn);
+            let (thin, to) = (from + whole, things.len() as u32 / 16);
             draws.extend([(game.kinds.len() + 2, from..thin), (game.kinds.len() + 3, thin..to)]);
         }
         // Sparks and grass are whole.
@@ -1109,6 +1198,7 @@ impl Picture {
             lamps,
             clear,
             puffs,
+            wanted,
             rects: flat.rects.iter().map(place).collect(),
         }
     }

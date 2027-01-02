@@ -1,0 +1,1 @@
+{ "input": "hold ahead 0-900; hold right 100-130; hold left 400-430", "ticks": 900, "expect": ["passed > 40"] }

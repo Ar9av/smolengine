@@ -642,7 +642,7 @@ fn a_million_parts_do_not_fill_the_memory() {
             r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "a": {kind}, "b": {kind} }}, "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
         );
         let said = Game::parse(&json, "").unwrap_err().join("\n");
-        assert!(said.contains("up to 1000000 corners"), "{said}");
+        assert!(said.contains("up to 3000000 corners"), "{said}");
     }
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }

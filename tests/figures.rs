@@ -171,7 +171,7 @@ fn feet_find_steps_and_slopes() {
         sim.step(Keys::default()).unwrap();
         let w = sim.world();
         let p = Picture::new(game, &mut shapes, &w, (100, 100), &Extra::default());
-        let from = p.draws.iter().find(|d| d.0 == kind).unwrap().1.start as usize * 16;
+        let from = p.draws.iter().find(|d| shapes.kinds[d.0] == kind).unwrap().1.start as usize * 16;
         let at = &p.things[from..from + 3];
         // It looks the other way, toward -z.
         let now: Vec<_> = p.bones.chunks(12).map(|b| [at[0] - b[3], at[1] + b[7], at[2] - b[11]]).collect();

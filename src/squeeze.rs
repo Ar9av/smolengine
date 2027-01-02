@@ -6,7 +6,7 @@ use serde_json::{Value as Json, json};
 
 pub const NAME: &str = "EXT_meshopt_compression";
 /// What all lists of a file together may unpack to: a few bytes can say that they are very many.
-const MOST: usize = 64 << 20;
+const MOST: usize = if cfg!(target_arch = "wasm32") { 64 << 20 } else { 128 << 20 };
 
 struct Bytes<'a>(&'a [u8]);
 

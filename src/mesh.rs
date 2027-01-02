@@ -5,7 +5,6 @@ use crate::world::unknown;
 use crate::{land, tree};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::transformation::try_convex_hull;
-use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
 /// Each system has its own sine, and these corners are touched in games that two computers play together.
@@ -281,57 +280,6 @@ pub fn rough(text: &str, sides: usize, leaves: bool) -> Result<Mesh, String> {
         m.indices = m.indices.as_chunks::<3>().0.iter().filter(|t| !down(t)).flatten().copied().collect();
     }
     Ok(m)
-}
-
-/// A model with fewer corners, for when it is far away: all in one cell of a grid, which has so many cells along its longest side,
-/// become one. Also which of the old corners each comes from.
-pub fn merged(mesh: &Mesh, cells: f32) -> (Mesh, Vec<usize>) {
-    let far = |f: fn(f32, f32) -> f32, k: usize| mesh.vertices.iter().map(|v| v.at[k]).reduce(f).unwrap_or(0.0);
-    let low = [0, 1, 2].map(|k| far(f32::min, k));
-    let size = [0, 1, 2].map(|k| far(f32::max, k) - low[k]).into_iter().fold(1e-9, f32::max) / cells;
-    // Where each cell has its corner, which is the mean of all in it. Those that face another way, or have another place in the
-    // picture, stay apart, but at the same place.
-    let (mut places, mut known) = (HashMap::<[i32; 3], ([f32; 3], f32)>::new(), HashMap::new());
-    let (mut new, mut from, mut cell) = (Mesh::default(), Vec::new(), Vec::new());
-    let to: Vec<u32> = (mesh.vertices.iter().enumerate())
-        .map(|(i, v)| {
-            let at = [0, 1, 2].map(|k| ((v.at[k] - low[k]) / size) as i32);
-            let sum = places.entry(at).or_default();
-            (sum.0, sum.1) = ([0, 1, 2].map(|k| sum.0[k] + v.at[k]), sum.1 + 1.0);
-            let axis = (0..3).fold(0, |a, k| if v.normal[k].abs() > v.normal[a].abs() { k } else { a });
-            let look = [v.uv[0] * 12.0, v.uv[1] * 12.0, v.skin[1]].map(|n| n.floor() as i32);
-            let n = *known.entry((at, axis, v.normal[axis] < 0.0, look)).or_insert_with(|| {
-                new.vertices.push(Vertex { normal: [0.0; 3], ..*v });
-                from.push(i);
-                cell.push(at);
-                from.len() as u32 - 1
-            });
-            let normal = &mut new.vertices[n as usize].normal;
-            *normal = [0, 1, 2].map(|k| normal[k] + v.normal[k]);
-            n
-        })
-        .collect();
-    for (v, c) in new.vertices.iter_mut().zip(&cell) {
-        let (sum, many) = places[c];
-        (v.at, v.normal) = (sum.map(|n| n / many), if v.normal == [0.0; 3] { [0.0, 1.0, 0.0] } else { unit(v.normal) });
-    }
-    let mut seen = std::collections::HashSet::new();
-    for t in mesh.indices.as_chunks::<3>().0 {
-        let [a, b, c] = t.map(|i| to[i as usize]);
-        let [x, y, z] = [a, b, c].map(|i| cell[i as usize]);
-        let first = a.min(b).min(c);
-        let turned = if first == a {
-            [a, b, c]
-        } else if first == b {
-            [b, c, a]
-        } else {
-            [c, a, b]
-        };
-        if x != y && y != z && z != x && seen.insert(turned) {
-            new.indices.extend(turned);
-        }
-    }
-    (new, from)
 }
 
 /// A rock as it is drawn: the faces of the other one, worn round and uneven. None for what is not a rock. What touches it, and how
@@ -711,6 +659,7 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn leaves_stay_around_their_crown() {

@@ -10,7 +10,11 @@ use serde_json::Value as Json;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-const MOST_CORNERS: usize = 200_000;
+/// In a browser each corner needs about 300 bytes until it is drawn, and a phone has not much room.
+pub const MOST_IN_BROWSER: usize = 500_000;
+pub const MOST_CORNERS: usize = if cfg!(target_arch = "wasm32") { MOST_IN_BROWSER } else { 1_500_000 };
+/// A small file can name the same corners again and again.
+const MOST_READ: usize = 10_000_000;
 const MOST_PARTS: usize = 10_000;
 /// What a file may need, next to other ways to say how it looks.
 const KNOWN: [&str; 3] = [squeeze::NAME, "KHR_mesh_quantization", "KHR_texture_transform"];
@@ -248,7 +252,7 @@ impl File {
         }
         let at = self.numbers::<3>(&p["attributes"]["POSITION"])?;
         out.read += at.len();
-        if out.read > MOST_CORNERS * 50 {
+        if out.read > MOST_READ {
             return Err("its parts together have too many corners".into());
         }
         let order: Vec<u32> = if p["indices"].is_null() {
@@ -374,7 +378,7 @@ impl Parts {
     /// Whether there may be so much more work for faces.
     fn takes(&mut self, more: usize) -> bool {
         self.work = self.work.saturating_add(more);
-        self.work <= MOST_CORNERS * 100
+        self.work <= MOST_READ * 2
     }
 }
 

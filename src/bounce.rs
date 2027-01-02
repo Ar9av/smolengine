@@ -175,7 +175,8 @@ fn still(game: &Game, shapes: &Shapes, level: usize) -> Vec<Triangle> {
     for (of, p) in game.levels[level].1.iter().enumerate().filter(|(_, p)| !p.scattered) {
         let (kind, of) = (&game.kinds[p.kind], of as u32);
         let [.., size, opacity, _] = p.paint.unwrap_or(kind.paint).looks;
-        let indices = &shapes.indices[shapes.meshes[p.kind].start as usize..shapes.meshes[p.kind].end as usize];
+        let mesh = shapes.outline(p.kind);
+        let indices = &shapes.indices[mesh.start as usize..mesh.end as usize];
         let half = shapes.half[p.kind] * size;
         // Water is a wide trigger. Small ones are often taken away.
         let stays = match kind.body {

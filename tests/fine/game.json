@@ -1,0 +1,17 @@
+{
+  "smolengine": 1, "name": "Boulders of 40,000 triangles", "first": "field",
+  "controls": { "ahead": "W", "back": "S", "left": "A", "right": "D" },
+  "game": { "passed": 0 },
+  "look": { "view": "behind", "camera": [1.5, 2.5, 8], "follow": "walker", "style": "real", "sun": [-3, 2, 1] },
+  "budget": { "triangles": 250000 },
+  "kinds": {
+    "ground": { "shape": "hills 400 9 400 3", "color": "#77886a", "body": "fixed" },
+    "walker": { "shape": "capsule .4 1", "color": "#d84030", "body": "character", "fields": { "next": -1 } },
+    "boulder": { "shape": "box 1.7 3 2.6", "model": "assets/boulder.glb", "body": "fixed" }
+  },
+  "levels": { "field": [
+    { "kind": "ground", "at": [0, 0, 0] },
+    { "kind": "walker", "at": [0, 6], "turn": 180 },
+    { "kind": "boulder", "scatter": 90, "in": [-70, -150, 70, 0], "apart": 7, "size": [0.6, 1.5] }
+  ] }
+}

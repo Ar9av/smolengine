@@ -103,7 +103,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
 It exits with 1 when something is wrong.";
 
 /// The largest model or sound.
-const MOST_BYTES: u64 = 20 << 20;
+const MOST_BYTES: u64 = 100 << 20;
 
 struct Files {
     game: String,
@@ -371,6 +371,7 @@ fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
         )]);
     }
     let (game, mut files) = finished(folder, out)?;
+    game.in_browser().map_err(|e| vec![e])?;
     for (name, file) in files.iter_mut().filter(|f| f.0.ends_with(".json") || f.0 == "game.rhai") {
         *file = pack::shorter(&String::from_utf8_lossy(file), name != "game.rhai").into_bytes();
     }
@@ -402,6 +403,7 @@ fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
 /// Writes a folder with a web page that plays the game.
 fn export_web(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
     let (game, mut files) = finished(folder, out)?;
+    game.in_browser().map_err(|e| vec![e])?;
     let mut all = player()?;
     let size = |files: &pack::Files| miniz_oxide::deflate::compress_to_vec(&pack::pack(files), 6).len() >> 10;
     let before = size(&files);

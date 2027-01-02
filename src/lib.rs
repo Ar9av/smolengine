@@ -96,6 +96,7 @@ pub mod rules;
 pub mod run;
 pub mod saved;
 pub mod sim;
+pub mod simple;
 pub mod soft;
 pub mod sow;
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]

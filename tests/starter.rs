@@ -349,11 +349,13 @@ fn quick(json: &str, rules: &str, play_: Play) -> smolengine::run::Report {
 }
 
 #[test]
-fn a_play_fails_when_it_goes_over_any_budget() {
+fn a_play_fails_when_it_goes_over_a_budget() {
     let rules = edited(RULES, "me.turn += 3.0", "if tick() == 70 { for i in 0..30 { create(\"door\", 0, 0, 0); } }");
     let json = edited(JSON, "\"triangles\": 50000", "\"triangles\": 1000");
     let r = quick(&json, &rules, Play { ticks: Some(90), ..Play::default() });
-    assert!(r.failures.iter().any(|f| f.contains("budget.triangles")), "{r:?}");
+    // Too many triangles only make it slow, so this is a warning.
+    let says = |all: &[String]| all.iter().any(|n| n.contains("budget.triangles"));
+    assert!(!says(&r.failures) && says(&r.notes), "{r:?}");
     // Asking `until` after each tick runs script too, and must not hide what the rules used.
     let rules = edited(RULES, "me.turn += 3.0", "if tick() == 70 { for i in 0..9999 { me.turn += 1; } }");
     let r = quick(JSON, &rules, Play { until: vec!["over".into()], ticks: Some(90), ..Play::default() });

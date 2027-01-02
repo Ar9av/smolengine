@@ -921,6 +921,14 @@ impl Figure {
         self.bones.iter().enumerate().map(one).collect()
     }
 
+    /// The corners of this mesh, which its bones hold, where they are when it does nothing.
+    pub fn still(&self, mesh: &Mesh) -> Mesh {
+        let bones = self.rows(&self.rig.stand(&self.rig.rest()), 0);
+        let mut mesh = mesh.clone();
+        mesh.vertices.iter_mut().zip(self.holds.iter()).for_each(|(v, hold)| v.at = bent(v.at.into(), hold, &bones).into());
+        mesh
+    }
+
     /// How far its eyes are above its middle. None: it has no head.
     pub fn eyes(&self) -> Option<f32> {
         Some(place(&self.rig.stand(&self.rig.rest())[self.rig.head?]).y * self.scale + self.by.y)
