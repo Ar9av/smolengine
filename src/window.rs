@@ -5,6 +5,7 @@ use crate::describe::stopped;
 use crate::edit::Editor;
 use crate::live::Live;
 use crate::live::Touch;
+use crate::pad::{Pad, Pads};
 use crate::picture::thing_at;
 use crate::render::{Extra, Renderer, instance, open};
 use crate::sim::{Event, What, World};
@@ -39,6 +40,7 @@ pub type Write = Box<dyn Fn(&str) -> Result<(), String>>;
 pub fn run(live: Live, load: Option<Load>, keep: Option<Keep>, write: Option<Write>) -> Result<(), Vec<String>> {
     let mut app = App::new(live, load, keep, write)?;
     app.load_sounds();
+    app.pads = Some(Pads::default());
     let events = EventLoop::new().map_err(|e| vec![format!("cannot open a window: {e}")])?;
     events.run_app(&mut app).map_err(|e| vec![format!("the window stopped: {e}")])?;
     app.failed.map_or(Ok(()), |e| Err(vec![e]))
@@ -120,6 +122,10 @@ struct App {
     screen: Option<Screen>,
     failed: Option<String>,
     mixer: Arc<Mutex<Mixer>>,
+    /// What tells of gamepads, and what a gamepad does. Only a window in front gets its keys, like those of a keyboard.
+    pads: Option<Pads>,
+    pad: Pad,
+    front: bool,
     /// Whether the loudspeakers were asked for.
     speaking: bool,
     mouse: (f32, f32),
@@ -219,6 +225,9 @@ impl App {
             screen: None,
             failed: None,
             mixer,
+            pads: None,
+            pad: Pad::default(),
+            front: true,
             speaking: false,
             mouse: (0.0, 0.0),
             caught: false,
@@ -415,6 +424,8 @@ impl App {
     fn pass(&mut self) {
         let seconds = self.before.elapsed().as_secs_f64();
         self.before = Instant::now();
+        let down = self.pads.as_mut().filter(|_| self.front && self.editor.is_none()).and_then(Pads::read);
+        self.pad.play(&mut self.live, down.as_ref(), seconds as f32);
         let well = self.live.mistake.is_empty();
         self.live.sim.shared.clock.set(self.times.is_some().then_some(clock));
         let began = clock();
@@ -428,10 +439,16 @@ impl App {
             let (all, physics) = (clock() - began, self.live.sim.shared.physics.take());
             times.add([seconds, (all - physics).max(0.0), physics, self.screen.as_ref().map_or(0.0, |s| s.took)]);
         }
+        let mut shakes = [0.0; 2];
         for Event { tick, what } in &events {
-            if let What::Print(text) = what {
-                println!("tick {tick}: {}", plain(text));
+            match what {
+                What::Print(text) => println!("tick {tick}: {}", plain(text)),
+                What::Rumble(how, player) if *player == self.live.player() && how[0] >= shakes[0] => shakes = *how,
+                _ => {}
             }
+        }
+        if let Some(pads) = self.pads.as_mut().filter(|_| shakes[1] > 0.0) {
+            pads.shake(shakes[0], shakes[1]);
         }
         if let Ok(mut m) = self.mixer.lock() {
             m.hear(&self.live.heard(&events), self.live.quiet());
@@ -538,6 +555,9 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let WindowEvent::Focused(front) = event {
+            self.front = front;
+        }
         if self.editor.is_some() {
             self.edit(&event);
         }

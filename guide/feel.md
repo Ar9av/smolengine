@@ -88,7 +88,7 @@ You cannot hear it, but `play` says how it was for the player: `loop "engine" of
 me.vx = (amount("right") - amount("left")) * 5.0;
 ```
 
-In a play it is `hold right:0.3 2s`. `rumble(0.5, 0.2)` shakes the gamepad or the phone in a browser, half as strongly as it can, for 0.2 seconds; `rumble(0.5, 0.2, 2)` is for player 2. Players can give every control another key or button in the pause (Escape, "Change keys"); it stays for the next time. So do not write names of keys into texts.
+In a play it is `hold right:0.3 2s`. `rumble(0.5, 0.2)` shakes the gamepad, or the phone in a browser, half as strongly as it can, for 0.2 seconds; `rumble(0.5, 0.2, 2)` is for player 2. Players can give every control another key or button in the pause (Escape, "Change keys"); it stays for the next time. So do not write names of keys into texts.
 
 ## Camera shots
 

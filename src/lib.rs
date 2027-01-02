@@ -84,6 +84,8 @@ pub mod model;
 #[cfg(not(target_family = "wasm"))]
 pub mod net;
 pub mod pack;
+#[cfg(not(any(target_env = "musl", target_family = "wasm")))]
+pub mod pad;
 pub mod picture;
 pub mod play;
 pub mod puffs;
