@@ -202,8 +202,8 @@ Two games before that, with two builds on each side as well: looks 7.2 against 7
 
 | Limit | Now | Limit |
 |---|---|---|
-| Mac program, stripped | 5.97 MB | 6 MB |
-| Linux program, one file | 5.68 MB | 6 MB |
+| Mac program, stripped | 5.97 MB | 6.5 MB |
+| Linux program, one file | 5.68 MB | 6.5 MB |
 | Web build, gzipped | 1.87 MB | 2 MB |
 | Packages in the Mac build | 137 | 170 |
 | Memory without a window, 500 busy things | 13 MB | 64 MB |

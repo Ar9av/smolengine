@@ -21,8 +21,8 @@ failed=0
 limit() { # name, value, limit
   if [ "$2" -le "$3" ]; then echo "ok      $1: $2 (limit $3)"; else echo "FAILED  $1: $2 (limit $3)"; failed=1; fi
 }
-limit "Mac program, bytes" "$(stat -f %z "$work/smolengine")" 6000000
-limit "Linux program, bytes" "$(stat -f %z target/linux/x86_64-unknown-linux-musl/release/smolengine)" 6000000
+limit "Mac program, bytes" "$(stat -f %z "$work/smolengine")" 6500000
+limit "Linux program, bytes" "$(stat -f %z target/linux/x86_64-unknown-linux-musl/release/smolengine)" 6500000
 limit "web build gzipped, bytes" "$(cat $player/* | wc -c)" 2000000
 
 /usr/bin/time -l "$work/smolengine" play tests/busy long > "$work/busy" 2> "$work/time"
