@@ -47,8 +47,9 @@ const MURKY: f32 = 22.0;
 const SPARKS_EACH: u32 = 18;
 /// In a world with hills, or with more things than this, only what is in view is drawn, and what is far away with fewer corners.
 const MANY: usize = 1000;
-/// How large a thing is on the screen, as a part of its height, below which it gets each of its simpler looks.
-const SMALL: [f32; 3] = [0.1, 0.045, 0.022];
+/// How large a thing is on the screen, as a part of its height, below which it gets each of its simpler looks. Twice as large for
+/// what has leaves, as its edges are not smooth.
+const SMALL: [f32; 3] = [0.08, 0.03, 0.012];
 /// So many cells along its longest side a model has then, which is about as many as it has pixels, and it gets these looks only
 /// if it has more triangles than this.
 const GRID: [f32; 3] = [48.0, 20.0, 9.0];
@@ -298,6 +299,8 @@ pub struct Shapes {
     meadow: puffs::Meadow,
     /// For each level what `woods` in shader.wgsl knows about the plants that are too far away to be drawn.
     woods: Vec<[[f32; 12]; WOODS]>,
+    /// Whether anything is so smooth that it can mirror what is beside it.
+    mirrors: bool,
     /// Only to count what would be drawn, without the light.
     pub counting: bool,
 }
@@ -353,6 +356,9 @@ impl Shapes {
             }
         }
         s.woods = game.sown.iter().map(|all| s.woods(all)).collect();
+        // `worth` in shader.wgsl is 0 from 0.45 on, and what is worn is smoother there by up to a fifth. Textures know it themselves.
+        s.mirrors = s.corners.as_chunks::<16>().0.iter().any(|c| c[12] < 0.57 || c[11] > 99.0)
+            || game.kinds.iter().any(|k| k.land.as_ref().is_some_and(|l| !l.rivers().is_empty()));
         s
     }
 
@@ -574,6 +580,7 @@ impl Picture {
 
         let water = puffs::under(game, w, eye, &shapes.half);
         let (mut globals, cells) = globals(game, w, now, near_eye, near_target, near_view, middle, shapes);
+        globals.valley[3] = f32::from(u8::from(shapes.mirrors));
         if let Some([r, g, b]) = water {
             let day = w.show.scene(game, 1, now).into_iter().fold(0.0, f32::max);
             globals.sky[..3].copy_from_slice(&[r, g, b].map(|c| c * (0.25 + 0.6 * day)));
@@ -723,9 +730,10 @@ impl Picture {
                     seen_through.extend(large.map(|_| t));
                 } else if let Some((n, turn)) = large.filter(|_| size > 0.0) {
                     let far = (Vec3::from(t.at) - eye).length();
+                    let leaves = shapes.leafy[i] != i;
+                    let n = if leaves { n / 2.0 } else { n };
                     let simple = meshes[1 + SMALL.iter().filter(|s| n < **s).count()];
-                    let leaves = shapes.leafy[i] != i && far < LEAFY;
-                    let look = if leaves { 0 } else { 1 + meshes[1..].iter().position(|m| *m == simple).unwrap_or(0) };
+                    let look = if leaves && far < LEAFY { 0 } else { 1 + meshes[1..].iter().position(|m| *m == simple).unwrap_or(0) };
                     looks[look].push((turn * SHELVES + shelf(far), t));
                 }
             }
@@ -945,7 +953,7 @@ pub struct Globals {
     /// The same as `sun_view`, for a much larger part of the world. Only where the third number of `look` is 1.
     pub sun_far: [f32; 16],
     /// How high the lowest ground is, and how fast the fog gets thinner above it. 0 is no more fog there than elsewhere.
-    /// Then how many of the parts of `cells` are on one unit.
+    /// Then how many of the parts of `cells` are on one unit, and 1 if anything can mirror.
     pub valley: [f32; 4],
     pub woods: [[f32; 12]; WOODS],
     /// Last, as web/player.js knows where `look` is.

@@ -15,7 +15,7 @@ fn sin_cos(turn: f32) -> (f32, f32) {
 
 /// Sides of a round shape, and of one that is further away: three looks, each simpler than the one before.
 const SEGMENTS: usize = 24;
-pub const SIMPLER: [usize; 3] = [12, FEW, 5];
+pub const SIMPLER: [usize; 3] = [16, FEW, 5];
 const FEW: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -17,7 +17,7 @@ struct Globals {
   low: vec4f,         // the first point that saw light bounce; w: how many there are on one unit, 0 for none
   points: vec4f,      // how many there are each way
   sun_far: mat4x4f,   // the second shadow map, for what is further away
-  valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there; then how many cells of `cells` are on one unit
+  valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there; then how many cells of `cells` are on one unit, and 1 if anything here can mirror
   woods: array<Wood, 4>,
   lights: array<Light, 200>,
 }
@@ -329,6 +329,7 @@ fn sunlit_far(world: vec3f, normal: vec3f) -> f32 {
   // 25 of them (after Castano, 2013).
   let size = vec2f(textureDimensions(shadow_map));
   let at = vec2f(p.x * 0.5 + 1.5, 0.5 - p.y * 0.5) * half_map() * size + 0.5;
+  if (length(world - g.eye.xyz) > 350.0) { return mix(textureSampleCompareLevel(shadow_map, shadow_sampler, (at - 0.5) / size, p.z - bias), 1.0, end); }
   let s = fract(at);
   let wide = mat3x2f(4.0 - 3.0 * s, vec2f(7.0), 1.0 + 3.0 * s);
   let out = mat3x2f((3.0 - 2.0 * s) / wide[0] - 2.0, (3.0 + s) / 7.0, s / wide[2] + 2.0);
@@ -716,6 +717,7 @@ fn foggy(way: vec3f) -> f32 {
 // The picture that mirrors show: simpler, and half as large.
 @fragment fn seen_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   if (abs(in.surface.z - LEAVES) < 0.5 && in.ground.y > 0.5 && in.ground.z == 0.0 && leaf(in).x < 0.0) { discard; }
+  if (g.valley.w < 0.5) { return vec4f(0.0); }
   let land = faces(in);
   let n = select(normalize(in.normal) * select(-1.0, 1.0, front), land.n, in.ground.x > 0.5);
   let across = abs(in.local_normal);
@@ -904,10 +906,10 @@ fn leaf(in: Lit) -> vec2f {
   let rx = cross(dy, plain);
   let ry = cross(plain, dx);
   let size = dot(dx, rx);
+  let du = dpdx(in.uv);
+  let dv = dpdy(in.uv);
   if (g.look.x > 0.5 && in.ground.z > 0.0 && !is_land && !leaves) {
     // Near its edges a side of a box turns a little toward the next one, unless that is smaller than a pixel.
-    let du = dpdx(in.uv);
-    let dv = dpdy(in.uv);
     let edge = min(min(in.ground.y, in.ground.z) * 0.24, 0.035);
     let out = clamp((abs(in.uv) - in.ground.yz + edge) / edge, vec2f(0.0), vec2f(1.0)) * sign(in.uv) * min(edge / max(length(du) + length(dv), 1e-6), 1.0);
     let right = (rx * du.x + ry * dv.x) * sign(size);
