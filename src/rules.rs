@@ -1,12 +1,13 @@
 //! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
 
 use crate::play::{Keys, TICKS_PER_SECOND};
+use crate::saved;
 use crate::sim::{Event, Fade, Over, SCENE, Shapes, Shot, What, World, leap};
-use crate::world::{BUILT_IN, Body, Game, Kind, LOOKS, Value, hex, linear, unknown};
+use crate::world::{BUILT_IN, Body, DEEPEST_FIELD, Game, Kind, LOOKS, Table, Value, hex, linear, unknown};
 use rhai::{
     AST, ASTNode, CallFnOptions, Dynamic, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Scope, Stmt,
 };
-use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::Cell, cell::RefCell, collections::BTreeMap, collections::HashMap, rc::Rc, sync::Arc};
 
 type Res<T> = Result<T, Box<EvalAltResult>>;
 
@@ -21,11 +22,16 @@ const LONGEST_ARRAY: usize = 10_000;
 pub const LONGEST_LIST: usize = 200;
 /// What can wait for `after`, and what things can be told in one tick.
 const MOST_LATER: usize = 10_000;
+/// Effects with one name that a thing can have at once.
+const MOST_STACKS: i64 = 100;
 /// Loops that can be on.
 const MOST_LOOPS: usize = 10_000;
 /// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
 pub const MOST_EVENTS: usize = 50_000;
-pub const EVENTS: [&str; 5] = ["start", "tick", "touch", "break", "hear"];
+/// The last two came later: a function that takes something else can have their names, and a movement too.
+pub const EVENTS: [&str; 7] = ["start", "tick", "touch", "break", "hear", "hit", "leave"];
+pub const HIT: usize = 5;
+pub const LEAVE: usize = 6;
 
 /// A thing, as rules see it: its place in the list. That place only changes between ticks, when no rule runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +39,9 @@ pub struct Me(pub usize);
 /// The game's own fields, as rules see them.
 #[derive(Clone, Copy)]
 struct G;
+/// A table of the game, or a part of one, which rules can only read.
+#[derive(Clone)]
+struct Rows(Arc<Table>);
 
 /// What one rule used: how often it ran, and its script steps in all, in the tick where it is now, and in the worst one.
 #[derive(Clone, Copy, Default)]
@@ -117,6 +126,14 @@ impl Shared {
         out
     }
 
+    /// Each time that a rule reads a field it gets a copy, and one of maps takes long to make.
+    fn read(&self, v: &Value) {
+        let maps = |v: &Value| matches!(v, Value::Map(_));
+        if maps(v) || matches!(v, Value::List(all) if all.iter().any(maps)) {
+            self.steps.set(self.steps.get() + v.many() as u64);
+        }
+    }
+
     /// Things as a list for a rule.
     fn list(all: Vec<usize>, what: &str) -> Res<rhai::Array> {
         if all.len() > LONGEST_ARRAY {
@@ -147,6 +164,7 @@ fn to_script(v: &Value, w: &World) -> Dynamic {
         // Gone is the same as none.
         Value::Thing(id) => id.and_then(|id| w.find(id)).map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))),
         Value::List(all) => all.iter().map(|v| to_script(v, w)).collect::<rhai::Array>().into(),
+        Value::Map(all) => all.iter().map(|(k, v)| (k.as_str().into(), to_script(v, w))).collect::<rhai::Map>().into(),
         Value::Bool(v) => (*v).into(),
         Value::Int(v) => (*v).into(),
         Value::Float(v) => (*v).into(),
@@ -155,6 +173,17 @@ fn to_script(v: &Value, w: &World) -> Dynamic {
 }
 
 fn from_script(v: &Dynamic, w: &World) -> Result<Value, String> {
+    held(v, w, DEEPEST_FIELD, &mut { LONGEST_LIST })
+}
+
+/// The same for something inside a list or a map, which can be so deep, and for which there is so much room.
+fn held(v: &Dynamic, w: &World, deep: usize, room: &mut usize) -> Result<Value, String> {
+    let enter = |room: &mut usize, what: &str, many: usize| {
+        *room = room.checked_sub(many).filter(|_| deep > 0).ok_or_else(|| {
+            format!("a {what} in a field holds up to {LONGEST_LIST} values, in all, and can be {DEEPEST_FIELD} deep")
+        })?;
+        Ok::<_, String>(())
+    };
     if let Ok(v) = v.as_int() {
         Ok(Value::Int(v))
     } else if v.is_float() {
@@ -168,13 +197,41 @@ fn from_script(v: &Dynamic, w: &World) -> Result<Value, String> {
     } else if v.is_unit() {
         Ok(Value::Thing(None))
     } else if let Ok(all) = v.as_array_ref() {
-        if all.len() > LONGEST_LIST || all.iter().any(Dynamic::is_array) {
-            return Err(format!("a list in a field holds up to {LONGEST_LIST} values, and no other lists"));
+        if all.iter().any(Dynamic::is_array) {
+            return Err("a list in a field holds no other lists directly: put them into maps, like #{ row: [1, 2] }".into());
         }
-        all.iter().map(|v| from_script(v, w)).collect::<Result<_, _>>().map(Value::List)
+        enter(room, "list", all.len())?;
+        all.iter().map(|v| held(v, w, deep - 1, room)).collect::<Result<_, _>>().map(Value::List)
+    } else if let Some(all) = v.read_lock::<rhai::Map>() {
+        enter(room, "map", all.len())?;
+        let all = all.iter().map(|(k, v)| Ok((k.to_string(), held(v, w, deep - 1, room)?)));
+        all.collect::<Result<_, String>>().map(|all| Value::Map(Arc::new(all)))
+    } else if let Some(Rows(all)) = v.read_lock::<Rows>().as_deref() {
+        // All of it may be far too much to make a copy first.
+        enter(&mut room.clone(), "map", Value::Map(all.clone()).many())?;
+        let all = all.iter().map(|(k, v)| (k.as_str().into(), row(v, w))).collect::<rhai::Map>();
+        held(&all.into(), w, deep, room)
     } else {
-        Err(format!("a field holds a number, text, true or false, a thing, or a list, not {}", v.type_name()))
+        Err(format!("a field holds a number, text, true or false, a thing, a list, or a map, not {}", v.type_name()))
     }
+}
+
+/// A value of a table.
+fn row(v: &Value, w: &World) -> Dynamic {
+    match v {
+        Value::Map(all) => Dynamic::from(Rows(all.clone())),
+        Value::List(all) => all.iter().map(|v| row(v, w)).collect::<rhai::Array>().into(),
+        v => to_script(v, w),
+    }
+}
+
+/// The name of an effect, as it is kept.
+fn cut(name: &str) -> String {
+    name.chars().take(100).collect()
+}
+
+fn no_row(all: &Table, name: &str) -> String {
+    format!("{} (tables are in game.json under tables)", unknown("row", name, all.keys().map(String::as_str)))
 }
 
 fn number(v: &Dynamic) -> Result<f64, String> {
@@ -203,6 +260,7 @@ fn letters(v: &Value) -> usize {
     match v {
         Value::Text(t) => t.chars().count(),
         Value::List(all) => all.iter().map(letters).sum(),
+        Value::Map(all) => all.iter().map(|(k, v)| k.chars().count() + letters(v)).sum(),
         _ => 0,
     }
 }
@@ -390,6 +448,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let t = &c.world.borrow().things[m.0];
         let kind = &c.game.kinds[t.kind];
         let i = kind.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing(kind, &name))?;
+        c.read(&t.fields[i]);
         Ok(to_script(&t.fields[i], &c.world.borrow()))
     });
     let c = s.clone();
@@ -415,7 +474,49 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.register_indexer_get(move |_: &mut G, name: ImmutableString| -> Res<Dynamic> {
         let i = c.game.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing_game(&c.game, &name))?;
+        c.read(&c.world.borrow().game[i]);
         Ok(to_script(&c.world.borrow().game[i], &c.world.borrow()))
+    });
+    let c = s.clone();
+    e.register_fn("tables", move || Rows(c.game.tables.clone()));
+    let c = s.clone();
+    let read = move |t: &Rows, name: &str| {
+        let v = t.0.get(name)?;
+        // The rows of a map wait until somebody asks for them.
+        c.steps.set(c.steps.get() + if let Value::List(_) = v { v.many() as u64 } else { 0 });
+        Some(row(v, &c.world.borrow()))
+    };
+    let get = read.clone();
+    let c = s.clone();
+    e.register_indexer_get(move |t: &mut Rows, name: ImmutableString| -> Res<Dynamic> {
+        Ok(get(t, &name).ok_or_else(|| {
+            // It looks for a name that is close.
+            c.steps.set(c.steps.get() + t.0.len() as u64 * 10);
+            no_row(&t.0, &name)
+        })?)
+    });
+    e.register_fn("get", move |t: Rows, name: &str| read(&t, name).unwrap_or(Dynamic::UNIT));
+    let c = s.clone();
+    e.register_indexer_set(move |t: &mut Rows, name: ImmutableString, v: Dynamic| -> Res<()> {
+        // `tables().waves.len()` writes the list back, whether it changed or not.
+        let same = |old| row(old, &c.world.borrow()).to_string() == v.to_string();
+        if t.0.get(name.as_str()).is_some_and(same) {
+            Ok(())
+        } else {
+            Err("tables can only be read: keep what changes in a field".into())
+        }
+    });
+    e.register_fn("contains", |t: Rows, name: &str| t.0.contains_key(name));
+    e.register_fn("len", |t: Rows| t.0.len() as i64);
+    let c = s.clone();
+    e.register_fn("keys", move |t: Rows| {
+        c.steps.set(c.steps.get() + t.0.len() as u64);
+        t.0.keys().map(|k| k.clone().into()).collect::<rhai::Array>()
+    });
+    let c = s.clone();
+    e.register_fn("values", move |t: Rows| {
+        c.steps.set(c.steps.get() + Value::Map(t.0.clone()).many() as u64);
+        t.0.values().map(|v| row(v, &c.world.borrow())).collect::<rhai::Array>()
     });
     let c = s.clone();
     e.register_indexer_set(move |_: &mut G, name: ImmutableString, v: Dynamic| -> Res<()> {
@@ -456,17 +557,24 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let map = |at: [f32; 3]| -> rhai::Map {
         ["x", "y", "z"].into_iter().zip(at).map(|(n, v)| (n.into(), f64::from(v).into())).collect()
     };
-    let c = s.clone();
-    e.register_fn("probe", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
-        let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
-        let hit = c.look(1, || c.world.borrow().probe(&c.game, &c.shapes, m.0, way));
-        Ok(hit.map_or(Dynamic::UNIT, |(i, at, faces, far)| {
-            let mut all = map(at);
-            all.extend([("thing".into(), Dynamic::from(Me(i))), ("normal".into(), map(faces).into())]);
-            all.insert("distance".into(), f64::from(far).into());
-            all.into()
-        }))
-    });
+    for (name, whole) in [("probe", false), ("sweep", true)] {
+        let c = s.clone();
+        e.register_fn(name, move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
+            let way = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
+            let kind = c.world.borrow().things[m.0].kind;
+            if whole && c.shapes[kind].is_none() {
+                return Err(format!("{} has no shape for sweep: probe is a ray from its middle", c.game.kinds[kind].name).into());
+            }
+            let find = if whole { World::sweep } else { World::probe };
+            let hit = c.look(1, || find(&c.world.borrow(), &c.game, &c.shapes, m.0, way));
+            Ok(hit.map_or(Dynamic::UNIT, |(i, at, faces, far)| {
+                let mut all = map(at);
+                all.extend([("thing".into(), Dynamic::from(Me(i))), ("normal".into(), map(faces).into())]);
+                all.insert("distance".into(), f64::from(far).into());
+                all.into()
+            }))
+        });
+    }
     let around = |c: &Shared, m: Me, radius: Dynamic, kind: Option<usize>| -> Res<rhai::Array> {
         let radius = within("around", &radius, 0.0, 1e6)?;
         let mut all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| kind.is_none_or(|k| k == t.kind)));
@@ -901,6 +1009,88 @@ fn engine(s: &Rc<Shared>) -> Engine {
         w.later.push(new);
         Ok(())
     });
+    // All fields and slots are gone through, whether that helps or not.
+    let carry = |c: &Shared| {
+        let w = c.world.borrow();
+        let fields: usize = w.game.iter().map(|v| 1 + v.many() + letters(v) / 8).sum();
+        let slots: usize = w.slots.values().map(|t| t.len() / 8).sum();
+        c.steps.set(c.steps.get() + (fields + slots) as u64);
+    };
+    let c = s.clone();
+    e.register_fn("save", move |name: &str| -> Res<bool> {
+        carry(&c);
+        let w = &mut *c.world.borrow_mut();
+        Ok(saved::save(&c.game, &w.game, &mut w.slots, name)?)
+    });
+    // The fields as they are with what is in a slot. What does not fit the game any more stays as it is.
+    let slot = move |c: &Shared, name: &str| {
+        carry(c);
+        let w = c.world.borrow();
+        let text = w.slots.get(name)?;
+        let mut values = w.game.clone();
+        saved::put(&c.game, text, &mut values, &mut BTreeMap::new());
+        Some(values)
+    };
+    let c = s.clone();
+    e.register_fn("load", move |name: &str| {
+        let Some(values) = slot(&c, name) else { return false };
+        c.world.borrow_mut().game = values;
+        true
+    });
+    let c = s.clone();
+    e.register_fn("slot", move |name: &str| {
+        let Some(values) = slot(&c, name) else { return Dynamic::UNIT };
+        let field = |i: &usize| (c.game.fields[*i].0.as_str().into(), to_script(&values[*i], &c.world.borrow()));
+        c.game.saved.iter().map(field).collect::<rhai::Map>().into()
+    });
+    // With `most`, one more of the same. Without, the same one again, which never makes it shorter.
+    let wait = move |c: &Shared, m: Me, which: (bool, &str), seconds: Dynamic, most: Option<i64>| -> Res<()> {
+        let w = &mut *c.world.borrow_mut();
+        let key = (w.things[m.0].id, which.0, cut(which.1));
+        if number(&seconds)? == 0.0 {
+            w.waits.remove(&key);
+            return Ok(());
+        }
+        let end = w.tick + ticks("effect", &seconds)?;
+        if w.waits.len() >= MOST_LATER && !w.waits.contains_key(&key) {
+            return Err(format!("there are already {MOST_LATER} effects and waits: give them fewer names").into());
+        }
+        let ends = w.waits.entry(key).or_default();
+        let most = most.unwrap_or(1);
+        if !(1..=MOST_STACKS).contains(&most) {
+            return Err(format!("effect takes a number of stacks from 1 to {MOST_STACKS}, not {most}").into());
+        }
+        ends.push(end);
+        ends.sort_unstable();
+        ends.drain(..ends.len().saturating_sub(most as usize));
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("effect", move |m: Me, name: &str, seconds: Dynamic| wait(&c, m, (false, name), seconds, None));
+    let c = s.clone();
+    e.register_fn("effect", move |m: Me, name: &str, seconds: Dynamic, most: i64| {
+        wait(&c, m, (false, name), seconds, Some(most))
+    });
+    let ends = |c: &Shared, m: Me, ready: bool, name: &str| -> (usize, f64) {
+        let w = c.world.borrow();
+        let all = w.waits.get(&(w.things[m.0].id, ready, cut(name)));
+        let last = all.and_then(|all| all.last()).map_or(0, |end| end - w.tick);
+        (all.map_or(0, Vec::len), f64::from(last) / f64::from(TICKS_PER_SECOND))
+    };
+    let c = s.clone();
+    e.register_fn("ready", move |m: Me, name: &str, seconds: Dynamic| -> Res<bool> {
+        let free = ends(&c, m, true, name).0 == 0;
+        if free {
+            wait(&c, m, (true, name), seconds, None)?;
+        }
+        Ok(free)
+    });
+    let c = s.clone();
+    e.register_fn("cooldown", move |m: Me, name: &str| ends(&c, m, true, name).1);
+    let c = s.clone();
+    e.register_fn("left", move |m: Me, name: &str| ends(&c, m, false, name).1);
+    let c = s.clone();
+    e.register_fn("stacks", move |m: Me, name: &str| ends(&c, m, false, name).0 as i64);
     let tell = |c: &Shared, to: Me, rule: &str, with: Option<Value>| -> Res<()> {
         let mut w = c.world.borrow_mut();
         if w.told.len() >= MOST_LATER {
@@ -1004,7 +1194,7 @@ pub struct Rules {
     ast: AST,
     shared: Rc<Shared>,
     /// For each kind, the names of the rules it has, in the order of `EVENTS`.
-    hooks: Vec<[Option<String>; 3]>,
+    hooks: Vec<[Option<String>; EVENTS.len()]>,
     /// For each kind, which field says what it does now, and the names of its rules for that.
     states: Vec<(usize, Vec<String>)>,
 }
@@ -1024,15 +1214,17 @@ impl Rules {
             };
             vec![line(e.position(), format!("{}{hint}", e.err_type()))]
         })?;
-        let (mistakes, states) =
-            Reading { game: &shared.game, functions: functions(&ast), used: Vec::new(), out: Vec::new(), maps: self::maps(&ast) }
-                .rules(&ast);
+        let (mistakes, states) = Reading::new(&shared.game, functions(&ast), &ast).rules(&ast);
         if !mistakes.is_empty() {
             return Err(mistakes);
         }
         let names = functions(&ast);
-        let hook = |kind: &str, event: &str| Some(format!("{kind}_{event}")).filter(|n| names.contains_key(n));
-        let hooks = shared.game.kind_names().map(|k| [0, 1, 2].map(|e| hook(k, EVENTS[e]))).collect();
+        let hook = |kind: &str, event: usize| {
+            let name = format!("{kind}_{}", EVENTS[event]);
+            let fits = names.get(&name).is_some_and(|n| event < 3 || n.contains(&form(event).0));
+            fits.then_some(name)
+        };
+        let hooks = shared.game.kind_names().map(|k| std::array::from_fn(|e| hook(k, e))).collect();
         Ok(Self { engine, ast, shared: shared.clone(), hooks, states })
     }
 
@@ -1066,6 +1258,13 @@ impl Rules {
         self.hooks[kind][event].as_ref().map_or(Ok(()), |name| self.run(name, me, other.map(|o| Dynamic::from(Me(o)))))
     }
 
+    /// Runs the rule for the beginning of a touch, if the thing's kind has it.
+    pub fn hit(&self, me: usize, other: usize, speed: f32) -> Result<(), String> {
+        let kind = self.shared.world.borrow().things[me].kind;
+        let with = [Dynamic::from(Me(other)), f64::from(speed).into()];
+        self.hooks[kind][HIT].as_ref().map_or(Ok(()), |name| self.run(name, me, with))
+    }
+
     /// Runs what `after` put off.
     pub fn later(&self, me: usize, rule: &str) -> Result<(), String> {
         let name = format!("{}_{rule}", self.shared.game.kinds[self.shared.world.borrow().things[me].kind].name);
@@ -1086,7 +1285,7 @@ impl Rules {
         let name = format!("{}_{rule}", self.shared.game.kinds[self.shared.world.borrow().things[me].kind].name);
         let counts: Vec<usize> = self.ast.iter_fn_def().filter(|f| f.name == name.as_str()).map(|f| f.params.len()).collect();
         // Who made that noise is gone for good.
-        if counts.is_empty() || EVENTS.contains(&rule) && with.as_ref().is_some_and(Dynamic::is_unit) {
+        if counts.is_empty() || EVENTS[..5].contains(&rule) && with.as_ref().is_some_and(Dynamic::is_unit) {
             return Ok(());
         }
         if !counts.contains(&(2 + usize::from(with.is_some()))) {
@@ -1096,14 +1295,13 @@ impl Rules {
         self.run(&name, me, with)
     }
 
-    fn run(&self, name: &str, me: usize, with: Option<Dynamic>) -> Result<(), String> {
+    fn run(&self, name: &str, me: usize, with: impl IntoIterator<Item = Dynamic>) -> Result<(), String> {
+        let with: Vec<Dynamic> = with.into_iter().collect();
         let options = CallFnOptions::new().eval_ast(false);
         let scope = &mut Scope::new();
         let before = self.shared.steps.get();
-        let result = match with.clone() {
-            Some(with) => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me), with)),
-            None => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me))),
-        };
+        let args: Vec<Dynamic> = [Dynamic::from(G), Dynamic::from(Me(me))].into_iter().chain(with.iter().cloned()).collect();
+        let result = self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, args);
         self.shared.steps.set(self.shared.steps.get() + self.shared.call.replace(0));
         if let Some(costs) = &mut *self.shared.costs.borrow_mut() {
             let (c, tick) = (costs.entry(name.to_string()).or_default(), self.shared.world.borrow().tick);
@@ -1120,7 +1318,7 @@ impl Rules {
                 format!("{} at {}", self.shared.game.kinds[t.kind].name, crate::describe::point(t.at))
             };
             // Not where it is, or one that moves would seem to be another one on each tick.
-            with.as_ref().map_or_else(|| name.to_string(), |v| format!("{name} with {}", show(v)))
+            with.first().map_or_else(|| name.to_string(), |v| format!("{name} with {}", show(v)))
         });
         result.map(drop).map_err(|e| {
             let (at, text) = explain(*e);
@@ -1169,15 +1367,17 @@ impl Rules {
             }
             e => format!("`{text}`: {e}"),
         })?;
-        let mut reading =
-            Reading { game: &self.shared.game, functions: HashMap::new(), used: Vec::new(), out: Vec::new(), maps: maps(&ast) };
+        let mut reading = Reading::new(&self.shared.game, HashMap::new(), &ast);
         let roles =
             self.shared.game.kind_names().map(|k| (k.to_string(), Role::Kind(self.shared.game.kind(k).unwrap_or(0)))).collect();
         ast.statements().iter().for_each(|s| reading.walk(s, &roles));
         for name in reading.used.iter().filter(|u| {
             CALLS.iter().any(|c| c.0 == *u)
-                && !["count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around"]
-                    .contains(&u.as_str())
+                && ![
+                    "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around",
+                    "tables", "left", "stacks", "cooldown", "slot", "sweep",
+                ]
+                .contains(&u.as_str())
         }) {
             reading.out.push(format!("{name}() is for rules, a question can only look"));
         }
@@ -1301,12 +1501,24 @@ enum Names {
     Move,
     /// What follows the kind in the name of a rule, which takes this.
     Rule(&'static str),
+    /// What this function began somewhere.
+    Wait(&'static str),
     Any,
 }
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 53] = [
+const CALLS: [(&str, &str, &[Names]); 63] = [
+    ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
+    ("save", "save(\"one\")", &[Any]),
+    ("load", "load(\"one\")", &[Any]),
+    ("slot", "slot(\"one\")", &[Any]),
+    ("ready", "ready(me, \"dash\", 2)", &[Any, Any, Any]),
+    ("cooldown", "cooldown(me, \"dash\")", &[Any, Names::Wait("ready")]),
+    ("effect", "effect(me, \"slow\", 3) or effect(me, \"poison\", 3, 5)", &[Any, Any, Any, Any]),
+    ("left", "left(me, \"slow\")", &[Any, Names::Wait("effect")]),
+    ("stacks", "stacks(me, \"poison\")", &[Any, Names::Wait("effect")]),
+    ("tables", "tables().swords.iron", &[]),
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1392,6 +1604,15 @@ fn maps(ast: &AST) -> bool {
     found
 }
 
+/// How many values the rule for an event takes, and how it is written.
+fn form(event: usize) -> (usize, &'static str) {
+    match event {
+        0 | 1 => (2, "(g, me)"),
+        HIT => (4, "(g, me, other, speed)"),
+        _ => (3, "(g, me, other)"),
+    }
+}
+
 /// Function names, each with the parameter counts it is defined with. Unnamed inline functions are left out.
 fn functions(ast: &AST) -> HashMap<String, Vec<usize>> {
     let mut out: HashMap<String, Vec<usize>> = HashMap::new();
@@ -1416,11 +1637,20 @@ struct Reading<'a> {
     functions: HashMap<String, Vec<usize>>,
     used: Vec<String>,
     out: Vec<String>,
+    /// Names of effects and waits that are asked for, and what begins them.
+    waits: Vec<(&'static str, String, Position)>,
+    /// What they are called where they begin. None: that is worked out there.
+    begun: Vec<(String, Option<String>)>,
     /// Whether the rules make maps, `#{ ... }`.
     maps: bool,
 }
 
-impl Reading<'_> {
+impl<'a> Reading<'a> {
+    fn new(game: &'a Game, functions: HashMap<String, Vec<usize>>, ast: &AST) -> Self {
+        let maps = maps(ast) || game.maps();
+        Self { game, functions, used: Vec::new(), out: Vec::new(), waits: Vec::new(), begun: Vec::new(), maps }
+    }
+
     /// The mistakes, and for each kind what it does in its states.
     fn rules(mut self, ast: &AST) -> (Vec<String>, Vec<(usize, Vec<String>)>) {
         if let Some(s) = ast.statements().iter().find(|s| !matches!(s, Stmt::Noop(_))) {
@@ -1432,14 +1662,14 @@ impl Reading<'_> {
             let hook =
                 f.name.rsplit_once('_').and_then(|(k, e)| Some((self.game.kind(k)?, EVENTS.iter().position(|x| *x == e)?)));
             // Other functions could already have the names of these.
-            let hook = hook.filter(|h| h.1 < 3 || f.params.len() == 3);
+            let hook = hook.filter(|h| h.1 < 3 || f.params.len() == form(h.1).0);
             let rhai::ScriptFuncPayload::Statements(body) = &f.body;
             if let Some((kind, event)) = hook {
-                let form = if event < 2 { "(g, me)" } else { "(g, me, other)" };
-                if f.params.len() != 2 + usize::from(event >= 2) {
+                let (many, form) = form(event);
+                if f.params.len() != many {
                     self.out.push(line(body.position(), format!("write it as fn {}{form}", f.name)));
                 }
-                if (2..4).contains(&event) && self.game.kinds[kind].body == Body::None {
+                if matches!(event, 2 | 3 | HIT | LEAVE) && self.game.kinds[kind].body == Body::None {
                     self.out.push(line(
                         body.position(),
                         format!("{} never runs: the body of {} is \"none\"", f.name, self.game.kinds[kind].name),
@@ -1493,12 +1723,18 @@ impl Reading<'_> {
             // A helper that is not used yet is fine. One that was meant to be a rule is not.
             let text = unknown("rule", &name, hooks.iter().map(String::as_str));
             let meant = text.contains("did you mean")
-                || EVENTS.iter().any(|e| name.ends_with(&format!("_{e}")))
+                || EVENTS[..5].iter().any(|e| name.ends_with(&format!("_{e}")))
                 || self.game.kind_names().any(|k| name.starts_with(&format!("{k}_")));
             if meant && !self.used.contains(&name) {
                 let wrong = format!("nothing ever calls {name}: {text}");
-                let form = format!("write it as fn {name}(g, me, other)");
+                let form = format!("write it as fn {name}{}", form(if name.ends_with("_hit") { HIT } else { LEAVE }).1);
                 self.out.push(line(at, if hooks.contains(&name) { form } else { wrong }));
+            }
+        }
+        for (by, name, at) in std::mem::take(&mut self.waits) {
+            let all: Option<Vec<&str>> = self.begun.iter().filter(|b| b.0 == by).map(|b| b.1.as_deref()).collect();
+            if let Some(all) = all.filter(|all| !all.contains(&name.as_str())) {
+                self.out.push(line(at, format!("no {by}(...) begins this: {}", unknown("name", &name, all))));
             }
         }
         // Rhai keeps functions in no fixed order, so sort by line.
@@ -1553,6 +1789,9 @@ impl Reading<'_> {
                 Some(ASTNode::Expr(Expr::Variable(v, _, _))) if self.functions.contains_key(v.1.as_str()) => {
                     self.used.push(v.1.to_string());
                 }
+                Some(ASTNode::Expr(Expr::Dot(pair, _, _))) if matches!(&pair.lhs, Expr::FnCall(c, _) if c.name == "tables") => {
+                    self.rows(&pair.rhs, &self.game.tables);
+                }
                 Some(ASTNode::Expr(Expr::Dot(pair, _, _))) => {
                     if let (Some(owner), Some((name, at))) = (self.owner(&pair.lhs, roles), property(&pair.rhs)) {
                         self.property(owner, name, at);
@@ -1562,6 +1801,17 @@ impl Reading<'_> {
             }
             true
         });
+    }
+
+    /// What is written after `tables()`, as far as that is names.
+    fn rows(&mut self, e: &Expr, all: &Table) {
+        let (first, rest) = if let Expr::Dot(pair, _, _) = e { (&pair.lhs, Some(&pair.rhs)) } else { (e, None) };
+        let Some((name, at)) = property(first) else { return };
+        match (all.get(name), rest) {
+            (None, _) => self.out.push(line(at, no_row(all, name))),
+            (Some(Value::Map(all)), Some(rest)) if matches!(first, Expr::Property(..)) => self.rows(rest, all),
+            _ => {}
+        }
     }
 
     /// What is left of a dot: a known thing, or `None` inside when it could be anything. `None` when it is itself a property.
@@ -1652,12 +1902,13 @@ impl Reading<'_> {
             return;
         };
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
-        let shorter = ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell"]
-            .contains(&name)
-            && given + 1 == args.len()
-            || ["join", "route"].contains(&name) && given == 3
-            || name == "shot" && [0, 1, 7].contains(&given)
-            || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
+        let shorter =
+            ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell", "effect"]
+                .contains(&name)
+                && given + 1 == args.len()
+                || ["join", "route"].contains(&name) && given == 3
+                || name == "shot" && [0, 1, 7].contains(&given)
+                || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.
         if args.len() != given && !shorter && !(name == "push" && given == 2) {
             // Lists have their own `remove` and `all`, which take more.
@@ -1665,6 +1916,16 @@ impl Reading<'_> {
                 self.out.push(line(at, format!("{name} takes {} values, not {given}: write {form}", args.len())));
             }
             return;
+        }
+        if matches!(name, "save" | "load" | "slot") && self.game.saved.is_empty() {
+            self.out.push(line(
+                at,
+                format!("{name}() is for the fields that \"saved\" in game.json names, like \"saved\": [\"coins\"]"),
+            ));
+        }
+        if let ("ready" | "effect", Some(arg)) = (name, call.args.get(1 - receiver)) {
+            let text = if let Expr::StringConstant(text, _) = arg { Some(text.to_string()) } else { None };
+            self.begun.push((name.to_string(), text));
         }
         for (names, arg) in args[receiver..].iter().zip(&call.args) {
             if let Expr::StringConstant(text, at) = arg {
@@ -1695,6 +1956,7 @@ impl Reading<'_> {
                 self.used.extend(all);
                 return;
             }
+            Names::Wait(by) => return self.waits.push((by, text.to_string(), at)),
             Level => ("level", g.levels.iter().map(|l| l.0.as_str()).collect()),
         };
         if !known.contains(&text) {

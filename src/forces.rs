@@ -18,7 +18,7 @@ const TRAVEL: f32 = 0.3;
 #[derive(Clone, Debug)]
 pub struct Car {
     id: u32,
-    wheels: [u32; 4],
+    wheels: Vec<u32>,
     drive: DynamicRayCastVehicleController,
 }
 
@@ -39,7 +39,7 @@ pub(crate) fn along(speed: Vector, flow: Vector, gravity: f32) -> Vector {
 }
 
 impl World {
-    /// Puts four wheels under a new thing.
+    /// Puts wheels under a new thing.
     pub fn add_wheels(&mut self, game: &Game, shapes: &Shapes, i: usize) -> Result<(), String> {
         let t = &self.things[i];
         let (Some(w), Some(body), at, turn, id) = (&game.kinds[t.kind].wheels, t.body, t.at, t.turn, t.id) else { return Ok(()) };
@@ -47,7 +47,7 @@ impl World {
         drive.index_forward_axis = 2;
         // Per kilogram, as the vehicle code multiplies by the weight. It settles where the wheels were put.
         let low = TRAVEL * 0.4;
-        let stiff = game.pull(t.kind).max(1.0) / 4.0 / low;
+        let stiff = game.pull(t.kind).max(1.0) / w.places.len() as f32 / low;
         let tuning = WheelTuning {
             suspension_stiffness: stiff,
             suspension_compression: stiff.sqrt() * 0.6,
@@ -57,15 +57,14 @@ impl World {
             friction_slip: 1.6 * w.grip,
             max_suspension_force: f32::MAX,
         };
-        let mut wheels = [0; 4];
-        for (n, (x, z)) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].into_iter().enumerate() {
-            let place = Vector::new(w.at[0] * x, w.at[1], w.at[2] * z);
+        let mut wheels = Vec::new();
+        for place in w.places.iter().map(|p| Vector::from(*p)) {
             let top = place + Vector::Y * (TRAVEL - low);
             drive.add_wheel(top, -Vector::Y, -Vector::X, TRAVEL, w.radius, &tuning);
             let world = Pose::from_parts(at.into(), Rotation::from_rotation_y(turn.to_radians())) * place;
             let fields = game.kinds[w.kind].fields.iter().map(|f| f.1.clone()).collect();
             let new = self.add(game, shapes, w.kind, world.into(), turn, fields)?;
-            wheels[n] = self.things[new].id;
+            wheels.push(self.things[new].id);
         }
         let car = Car { id, wheels, drive };
         // A sleeping car would not feel its wheels.
@@ -96,7 +95,7 @@ impl World {
             let Some(i) = self.find(car.id) else { continue };
             let t = &mut self.things[i];
             let (Some(w), Some(body)) = (&game.kinds[t.kind].wheels, t.body) else { continue };
-            let gravity = game.pull(t.kind);
+            let (kind, gravity) = (t.kind, game.pull(t.kind));
             let [gas, steer] = t.drive.take().unwrap_or([0.0; 2]);
             let p = &mut self.physics.0;
             let b = &p.bodies[body];
@@ -107,16 +106,24 @@ impl World {
             let brake = gravity.max(1.0) * if against || gas == 0.0 && speed.abs() < 1.0 { 0.9 } else { 0.25 };
             // At a high speed the same turn would throw it over.
             let most = 0.6 / (1.0 + speed.abs() / 14.0);
+            let many = w.places.len() as f32;
             for (n, wheel) in car.drive.wheels_mut().iter_mut().enumerate() {
-                wheel.engine_force = pull * mass / 4.0;
-                wheel.brake = if pull == 0.0 { brake * mass * DT / 4.0 } else { 0.0 };
-                if n < 2 {
+                wheel.engine_force = pull * mass / many;
+                wheel.brake = if pull == 0.0 { brake * mass * DT / many } else { 0.0 };
+                if w.places[n][2] == w.places[0][2] {
                     wheel.steering += (steer * most - wheel.steering).clamp(-0.06, 0.06);
                 }
             }
-            let own = QueryFilter::default().exclude_rigid_body(body).exclude_sensors();
+            let own = QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(game.kinds[kind].layer);
             let (ask, bodies) = (p.narrow_phase.query_dispatcher(), &mut p.bodies);
             car.drive.update_vehicle(DT, p.broad_phase.as_query_pipeline_mut(ask, bodies, &mut p.colliders, own));
+            if w.places[0][0] == 0.0 {
+                // Who rides it keeps it upright.
+                let b = &mut p.bodies[body];
+                let (ahead, side) = (*b.rotation() * Vector::Z, *b.rotation() * Vector::X);
+                let roll = ahead * (-10.0 * side.y - b.angvel().dot(ahead));
+                b.set_angvel(b.angvel() + roll, true);
+            }
             // Parked: brakes only see the speed that gravity already gave it, so a car would creep down every slope.
             let on_ground = car.drive.wheels().iter().filter(|w| w.raycast_info().is_in_contact).count();
             if gas == 0.0 && speed.abs() < 0.5 && on_ground > 1 {
@@ -138,8 +145,8 @@ impl World {
         for car in std::mem::take(&mut self.cars) {
             if let Some(b) = self.physics.0.bodies.get(car.drive.chassis) {
                 let pose = *b.position();
-                for (wheel, id) in car.drive.wheels().iter().zip(car.wheels) {
-                    let Some(i) = self.find(id) else { continue };
+                for (wheel, id) in car.drive.wheels().iter().zip(&car.wheels) {
+                    let Some(i) = self.find(*id) else { continue };
                     let down = wheel.chassis_connection_point_cs - Vector::Y * wheel.raycast_info().suspension_length;
                     // The cylinder that a wheel is lies on its side.
                     let turned = Rotation::from_rotation_y(wheel.steering)
@@ -437,7 +444,7 @@ impl World {
     /// Everything closer than `radius`. What is loose flies off, the faster the closer it is.
     pub fn blast(&mut self, game: &Game, i: usize, radius: f32, speed: f32) -> Vec<usize> {
         let from = Vector::from(self.things[i].at);
-        let solid = |t: &Thing| game.kinds[t.kind].shape.is_some() && game.kinds[t.kind].land.is_none();
+        let solid = |t: &Thing| game.kinds[t.kind].has_shape() && game.kinds[t.kind].land.is_none();
         let all = self.around(game, i, radius, solid);
         for n in &all {
             if !matches!(game.kinds[self.things[*n].kind].body, Body::Dynamic | Body::Soft) {

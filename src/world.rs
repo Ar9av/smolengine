@@ -15,6 +15,7 @@ use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::Aabb;
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
+use rapier3d::prelude::{Group as Layer, InteractionGroups};
 use serde_json::{Map, Value as Json};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -31,7 +32,11 @@ pub enum Value {
     /// Another thing, by its id.
     Thing(Option<u32>),
     List(Vec<Value>),
+    Map(Arc<Table>),
 }
+
+/// Values by their names.
+pub type Table = BTreeMap<String, Value>;
 
 impl Value {
     fn type_name(&self) -> &'static str {
@@ -41,6 +46,16 @@ impl Value {
             Self::Text(_) => "text",
             Self::Thing(_) => "a thing",
             Self::List(_) => "a list",
+            Self::Map(_) => "a map",
+        }
+    }
+
+    /// How many values it has in it, in all.
+    pub fn many(&self) -> usize {
+        match self {
+            Self::List(all) => all.iter().map(|v| 1 + v.many()).sum(),
+            Self::Map(all) => all.values().map(|v| 1 + v.many()).sum(),
+            _ => 0,
         }
     }
 
@@ -73,6 +88,9 @@ impl Display for Value {
             // Not which one: its number means nothing to anybody.
             Self::Thing(v) => write!(f, "{}", if v.is_some() { "a thing" } else { "nothing" }),
             Self::List(all) => all.iter().enumerate().try_for_each(|(i, v)| write!(f, "{}{v}", if i > 0 { ", " } else { "" })),
+            Self::Map(all) => {
+                all.iter().enumerate().try_for_each(|(i, (k, v))| write!(f, "{}{k} {v}", if i > 0 { ", " } else { "" }))
+            }
         }
     }
 }
@@ -105,6 +123,8 @@ pub type Fields = Vec<(String, Value)>;
 pub struct Kind {
     pub name: String,
     pub shape: Option<String>,
+    /// Its parts, if others touch these instead of one shape.
+    pub solid: Solid,
     /// What is drawn instead of the shape: its parts, or a model already as large as the shape.
     pub model: Option<Mesh>,
     /// Where its light is, seen from its middle, and where its beam goes. Only what has a beam can have several.
@@ -143,6 +163,8 @@ pub struct Kind {
     /// What `check` says about its model.
     pub note: Option<String>,
     pub body: Body,
+    /// What goes through what, as the physics engine wants it.
+    pub layer: InteractionGroups,
     pub bounce: f32,
     pub friction: f32,
     pub paint: Paint,
@@ -150,6 +172,11 @@ pub struct Kind {
 }
 
 impl Kind {
+    /// Whether there is something of it that others can touch.
+    pub fn has_shape(&self) -> bool {
+        self.shape.is_some() || !self.solid.is_empty()
+    }
+
     /// What is drawn.
     pub fn mesh(&self) -> Cow<'_, Mesh> {
         if let Some(soft) = &self.soft {
@@ -251,8 +278,8 @@ pub struct Look {
 pub struct Wheels {
     /// What is drawn for each.
     pub kind: usize,
-    /// The one at the front on one side. The others are across from it.
-    pub at: [f32; 3],
+    /// The front ones first. In the middle there is one on each axle, as under a bicycle, and otherwise there are two.
+    pub places: Vec<[f32; 3]>,
     pub radius: f32,
     /// The highest speed.
     pub speed: f32,
@@ -322,6 +349,8 @@ pub struct Game {
     pub wind: [f32; 3],
     pub controls: Vec<(String, Vec<String>)>,
     pub fields: Fields,
+    /// What rules read with `tables()`.
+    pub tables: Arc<Table>,
     /// Those of the fields that stay when the game is closed.
     pub saved: Vec<usize>,
     pub sounds: Vec<Sound>,
@@ -381,6 +410,17 @@ impl Game {
         self.gravity * self.kinds[kind].gravity
     }
 
+    /// Whether things of these two kinds go through each other.
+    pub fn passes(&self, a: usize, b: usize) -> bool {
+        !self.kinds[a].layer.test(self.kinds[b].layer)
+    }
+
+    /// Whether rules can come upon maps, whose keys can be any name.
+    pub fn maps(&self) -> bool {
+        let mut fields = self.kinds.iter().flat_map(|k| &k.fields).chain(&self.fields);
+        !self.tables.is_empty() || fields.any(|f| matches!(f.1, Value::Map(_)))
+    }
+
     /// Whether a control has this key.
     pub fn uses(&self, key: &str) -> bool {
         self.controls.iter().any(|c| c.1.iter().any(|k| k == key))
@@ -405,10 +445,19 @@ const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
 /// How deep files with things for a level can lie in each other.
 const DEEPEST: usize = 4;
+/// Maps in maps and lists in a field.
+pub const DEEPEST_FIELD: usize = 3;
+/// Values in all tables of a game.
+const MOST_ROWS: usize = 10_000;
+const TABLES: &str = "tables";
 /// The shape of a kind that is the water of all rivers.
 const RIVER: &str = "river";
 /// Earth that feet and wheels keep bare.
 const WORN: u32 = 0x8a7350;
+/// Shapes, and where they are in their thing.
+type Solid = Vec<(Pose, String)>;
+/// Parts of a kind that others touch.
+const MOST_SOLID: usize = 100;
 /// Lamps of one thing with a beam.
 const MOST_LAMPS: usize = 8;
 /// How many kinds of plants can grow on wide hills.
@@ -417,7 +466,7 @@ const MOST_SOWN: usize = 100;
 fn crowded(kinds: &[Kind], dense: &[(f32, f32, usize)]) -> bool {
     let wide = |k: usize| {
         let k = &kinds[k];
-        let around = sim::shape(k.shape.as_ref().filter(|_| k.body == Body::Fixed)?)?.compute_local_bounding_sphere();
+        let around = sim::solid((k.body == Body::Fixed).then_some(k)?)?.compute_local_bounding_sphere();
         Some(around.radius * 2.0)
     };
     let all: Vec<[f32; 3]> = dense.iter().filter_map(|d| Some([d.0, d.1, wide(d.2)?])).collect();
@@ -435,7 +484,7 @@ fn piled(kinds: &[Kind], places: &[Place]) -> bool {
         return false;
     }
     let solid = |k: &Kind| k.land.is_none() && !matches!(k.body, Body::None | Body::Trigger | Body::Soft);
-    let shapes: Vec<_> = kinds.iter().map(|k| solid(k).then(|| sim::shape(k.shape.as_ref()?)).flatten()).collect();
+    let shapes: Vec<_> = kinds.iter().map(|k| solid(k).then(|| sim::solid(k)).flatten()).collect();
     let boxes = places.iter().filter_map(|p| {
         let turn = Rotation::from_rotation_y(p.turn.to_radians());
         Some(shapes[p.kind].as_ref()?.compute_aabb(&Pose::from_parts(p.at.into(), turn)))
@@ -754,7 +803,7 @@ impl Reader {
             }
             let Some(clip) = self.clips[&key].clone() else { continue };
             let when = moments.get(name).copied();
-            if when.is_some() && plain.iter().chain(&EVENTS).any(|n| n == name) {
+            if when.is_some() && plain.iter().chain(&EVENTS[..5]).any(|n| n == name) {
                 self.say(&format!("{at}.{name}"), "cannot have \"at\": give the movement that act() plays a name of its own");
             }
             let seconds = self.number(&format!("{at}.{name}.at"), when, 0.0, 0.0, clip.seconds);
@@ -833,10 +882,10 @@ impl Reader {
     }
 
     /// Many shapes as one, and where its light is: in the first part that glows, and then in the copies of it.
-    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> (Parts, Vec<[[f32; 3]; 2]>) {
+    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> (Parts, Vec<[[f32; 3]; 2]>, Solid) {
         const KNOWN: [&str; 11] =
             ["shape", "at", "turn", "color", "glow", "pattern", "texture", "rough", "metal", "copies", "step"];
-        let ([mut all, mut near], mut far, mut lamps) = <([Mesh; 2], [Mesh; 3], Vec<_>)>::default();
+        let ([mut all, mut near], mut far, mut lamps, mut solid) = <([Mesh; 2], [Mesh; 3], Vec<_>, Vec<_>)>::default();
         let list = self.list(at, Some(v));
         let dark = list.iter().any(|v| v.get("glow").is_some_and(|g| g.as_f64() == Some(0.0)));
         for (i, v) in list.iter().enumerate() {
@@ -870,12 +919,16 @@ impl Reader {
                         let place = [0, 1, 2].map(|a| place[a] + step[a] * n as f32);
                         lamps.extend((shines && n < MOST_LAMPS).then_some([place, (turn * Vector::Z).into()]));
                         let pose = Pose::from_parts(place.into(), turn);
+                        // One more than there can be is enough to say so.
+                        if !text.starts_with("ring") && solid.len() <= MOST_SOLID {
+                            solid.push((pose, text.to_string()));
+                        }
                         all.add(&mesh, &pose, color);
                         far.iter_mut().zip(&rough).for_each(|(f, r)| f.add(r, &pose, color));
                         near.add(&fine, &pose, color);
                         // It is said where these are counted. More would only fill the memory.
                         if self.corners + near.vertices.len() > MOST_CORNERS {
-                            return (([all, near], far), lamps);
+                            return (([all, near], far), lamps, solid);
                         }
                     }
                 }
@@ -884,7 +937,7 @@ impl Reader {
         if list.is_empty() {
             self.say(at, "needs at least one part, like { \"shape\": \"box 1 1 1\", \"at\": [0, 1, 0] }");
         }
-        (([all, near], far), lamps)
+        (([all, near], far), lamps, solid)
     }
 
     fn one_of(&mut self, at: &str, what: &str, v: Option<&Json>, known: &[&str]) {
@@ -924,19 +977,38 @@ impl Reader {
             }
             Json::Number(n) => n.as_i64().map_or_else(|| Value::Float(n.as_f64().unwrap_or(0.0)), Value::Int),
             Json::Null => Value::Thing(None),
-            Json::Array(all) if all.len() <= LONGEST_LIST && !all.iter().any(|v| v.is_array() || v.is_object()) => {
-                Value::List(all.iter().map(|v| self.value(at, v)).collect())
-            }
-            _ => {
+            _ => self.deep(at, v, DEEPEST_FIELD, &mut { LONGEST_LIST }).unwrap_or_else(|| {
                 self.say(
                     at,
                     format!(
-                        "a field holds a number, text, true or false, null (for a thing), or a list of up to {LONGEST_LIST} of them"
+                        "a field holds a number, text, true or false, null (for a thing), or a list or a map of up to {LONGEST_LIST} \
+                         of them, in all and {DEEPEST_FIELD} deep, and no list directly in a list"
                     ),
                 );
                 Value::Int(0)
-            }
+            }),
         }
+    }
+
+    /// A list or a map with what is in it, unless it is deeper than this, or has more values than there is room for.
+    fn deep(&mut self, at: &str, v: &Json, deep: usize, room: &mut usize) -> Option<Value> {
+        let many = v.as_array().map(Vec::len).or(v.as_object().map(Map::len));
+        *room = room.checked_sub(many.unwrap_or(0))?;
+        let inside = if many.is_some() { deep.checked_sub(1)? } else { deep };
+        Some(match v {
+            Json::Array(all) if at == TABLES || !all.iter().any(Json::is_array) => {
+                Value::List(all.iter().map(|v| self.deep(at, v, inside, room)).collect::<Option<_>>()?)
+            }
+            Json::Array(_) => return None,
+            Json::Object(all) => {
+                let mut one = |(name, v): (&String, &Json)| {
+                    self.short(at, name);
+                    Some((name.clone(), self.deep(at, v, inside, room)?))
+                };
+                Value::Map(Arc::new(all.iter().map(&mut one).collect::<Option<_>>()?))
+            }
+            v => self.value(at, v),
+        })
     }
 
     fn fields(&mut self, at: &str, v: Option<&Json>, taken: &[&str]) -> Fields {
@@ -954,7 +1026,7 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 15] = [
+        const KNOWN: [&str; 16] = [
             "smolengine",
             "name",
             "gravity",
@@ -962,6 +1034,7 @@ impl Reader {
             "controls",
             "game",
             "saved",
+            "tables",
             "sounds",
             "look",
             "budget",
@@ -1004,6 +1077,16 @@ impl Reader {
         }
 
         let fields = self.fields("game", get("game"), &["won", "lost"]);
+        let tables = get(TABLES).map(|v| self.deep(TABLES, v, 8, &mut { MOST_ROWS }));
+        let tables = match tables {
+            None => Arc::default(),
+            Some(Some(Value::Map(all))) => all,
+            _ => {
+                let says = "must be { ... }, like { \"swords\": { \"iron\": { \"damage\": 5 } } }, 8 deep and with up to";
+                self.say(TABLES, format!("{says} {MOST_ROWS} values in all"));
+                Arc::default()
+            }
+        };
         let mut saved = Vec::new();
         for v in self.list("saved", get("saved")) {
             let name = self.text("saved", Some(v));
@@ -1074,6 +1157,7 @@ impl Reader {
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("wheels").is_some()) {
             kinds[i].wheels = self.wheels(&format!("kinds.{name}.wheels"), &v["wheels"], &kinds);
         }
+        self.passes(&members, &mut kinds);
         for i in 0..kinds.len() {
             if kinds[i].shape.as_ref().is_none_or(|s| s != RIVER) {
                 continue;
@@ -1191,6 +1275,7 @@ impl Reader {
             wind: self.numbers("wind", get("wind"), [0.0; 3], "[x, y, z], how fast the wind blows each way, like [6, 0, 2]"),
             controls,
             fields,
+            tables,
             saved,
             sounds,
             waves,
@@ -1291,10 +1376,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 35] = [
+        const KNOWN: [&str; 37] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn",
+            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1305,7 +1390,8 @@ impl Reader {
         if v.get("shape").is_some_and(|s| !s.is_string()) {
             self.say(&format!("{at}.shape"), "must be text, like \"box 1 1 1\"");
         }
-        let shape = v.get("shape").filter(|s| s.is_string()).map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
+        let mut solid = Vec::new();
+        let mut shape = v.get("shape").filter(|s| s.is_string()).map(|s| self.text(&format!("{at}.shape"), Some(s)).to_string());
         if let Some(Err(e)) = shape.as_ref().filter(|s| !s.is_empty() && *s != RIVER).map(|s| mesh::parse(s)) {
             self.say(&format!("{at}.shape"), e);
         }
@@ -1352,12 +1438,33 @@ impl Reader {
             }
         }
         if let Some(parts) = v.get("parts") {
-            let (([mesh, near], rough), at_lamps) = self.parts(&format!("{at}.parts"), parts, skin, load);
+            let (([mesh, near], rough), at_lamps, all) = self.parts(&format!("{at}.parts"), parts, skin, load);
             fine = Some(near).filter(|m| *m != mesh);
             (model, far, lamps) = (Some(mesh), Some(rough), at_lamps);
+            solid = all;
             if v.get("model").is_some() {
                 self.say(&at, "has parts and a model, and only one can be drawn");
             }
+        }
+        let at_solid = format!("{at}.solid");
+        match v.get("solid") {
+            Some(Json::Bool(true)) if solid.is_empty() => {
+                self.say(&at_solid, "needs \"parts\" that can be touched; a ring is only drawn")
+            }
+            Some(Json::Bool(true)) if solid.iter().any(|(_, part)| sim::shape(part).is_none()) => {
+                self.say(&at_solid, "has a part that is too thin or too small to be touched");
+            }
+            Some(Json::Bool(true)) if solid.len() > MOST_SOLID => {
+                self.say(
+                    &at_solid,
+                    format!("can have up to {MOST_SOLID} parts, with their copies: put small ones into a kind of their own"),
+                );
+                solid.clear();
+            }
+            // The parts say it all.
+            Some(Json::Bool(true)) => shape = None,
+            Some(Json::Bool(false)) | None => solid.clear(),
+            _ => self.say(&at_solid, "must be true or false: whether others touch its parts, and not its shape"),
         }
         if let Some(path) = v.get("model") {
             let (kind, at) = (at.clone(), format!("{at}.model"));
@@ -1429,7 +1536,10 @@ impl Reader {
             (Some(s), Some(b)) if s.starts_with("hills") && b != "fixed" => {
                 self.say(&at, "hills never move: their body must be \"fixed\"")
             }
-            (None, Some(b)) if b != "none" => self.say(&at, "a body needs a \"shape\", like \"box 1 1 1\""),
+            (None, b) if !solid.is_empty() && b.is_none_or(|b| ["none", "soft", "character"].iter().any(|w| b == w)) => {
+                self.say(&at_solid, "needs the body \"fixed\", \"moving\", \"dynamic\" or \"trigger\"");
+            }
+            (None, Some(b)) if b != "none" && solid.is_empty() => self.say(&at, "a body needs a \"shape\", like \"box 1 1 1\""),
             _ => {}
         }
         let ground = shape.as_ref().is_some_and(|s| ["hills", "box", "plane"].iter().any(|g| s.starts_with(g)));
@@ -1505,6 +1615,7 @@ impl Reader {
             },
             wheels: None,
             shape,
+            solid,
             model,
             far,
             fine,
@@ -1516,10 +1627,40 @@ impl Reader {
             beam,
             skin,
             body: body.unwrap_or(Body::None),
+            layer: InteractionGroups::all(),
             bounce,
             friction,
             paint,
             fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
+        }
+    }
+
+    /// Which kinds go through each other. Each one that is named gets a layer of its own.
+    fn passes(&mut self, members: &[(&str, &Json)], kinds: &mut [Kind]) {
+        const MOST: usize = 31;
+        let mut named = Vec::new();
+        for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("passes").is_some()) {
+            let at = format!("kinds.{name}.passes");
+            if matches!(kinds[i].body, Body::None | Body::Trigger) {
+                self.say(&at, "needs a solid body: everything goes through \"none\" and \"trigger\"");
+            }
+            for v in self.list(&at, v.get("passes")) {
+                let other = self.text(&at, Some(v));
+                let Some(k) = kinds.iter().position(|k| k.name == other) else {
+                    self.say(&at, unknown("kind", other, kinds.iter().map(|k| k.name.as_str())));
+                    continue;
+                };
+                if !named.contains(&k) {
+                    named.push(k);
+                }
+                let layer = named.iter().position(|n| *n == k).unwrap_or(0);
+                if layer >= MOST {
+                    return self.say(&at, format!("all lists \"passes\" together can name up to {MOST} kinds"));
+                }
+                let layer = Layer::from_bits_truncate(1 << layer);
+                kinds[k].layer.memberships = layer;
+                kinds[i].layer.filter -= layer;
+            }
         }
     }
 
@@ -1575,7 +1716,7 @@ impl Reader {
     }
 
     fn wheels(&mut self, at: &str, v: &Json, kinds: &[Kind]) -> Option<Wheels> {
-        self.object(at, Some(v), &["kind", "at", "speed", "grip"]);
+        self.object(at, Some(v), &["kind", "at", "axles", "speed", "grip"]);
         let name = self.text(&format!("{at}.kind"), v.get("kind")).to_string();
         let Some(kind) = kinds.iter().position(|k| k.name == name) else {
             self.say(&format!("{at}.kind"), unknown("kind", &name, kinds.iter().map(|k| k.name.as_str())));
@@ -1585,9 +1726,25 @@ impl Reader {
         if radius.is_none() {
             self.say(&format!("{at}.kind"), format!("{name} must have a \"cylinder\" as its shape and the body \"none\""));
         }
+        let [x, y, z] = self.position(&format!("{at}.at"), v.get("at"));
+        let axles: Vec<f32> = match v.get("axles").map(|a| (a, a.as_array())) {
+            None => vec![-z],
+            Some((_, Some(all)))
+                if (1..4).contains(&all.len())
+                    && all.iter().all(|a| a.as_f64().is_some_and(|a| a < z.into() && a.abs() <= FAR.into())) =>
+            {
+                all.iter().filter_map(Json::as_f64).map(|a| a as f32).collect()
+            }
+            _ => {
+                let says = "must be 1 to 3 numbers: how far before the middle each other axle is, like [-1, -2], and all behind the front one";
+                self.say(&format!("{at}.axles"), says);
+                Vec::new()
+            }
+        };
+        let sides: &[f32] = if x == 0.0 { &[0.0] } else { &[-1.0, 1.0] };
         Some(Wheels {
             kind,
-            at: self.position(&format!("{at}.at"), v.get("at")),
+            places: [z].iter().chain(&axles).flat_map(|z| sides.iter().map(move |side| [x * side, y, *z])).collect(),
             radius: radius?,
             speed: self.number(&format!("{at}.speed"), v.get("speed"), 25.0, 1.0, 200.0),
             grip: self.number(&format!("{at}.grip"), v.get("grip"), 1.0, 0.1, 5.0),

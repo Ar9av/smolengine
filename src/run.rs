@@ -425,7 +425,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         r.notes.push("lost within the first second: does the player start in danger?".into());
     }
     if !game.saved.is_empty() {
-        let kept = crate::saved::text(game, &w.game);
+        let kept = crate::saved::all(game, &w.game, &w.slots);
         let long = kept.len() > crate::saved::LONGEST;
         r.notes.push(if long {
             format!("nothing is kept: {} bytes are too many, up to {} can be", kept.len(), crate::saved::LONGEST)

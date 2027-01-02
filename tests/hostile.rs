@@ -347,6 +347,159 @@ fn the_worst_roads_are_refused_or_cost_little() {
     assert!(said.contains(r#"brook must stand where its hills are: "at": [0, 4, 0]"#), "{said}");
 }
 
+/// Layers for more kinds than there can be, and a crowd in which every touch begins and ends with something new.
+#[test]
+fn touches_and_layers_stay_within_their_limits() {
+    let kinds = |many: usize| {
+        let names: Vec<String> = (0..many).map(|i| format!("\"k{i}\"")).collect();
+        let all = names
+            .iter()
+            .map(|n| format!(r#"{n}: {{ "shape": "sphere .5", "body": "dynamic", "passes": [{}] }}"#, names.join(",")));
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ {} }}, "levels": {{ "l": [{{ "kind": "k0", "at": [0, 0, 0] }}] }} }}"#,
+            all.collect::<Vec<_>>().join(",")
+        );
+        Game::parse(&json, "").map(|g| (0..many).all(|k| g.passes(0, k))).map_err(|e| e.join("\n"))
+    };
+    assert_eq!(kinds(31), Ok(true));
+    assert!(kinds(32).unwrap_err().contains("up to 31 kinds"));
+    let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "a": { "shape": "sphere 2", "body": "trigger" } },
+        "levels": { "l": [{ "kind": "a", "at": [0, 0, 0] }, { "kind": "a", "at": [1, 0, 0] }] } }"#;
+    let rules = r#"fn a_leave(g, me, other) { if count("a") < 60 { create("a", other.x, 0, 0); } remove(me); remove(other); create("a", 0, 0, 0); }
+        fn a_hit(g, me, other, speed) { if speed < 0 { let bad = [1][7]; } remove(other); create("a", speed * 9999, 0, 0); create("a", 0, 0, 0); }"#;
+    let sim = Sim::new(&Rc::new(Game::parse(json, rules).unwrap()), 1, 0).unwrap();
+    let start = std::time::Instant::now();
+    let end = (0..2).find_map(|_| sim.step(Keys::default()).err());
+    assert!(end.as_ref().is_none_or(|e| e.contains("without end") || e.contains("never ends")), "{end:?}");
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// Maps that are too deep, too large, or asked for without end.
+#[test]
+fn maps_and_tables_stay_within_their_limits() {
+    let open = |bag: &str, tables: &str, rule: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "game": {{ "bag": {bag} }}, "tables": {tables}, "kinds": {{ "a": {{ "body": "none" }} }},
+            "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
+        );
+        let game = Game::parse(&json, &format!("fn a_tick(g, me) {{ {rule} }}")).map(Rc::new).map_err(|e| e.join("\n"))?;
+        let sim = Sim::new(&game, 1, 0).map_err(|e| e.join("\n"))?;
+        (0..3).try_for_each(|_| sim.step(Keys::default()))
+    };
+    let start = std::time::Instant::now();
+    let (deep, many) = (format!("{}1{}", r#"{"a":"#.repeat(100), "}".repeat(100)), format!("[{}]", vec!["1"; 300].join(",")));
+    let long = format!(r#"{{ "{}": 1 }}"#, "x".repeat(2000));
+    let (most, over) =
+        (format!(r#"{{ "a": [[{}]] }}"#, vec!["1"; 9_990].join(",")), format!(r#"{{ "a": [{}] }}"#, vec!["1"; 10_000].join(",")));
+    let some = format!(r#"{{ "a": [{}] }}"#, vec!["1"; 500].join(","));
+    for (bag, tables, rule, says) in [
+        (&deep[..], "{}", "", "3 deep"),
+        (&many, "{}", "", "up to 200"),
+        (&long, "{}", "", "the limit is 1000"),
+        ("{}", &deep, "", "8 deep"),
+        ("{}", &over, "", "10000 values"),
+        ("{}", "[]", "", "must be { ... }"),
+        ("{}", "{}", "let m = #{}; for i in 0..50 { m = #{ m: m }; } g.bag = m;", "3 deep"),
+        ("{}", "{}", "let t = \"0123456789\"; for i in 0..9 { t += t; } g.bag[t] = 1; g.bag[t + 1] = 1;", "letters"),
+        ("{}", "{}", "for i in 0..200 { g.bag[`${i}`] = i; } while true { g.bag.a = 1; }", "up to 200"),
+        ("{}", "{}", "for i in 0..199 { g.bag[`${i}`] = i; } while true { g.bag.a = 1; }", "never ends"),
+        ("{}", &most, "while true { let n = tables().a.len(); }", "never ends"),
+        ("{}", &most, "while true { let n = tables().values(); }", "never ends"),
+        ("{}", &some, "while true { try { g.bag = tables(); } catch {} }", "never ends"),
+    ] {
+        let said = open(bag, tables, rule).unwrap_err();
+        assert!(said.contains(says), "{rule}: {said:.300}");
+        println!("{rule}: {:?}", start.elapsed());
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+/// Work that costs little script, on large tables, fields and slots.
+#[test]
+fn slots_and_names_are_counted() {
+    let short = (0..2_000).map(|i| format!(r#""{i}":1"#)).collect::<Vec<_>>().join(",");
+    let keys = (0..7_000).map(|i| format!(r#""a_rather_long_name_of_a_row_{i}":1"#)).collect::<Vec<_>>().join(",");
+    let fields = (0..60).map(|i| format!(r#""f{i}":[{}]"#, vec!["1000000"; 200].join(","))).collect::<Vec<_>>().join(",");
+    let names = (0..60).map(|i| format!(r#""f{i}""#)).collect::<Vec<_>>().join(",");
+    let json = format!(
+        r#"{{ "smolengine": 1, "name": "T", "game": {{ {fields} }}, "saved": [{names}], "tables": {{ "t": {{ {keys} }}, "short": {{ {short} }} }},
+        "kinds": {{ "a": {{ "body": "none" }} }}, "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
+    );
+    let start = std::time::Instant::now();
+    for rule in [
+        "while true { tables().short.keys(); }",
+        "let n = \"a_rather_long_name_of_a_rwo\"; while true { try { tables().t[n]; } catch {} }",
+        "while true { save(\"a\"); }",
+        "while true { load(\"a\"); }",
+        "while true { slot(\"a\"); }",
+        "let i = 0; while true { i += 1; ready(me, `${i}`, 9); cooldown(me, `${i}`); }",
+    ] {
+        let before = start.elapsed();
+        let sim = Sim::new(&Rc::new(Game::parse(&json, &format!("fn a_tick(g, me) {{ {rule} }}")).unwrap()), 1, 0).unwrap();
+        let said = sim.step(Keys::default()).unwrap_err();
+        assert!(said.contains("never ends") || said.contains("already 10000"), "{rule}: {said:.300}");
+        println!("{rule}: {:?}", start.elapsed() - before);
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+/// Solid parts that are large, tiny, far away or inside each other, in a heap of things that fall.
+#[test]
+fn solid_parts_stay_within_their_limits() {
+    let start = std::time::Instant::now();
+    let open = |parts: &str| {
+        let things: Vec<String> = (0..12).map(|i| format!(r#"{{ "kind": "a", "at": [{}, {}, 0] }}"#, i % 3, 2 + i)).collect();
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "a": {{ "body": "dynamic", "solid": true, "parts": [{parts}] }},
+            "floor": {{ "shape": "box 60 1 60", "body": "fixed" }} }}, "levels": {{ "l": [{{ "kind": "floor", "at": [0, -0.5, 0] }}, {}] }} }}"#,
+            things.join(",")
+        );
+        let rules = "fn a_hit(g, me, other, speed) { let p = probe(me, 0, -9, 0); } fn a_leave(g, me, other) { }";
+        let game = Game::parse(&json, rules).map(Rc::new).map_err(|e| e.join("\n"))?;
+        let sim = Sim::new(&game, 1, 0).map_err(|e| e.join("\n"))?;
+        (0..30).try_for_each(|_| sim.step(Keys::default()))?;
+        assert!(sim.world().things.iter().all(|t| t.at.iter().all(|v| v.is_finite())), "{parts}");
+        Ok::<_, String>(())
+    };
+    for parts in [
+        r#"{ "shape": "box .1 .1 .1", "copies": 100, "step": [0.05, 0, 0] }"#,
+        r#"{ "shape": "sphere .5", "copies": 100 }"#,
+        r#"{ "shape": "cone .5 1", "turn": [10, 20, 30] }, { "shape": "cylinder .01 9", "at": [0, 400, 0] }, { "shape": "capsule .2 1", "at": [0, -400, 0] }"#,
+    ] {
+        open(parts).unwrap();
+    }
+    // Sweeps of a hundred parts through things of a hundred parts, without end and as far as there are numbers.
+    let many = r#"{ "kind": "a", "at": [0, 1, 0] }, "#.repeat(300);
+    let json = format!(
+        r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "a": {{ "body": "fixed", "solid": true,
+        "parts": [{{ "shape": "sphere .3", "copies": 100, "step": [0, 0.5, 0] }}] }}, "b": {{ "body": "none" }} }},
+        "levels": {{ "l": [{many} {{ "kind": "b", "at": [0, 0, 0] }}] }} }}"#
+    );
+    for way in ["sweep(a, 5, 0, 0)", "sweep(a, 0, 1e30, 0)", "sweep(a, 1e-30, 0, 0)", "sweep(a, 999999, 999999, -999999)"] {
+        let rule = format!("fn b_tick(g, me) {{ let a = nearest(me, \"a\"); while true {{ {way}; }} }}");
+        let sim = Sim::new(&Rc::new(Game::parse(&json, &rule).unwrap()), 1, 0).unwrap();
+        let said = sim.step(Keys::default()).unwrap_err();
+        assert!(said.contains("never ends") || said.contains("too large"), "{way}: {said}");
+    }
+    // Every shape there is.
+    let all = "box 1 1 1,sphere .5,capsule .3 1,cylinder .4 1,cone .4 1,plane 1 1,cloth 1 1,sheet 1 1,dome .5,rock 1 1 1,wedge 1 1 1,roof 1 1 1,prism 6 1 .5,\
+               turned .3 0 .5 .4 .2 1.2,turned 0.1 0 0.1 0.01,box .01 .01 .01";
+    for shape in all.split(',') {
+        let said = open(&format!(r#"{{ "shape": "{shape}", "copies": 3, "step": [1, 0, 0], "turn": [20, 30, 40] }}"#));
+        assert!(said.is_ok(), "{shape}: {said:?}");
+    }
+    for parts in [
+        r#"{ "shape": "hills 9 9 9 1" }"#,
+        r#"{ "shape": "box 1 1 1", "copies": 1000000 }"#,
+        r#"{ "shape": "box 1 1 1", "at": [1e300, 0, 0] }"#,
+        r#"{ "shape": "box 0 0 0" }"#,
+        r#"{ "solid": true, "shape": "box 1 1 1" }"#,
+    ] {
+        open(parts).unwrap_err();
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
 /// Lamps and beams that are too many, too wide or nowhere.
 #[test]
 fn lamps_from_strangers_cannot_break_a_picture() {

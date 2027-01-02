@@ -46,6 +46,8 @@ struct Ground<'a> {
     world: &'a World,
     game: &'a Game,
     from: Vector,
+    /// The kind of who walks.
+    kind: usize,
     /// Half the width and the height of who walks.
     size: [f32; 2],
     cell: f32,
@@ -65,10 +67,11 @@ impl Ground<'_> {
             return *known;
         }
         let ([x, z], [wide, high]) = (self.middle(c), self.size);
-        let (world, game) = (self.world, self.game);
+        let (world, game, me) = (self.world, self.game, self.kind);
         let solid = |land: bool| {
             move |_: ColliderHandle, c: &Collider| {
-                let kind = world.find(c.user_data as u32).map(|i| &game.kinds[world.things[i].kind]);
+                let kind = world.find(c.user_data as u32).map(|i| world.things[i].kind).filter(|k| !game.passes(me, *k));
+                let kind = kind.map(|k| &game.kinds[k]);
                 kind.is_some_and(|k| matches!(k.body, Body::Fixed | Body::Moving) && (land || k.land.is_none()))
             }
         };
@@ -196,7 +199,8 @@ impl World {
         let half = area.half_extents();
         let wide = half.x.min(half.z).max(0.05);
         let cell = (wide * 2.0).clamp(0.5, 2.0);
-        let mut g = Ground { world: self, game, from: t.at.into(), size: [wide, half.y * 2.0], cell, known: BTreeMap::new() };
+        let size = [wide, half.y * 2.0];
+        let mut g = Ground { world: self, game, from: t.at.into(), kind: t.kind, size, cell, known: BTreeMap::new() };
         let to = ((goal[0] - t.at[0]) / cell, (goal[2] - t.at[2]) / cell);
         let to = (to.0.round().clamp(-1e4, 1e4) as i32, to.1.round().clamp(-1e4, 1e4) as i32);
         // In the air, or squeezed in somewhere: where it is will do.
@@ -204,7 +208,7 @@ impl World {
         let start = (0, 0, floor(ground.0));
         // The floor that it is over.
         let down = Ray::new(goal.into(), -Vector::Y);
-        let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
+        let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed().groups(game.kinds[t.kind].layer));
         let under = goal[1] - fixed.cast_ray(&down, 50.0, true).map_or(0.0, |hit| hit.1);
         // Straight steps cost 10, slanted ones 14, and the guess how far it still is counts a little more, to find a way sooner.
         let guess = |c: Cell| {

@@ -58,6 +58,8 @@ if floor != () && floor.normal.y > 0.9 { create("shadow", floor.x, floor.y, floo
 for bat in around(me, 5, "bat") { bat.hp -= 1; }
 ```
 
+`sweep(me, x, y, z)` tells the same of the whole shape of `me`: what it would bump into on this way, and after what `distance`. A ray goes through a gap that is too narrow for the thing. `let wall = sweep(me, 0, 0, 3); me.z += if wall == () { 3 } else { wall.distance - 0.01 };` is a dash that stops at walls. What it stands on or slides along is not in the way. On `hills` wider than 300 it knows the ground some 12 units around what moves.
+
 `sees(me, p)` is true when nothing solid is between them, `sees(me, p, 90)` only within 90 degrees around where `me` looks.
 
 ## Pointing with the mouse
@@ -95,7 +97,26 @@ The fields named in `saved` keep their values when the game is closed, lost or s
 
 To go on in the last level, keep its name where it is entered: `g.reached = "hall"; level("hall");`. Then something that is only in the first level goes there: `fn begin_start(g, me) { if g.reached != "" { level(g.reached); } }`.
 
-- Numbers, texts, true or false, and lists can be saved, up to 16 KB. Things cannot.
+For more than one game at a time there are slots. `save("one")` puts the fields that `saved` names into a slot, `load("one")` puts them back, and `slot("one")` is a map of what is in it, or `()`:
+
+```
+"game": { "coins": 0, "reached": "town", "x": 0.0, "z": 0.0, "one": "empty" }, "saved": ["coins", "reached", "x", "z"]
+```
+
+```
+fn player_tick(g, me) {
+  if pressed("save") { g.x = me.x; g.z = me.z; save("one"); }
+  if pressed("load") && load("one") { level(g.reached); }
+  let one = slot("one");
+  if one != () { g.one = `${one.reached}, ${one.coins} coins`; }
+}
+fn player_start(g, me) { if g.x != 0.0 { me.x = g.x; me.z = g.z; } }
+fn door_touch(g, me, other) { g.x = 0.0; g.reached = "cave"; level("cave"); }
+```
+
+- A slot holds those fields and nothing else: where things are and what was broken goes into fields too, as above. `load` is false when there is no such slot, and fields that the slot does not have stay as they are.
+- Up to 8 slots. They are kept together with the saved fields, in 16 KB for all; `save` is false when that is too little. Fields that grow after that can fill it as well, and then nothing new is kept when the game is closed, so leave room.
+- Numbers, texts, true or false, lists and maps can be saved, up to 16 KB. Things cannot.
 - Plays, `find` and links begin with nothing saved, so they give the same result for everybody. To test a later day, a play can have `"saved": { "coins": 40 }`.
 - It stays on the player's own computer: in the browser for each page, or in the folder for programs' data, under the `name` of the game. `smolengine run <folder> --fresh` forgets it.
 - With two players, both have what the host saved, and only the host keeps what they reach.
@@ -114,6 +135,29 @@ fn lift_tick(g, me) {
 - `seek(me, other, 3)` walks toward a thing at that speed on every tick, turns to it, and leaves `vy` alone. It does not go around walls.
 - `route(me, other, 3)` does: it finds a way around walls, up ramps and steps, through doors and under bridges, and never walks off a ledge. For a `character` or a `moving` thing, on every tick. `false` means there is no way, and it goes as near as it can. `route(me, x, y, z, 3)` goes to a place in the same way.
 - `toward(me.x, 5, 0.1)` gives a number that is 0.1 nearer to 5, and never past it: `g.heat = toward(g.heat, 0, 0.01);`
+
+## Maps and tables
+
+A field can hold a map, `"fields": { "bag": { "gold": 3 } }`, and `"tables"` in game.json holds what never changes:
+
+```json
+"tables": { "swords": { "wood": { "damage": 2, "cost": 0 }, "iron": { "damage": 5, "cost": 30 } }, "waves": [{ "bats": 3 }, { "bats": 5, "boss": true }] }
+```
+
+```
+fn shop_touch(g, me, other) {
+  let s = tables().swords[me.sells];
+  if other.kind != "player" || me.sells in other.bag || other.bag.gold < s.cost { return; }
+  other.bag.gold -= s.cost;
+  other.bag[me.sells] = #{ sharp: 1.0 };
+}
+fn bat_hit(g, me, other, speed) { if other.kind == "sword" { me.hp -= tables().swords[other.name].damage; } }
+```
+
+- `bag.gold` is an error when there is no gold: ask `"gold" in me.bag`, or `me.bag.get("gold")`, which is `()` then. `me.bag.remove("gold")`, `me.bag.len()`, and `for name in me.bag.keys() { ... }`, in the order of the names.
+- A field holds up to 200 values in all, maps and lists up to 3 deep, and no list directly in a list. Each look into a map costs as many script steps as it has values. `saved` keeps maps too.
+- `{bag}` on the screen shows `gold 3, iron sharp 1`.
+- `tables()` can only be read: by name, and with `keys()`, `values()`, `len()`, `get(name)` and `in`. It holds up to 10,000 values, 8 deep, lists in lists too; `keys()` only works while the names have up to 10,000 letters together. `check` finds names that are not there, as far as they are written out. To change a row, copy it into a field: `me.sword = tables().swords.iron;`.
 
 ## Remembering and waiting
 
@@ -137,6 +181,39 @@ fn guard_tick(g, me) {
 
 fn guard_turn(g, me) { me.turn += 180; }
 ```
+
+## Cooldowns and effects
+
+```
+fn player_tick(g, me) {
+  if pressed("dash") && ready(me, "dash", 2) { effect(me, "fast", 0.3); }
+  let speed = if left(me, "fast") > 0 { 15 } else if left(me, "slow") > 0 { 2 } else { 5 };
+  me.vx = (held("right") - held("left")) * speed;
+  if every(1) { me.hp -= stacks(me, "poison"); }
+  g.dash = cooldown(me, "dash");
+}
+fn snake_hit(g, me, other, speed) { if other.kind == "player" { effect(other, "poison", 4, 3); effect(other, "slow", 1); } }
+```
+
+- `ready(me, "dash", 2)` is true once, and then again when 2 seconds have gone by. Ask it last, after `pressed(...) &&`, as it begins the wait. `cooldown(me, "dash")` is how many seconds are left of that, or 0.
+- `effect(me, "slow", 3)` begins an effect, or makes the same one last 3 seconds from now, so it may be said on every tick. `left(me, "slow")` is how many seconds are left, or 0. `effect(me, "slow", 0)` ends it.
+- With a fourth number effects add up: `effect(other, "poison", 4, 3)` is one more poison of 4 seconds, up to 3 at once (100 at most). Each ends by itself; `stacks(me, "poison")` counts them, and `left` tells of the last one.
+- An effect does nothing by itself: rules ask for it, as above. To show it, copy it into a game field: `{ "bar": "dash", "of": 2 }`. What must happen when it ends goes into a rule for `after`.
+- They end with the thing and with the level. Waits and effects have names of their own, so a dash can be both.
+
+## When things meet
+
+`<kind>_touch` runs on every tick of a touch. Two more rules run once:
+
+```
+fn player_hit(g, me, other, speed) { if speed > 12 { me.hp -= 1; } }
+fn door_hit(g, me, other, speed) { me.inside += 1; }
+fn door_leave(g, me, other) { me.inside -= 1; }
+```
+
+- `hit` runs when a touch begins, for solid things and triggers. `speed` is how fast the two came together where they met, in units a second: 14 for a fall of 5 units, about 0 to 2 for a step onto the next piece of floor. The speed of something that only turns does not count. Both things can have the rule; it runs before `touch`.
+- `leave` runs when the touch ends, also because `other` was removed, which can still be asked where it was. It does not run for a thing that is gone itself, nor when a new level begins.
+- Things that stand on each other when the level begins hit in the first tick, with a speed near 0.
 
 ## Telling others, noises and states
 

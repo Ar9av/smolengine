@@ -20,7 +20,7 @@ const NEAR: u32 = 3;
 type Moments = BTreeMap<String, Vec<u32>>;
 
 fn seen_at_all(game: &Game, kind: usize) -> bool {
-    game.kinds[kind].shape.is_some()
+    game.kinds[kind].has_shape()
 }
 
 fn differ(a: &Sim, b: &Sim) -> bool {
