@@ -27,9 +27,6 @@ const STILL: f32 = 4.0;
 
 const REACH: f32 = 2000.0;
 
-/// A car adds so many things of its own behind itself.
-const WHEELS: usize = 4;
-
 const HELP: [&str; 3] = [
     "Drag: move   Shift and drag: up, down   R: turn",
     "C: copy   X: delete   N: add   Tab: add what   Z: back",
@@ -351,10 +348,15 @@ impl Editor {
         single(&self.json, &all).into_iter().map(|i| all[i].clone()).collect()
     }
 
+    /// A car adds so many things of its own behind itself.
+    fn wheels(&self, kind: usize) -> usize {
+        self.game.kinds[kind].wheels.as_ref().map_or(0, |w| w.places.len())
+    }
+
     /// Where the world has a thing of the text: the wheels of cars stand between them.
     fn nth(&self, i: usize) -> usize {
         let before = &self.game.levels[self.level].1[..i];
-        i + WHEELS * before.iter().filter(|p| self.game.kinds[p.kind].wheels.is_some()).count()
+        i + before.iter().map(|p| self.wheels(p.kind)).sum::<usize>()
     }
 
     /// As it is written: cloth in the world has no direction of its own.
@@ -439,7 +441,7 @@ impl Editor {
         }
         // The wheels of a car come along.
         let (n, by) = (self.nth(i), new - now);
-        let many = if self.game.kinds[self.world.things[n].kind].wheels.is_some() { WHEELS } else { 0 };
+        let many = self.wheels(self.world.things[n].kind);
         for i in n..=n + many {
             let t = &mut self.world.things[i];
             t.at = (Vector::from(t.at) + by).into();

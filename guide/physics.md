@@ -36,7 +36,7 @@ fn bomb_tick(g, me) {
 }
 ```
 
-- `wheels`: the front wheel on one side, seen from the middle; the three others are across from it. Optional: `speed` (the most, 25) and `grip` (1; 0.4 slides). A car looks toward +z, like everything else. `"follow": "car"` in `look` lets the camera go with it.
+- `wheels`: the front wheel on one side, seen from the middle; the three others are across from it. With `"axles": [-1, -2]` the other axles are 1 and 2 behind the middle, for a truck with 6 wheels; up to 3 of them, so 8 wheels. With `"at": [0, -0.3, 0.7]` in the middle there is one wheel on each axle: a motorbike, which keeps its balance and does not lean. Only the front axle steers. Optional: `speed` (the most, 25) and `grip` (1; 0.4 slides). A car looks toward +z, like everything else. `"follow": "car"` in `look` lets the camera go with it.
 - `drive(me, gas, steer)` on every tick, both from -1 to 1. Against the way it rolls, gas brakes. `me.turn = 0` puts a fallen car upright.
 - `join(me, other, how)` ties two things, one of them `dynamic`, until one is removed or `cut(me)`. Call it once, in a start rule. Three more numbers say where the joint is; otherwise it is in the middle of `me`.
   - `"weld"` holds fast, `"ball"` turns every way, `"ball 40"` leans at most 40 degrees.

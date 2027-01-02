@@ -277,8 +277,8 @@ pub struct Look {
 pub struct Wheels {
     /// What is drawn for each.
     pub kind: usize,
-    /// The one at the front on one side. The others are across from it.
-    pub at: [f32; 3],
+    /// The front ones first. In the middle there is one on each axle, as under a bicycle, and otherwise there are two.
+    pub places: Vec<[f32; 3]>,
     pub radius: f32,
     /// The highest speed.
     pub speed: f32,
@@ -1707,7 +1707,7 @@ impl Reader {
     }
 
     fn wheels(&mut self, at: &str, v: &Json, kinds: &[Kind]) -> Option<Wheels> {
-        self.object(at, Some(v), &["kind", "at", "speed", "grip"]);
+        self.object(at, Some(v), &["kind", "at", "axles", "speed", "grip"]);
         let name = self.text(&format!("{at}.kind"), v.get("kind")).to_string();
         let Some(kind) = kinds.iter().position(|k| k.name == name) else {
             self.say(&format!("{at}.kind"), unknown("kind", &name, kinds.iter().map(|k| k.name.as_str())));
@@ -1717,9 +1717,25 @@ impl Reader {
         if radius.is_none() {
             self.say(&format!("{at}.kind"), format!("{name} must have a \"cylinder\" as its shape and the body \"none\""));
         }
+        let [x, y, z] = self.position(&format!("{at}.at"), v.get("at"));
+        let axles: Vec<f32> = match v.get("axles").map(|a| (a, a.as_array())) {
+            None => vec![-z],
+            Some((_, Some(all)))
+                if (1..4).contains(&all.len())
+                    && all.iter().all(|a| a.as_f64().is_some_and(|a| a < z.into() && a.abs() <= FAR.into())) =>
+            {
+                all.iter().filter_map(Json::as_f64).map(|a| a as f32).collect()
+            }
+            _ => {
+                let says = "must be 1 to 3 numbers: how far before the middle each other axle is, like [-1, -2], and all behind the front one";
+                self.say(&format!("{at}.axles"), says);
+                Vec::new()
+            }
+        };
+        let sides: &[f32] = if x == 0.0 { &[0.0] } else { &[-1.0, 1.0] };
         Some(Wheels {
             kind,
-            at: self.position(&format!("{at}.at"), v.get("at")),
+            places: [z].iter().chain(&axles).flat_map(|z| sides.iter().map(move |side| [x * side, y, *z])).collect(),
             radius: radius?,
             speed: self.number(&format!("{at}.speed"), v.get("speed"), 25.0, 1.0, 200.0),
             grip: self.number(&format!("{at}.grip"), v.get("grip"), 1.0, 0.1, 5.0),

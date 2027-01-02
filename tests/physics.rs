@@ -537,3 +537,42 @@ fn a_sweep_meets_what_a_ray_goes_past() {
     let s = sim(kinds, r#"{ "kind": "eye", "at": [0, 1, 0] }"#, "fn eye_tick(g, me) { sweep(me, 1, 0, 0); }");
     assert!(s.step(Default::default()).unwrap_err().contains("eye has no shape for sweep"));
 }
+
+#[test]
+fn cars_have_two_to_eight_wheels() {
+    let of = |x: &str, axles: &str| {
+        let kinds = format!(
+            r#""truck": {{ "shape": "box 1.8 .6 5", "body": "dynamic", "wheels": {{ "kind": "tire", "at": [{x}, -0.3, 2] {axles} }} }}"#
+        );
+        open(
+            &kinds,
+            r#"{ "kind": "truck", "at": [0, 1, 0] }"#,
+            "fn truck_tick(g, me) { drive(me, 1, if tick() > 200 { 0.5 } else { 0 }); }",
+        )
+    };
+    for (x, axles, wheels) in
+        [("0", "", 2), ("0.9", "", 4), ("0.9", r#", "axles": [-1, -2]"#, 6), ("0.9", r#", "axles": [1, -1, -2]"#, 8)]
+    {
+        let s = of(x, axles).unwrap();
+        run(&s, "", 200);
+        assert_eq!(s.world().things.len(), 2 + wheels);
+        let [x, y, z] = at(&s, 1);
+        assert!(z > 20.0 && x.abs() < 0.2 && (0.5..1.2).contains(&y), "{wheels} wheels go straight on: {x} {y} {z}");
+        // Every one stands on the floor.
+        for n in 2..2 + wheels {
+            assert!((at(&s, n)[1] - 0.4).abs() < 0.15, "{wheels} wheels: {:?}", at(&s, n));
+        }
+        run(&s, "", 200);
+        let r = s.world().things[1].rot.unwrap();
+        // How far its side leans from level, and that it took the turn.
+        assert!(
+            (2.0 * (r[0] * r[1] + r[2] * r[3])).abs() < 0.2 && at(&s, 1)[0].abs() > 2.0,
+            "{wheels} wheels: {r:?} {:?}",
+            at(&s, 1)
+        );
+    }
+    for axles in ["[]", "[3]", "[-1, -1, -1, -1]", r#"["a"]"#, "3", "[2]", "[-1e300]"] {
+        let said = of("0.9", &format!(r#", "axles": {axles}"#)).err().unwrap_or_default().join("");
+        assert!(said.contains("axles: must be 1 to 3 numbers"), "{axles}: {said}");
+    }
+}
