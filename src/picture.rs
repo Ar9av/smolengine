@@ -1456,9 +1456,13 @@ fn above(game: &Game, w: &World, target: Vec3, view: Mat4, flat: &mut Flat) {
     let named = w.things.iter().filter(|t| t.alive && !game.kinds[t.kind].label.is_empty());
     let mut near: Vec<(f32, &Thing)> =
         named.map(|t| (far(t) / game.kinds[t.kind].label[0].far, t)).filter(|t| t.0 < 1.0).collect();
-    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
-    near.truncate(MOST_ABOVE);
-    for (part, t) in near.into_iter().rev() {
+    // To look for the nearest again and again is much less code for a browser to load than to sort them all.
+    let nearest = || {
+        let i = (0..near.len()).min_by(|a, b| near[*a].0.total_cmp(&near[*b].0).then(near[*a].1.id.cmp(&near[*b].1.id)))?;
+        Some(near.swap_remove(i))
+    };
+    let shown: Vec<_> = std::iter::from_fn(nearest).take(MOST_ABOVE).collect();
+    for (part, t) in shown.into_iter().rev() {
         let kind = &game.kinds[t.kind];
         let top = Vec3::from(t.at) + Vec3::Y * (sizes[t.kind].y * paint(game, t).looks[2] + 0.15);
         let at = view * top.extend(1.0);

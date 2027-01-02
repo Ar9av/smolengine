@@ -9,7 +9,8 @@ use crate::play::{FULL, Keys, TICKS_PER_SECOND};
 use crate::saved;
 use crate::sim::{Event, Sim};
 use crate::world::{Form, Game, How, Hud, Long, Style, View, is_key, unknown};
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::Value as Json;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// After a pause longer than this, such as a moved window, the game goes on instead of catching up.
@@ -98,7 +99,7 @@ pub struct Live {
     /// What was slid, switched or chosen on the screen since the last tick, as in `Keys`.
     sets: Vec<(usize, u32)>,
     /// How far down the sticks and triggers are that stand for these keys.
-    leans: BTreeMap<String, u8>,
+    leans: Vec<(String, u8)>,
     drag: Option<(i32, Drag)>,
     /// A key that goes on by itself in a menu, and in how many seconds.
     again: Option<(String, f64)>,
@@ -106,7 +107,7 @@ pub struct Live {
     size: (u32, u32),
     /// The controls with the keys that count now, and those that the player gave them.
     pub controls: Vec<(String, Vec<String>)>,
-    own: BTreeMap<String, Vec<String>>,
+    own: Vec<(String, Vec<String>)>,
     /// Where the pointer is, in a picture of this size.
     pointer: Option<((f32, f32), (u32, u32))>,
     /// Which way the player looks, for a camera that turns, since this tick at which the level began.
@@ -149,7 +150,7 @@ impl Live {
             sim: Sim::new(&game, 1, level)?,
             seed: 1,
             controls: game.controls.clone(),
-            own: BTreeMap::new(),
+            own: Vec::new(),
             game,
             mistake: String::new(),
             wrong_files: false,
@@ -164,7 +165,7 @@ impl Live {
             hands: Default::default(),
             page: Page::First,
             sets: Vec::new(),
-            leans: BTreeMap::new(),
+            leans: Vec::new(),
             drag: None,
             again: None,
             size: (1280, 720),
@@ -214,6 +215,13 @@ impl Live {
 
     /// Where everything is on the screen that one can press: in the game, or in its pause.
     fn on_screen<R>(&self, f: impl FnOnce(&Scene, &[Line]) -> R) -> R {
+        let (mut f, mut out) = (Some(f), None);
+        self.show(&mut |scene, all| out = f.take().map(|f| f(scene, all)));
+        out.expect("it was called")
+    }
+
+    /// Apart, so that it is not built again for each question.
+    fn show(&self, f: &mut dyn FnMut(&Scene, &[Line])) {
         let (w, pause) = (self.sim.world(), self.pause_lines());
         let mut scene = Scene::new(&self.game, &w);
         if self.paused {
@@ -242,22 +250,28 @@ impl Live {
         if self.paused { (with(0, None), Some((self.pause_lines(), with(1, light)))) } else { (with(0, light), None) }
     }
 
-    /// What one sees in a pause: how to go on, or the keys of all controls.
-    fn pause_lines(&self) -> Vec<Hud> {
-        if !self.paused {
-            return Vec::new();
-        }
-        let style = Style { align: Some(0.5), ..Style::default() };
-        let line = |text: &str, button: Option<usize>| Hud {
+    /// Not built into each place that needs one, because that is much more code.
+    #[inline(never)]
+    fn pause_line(&self, text: &str, button: Option<usize>) -> Hud {
+        Hud {
             text: text.to_string(),
             at: "menu".into(),
             within: true,
             menu: Some(0),
             button,
             color: self.game.theme.color,
-            style,
+            style: Style { align: Some(0.5), ..Style::default() },
             ..Hud::default()
-        };
+        }
+    }
+
+    /// What one sees in a pause: how to go on, or the keys of all controls.
+    fn pause_lines(&self) -> Vec<Hud> {
+        if !self.paused {
+            return Vec::new();
+        }
+        let style = Style { align: Some(0.5), ..Style::default() };
+        let line = |text: &str, button: Option<usize>| self.pause_line(text, button);
         let title = |text: &str| Hud { style: Style { letters: Some(13.0), ..style }, ..line(text, None) };
         let space = Style { gap: Some(7.0), ..style };
         let changes = self.controls.iter().any(|c| !c.1.is_empty());
@@ -316,30 +330,36 @@ impl Live {
             if !keys.iter().any(same) {
                 keys.extend(old.clone());
             }
-            self.own.insert(name, keys);
+            self.give(name, keys);
         }
         let (name, mut keys) = self.controls[which].clone();
         keys.retain(|k| !same(k));
         keys.insert(if pad(key) { keys.len() } else { 0 }, key.to_string());
-        self.own.insert(name, keys);
+        self.give(name, keys);
         self.rebind();
     }
 
+    fn give(&mut self, name: String, keys: Vec<String>) {
+        self.own.retain(|o| o.0 != name);
+        self.own.push((name, keys));
+    }
+
     fn rebind(&mut self) {
-        let own = |c: &(String, Vec<String>)| (c.0.clone(), self.own.get(&c.0).unwrap_or(&c.1).clone());
+        let own = |c: &(String, Vec<String>)| self.own.iter().find(|o| o.0 == c.0).unwrap_or(c).clone();
         self.controls = self.game.controls.iter().map(own).collect();
         self.down.clear();
     }
 
     /// The keys that the player gave to controls, to be kept apart from what the game saves: no other computer needs them.
     pub fn own_keys(&self) -> String {
-        serde_json::to_string(&self.own).unwrap_or_default()
+        Json::Object(self.own.iter().map(|(name, keys)| (name.clone(), keys.clone().into())).collect()).to_string()
     }
 
     pub fn load_keys(&mut self, text: &str) {
-        let all = serde_json::from_str::<BTreeMap<String, Vec<String>>>(if text.len() > MOST_KEYS { "" } else { text });
-        self.own = all.unwrap_or_default();
-        self.own.retain(|_, keys| keys.len() < 30 && keys.iter().all(|k| is_key(k)));
+        let all: Json = serde_json::from_str(if text.len() > MOST_KEYS { "" } else { text }).unwrap_or_default();
+        let key = |k: &Json| k.as_str().filter(|k| is_key(k)).map(String::from);
+        let keys = |v: &Json| v.as_array().filter(|a| a.len() < 30)?.iter().map(key).collect::<Option<Vec<_>>>();
+        self.own = all.as_object().into_iter().flatten().filter_map(|(name, v)| Some((name.clone(), keys(v)?))).collect();
         self.rebind();
     }
 
@@ -350,11 +370,10 @@ impl Live {
     /// How far a stick or a trigger is down that stands for this key, from 0 to 1. Whether the key is down comes with `key`.
     pub fn lean(&mut self, key: &str, part: f32) {
         let n = (part.clamp(0.0, 1.0) * f32::from(FULL)).round() as u8;
-        if n == 0 {
-            self.leans.remove(key)
-        } else {
-            self.leans.insert(key.to_string(), n)
-        };
+        self.leans.retain(|l| l.0 != key);
+        if n > 0 {
+            self.leans.push((key.to_string(), n));
+        }
     }
 
     /// The controls that are only a part of the way down. A stick says more than the key that it stands for.
@@ -362,7 +381,8 @@ impl Live {
         if self.leans.is_empty() {
             return Vec::new();
         }
-        let of = |k: &String| self.leans.get(k).copied().or_else(|| self.down.contains(k).then_some(FULL));
+        let of =
+            |k: &String| self.leans.iter().find(|l| l.0 == *k).map(|l| l.1).or_else(|| self.down.contains(k).then_some(FULL));
         let clicked = |i: usize| self.clicked.iter().any(|c| c.1 == i);
         let all = self.controls.iter().enumerate().filter(|(i, _)| !clicked(*i));
         let all = all.filter_map(|(_, (name, keys))| Some((name.clone(), keys.iter().filter_map(of).max()?)));
@@ -465,7 +485,7 @@ impl Live {
                 self.drag.take_if(|d| d.0 == finger);
                 let (hit, box_) = self.on_screen(|scene, all| (hud::at(scene, all, size, at), hud::scrolls(all, at)));
                 if let Some((which, most)) = box_ {
-                    let start = self.hands[paused].scroll.get(&which).copied().unwrap_or(0.0).min(most);
+                    let start = self.hands[paused].down(which, most);
                     self.drag = Some((finger, Drag::Scroll { which, start, most, from: at.1, hit }));
                     return true;
                 }
@@ -496,7 +516,7 @@ impl Live {
                         }
                         let to = (*start + *from - at.1).clamp(0.0, *most);
                         if hit.is_none() {
-                            self.hands[paused].scroll.insert(*which, to);
+                            self.hands[paused].scroll_to(*which, to);
                         }
                     }
                     _ if chooses => {
@@ -535,8 +555,8 @@ impl Live {
         let Some((which, most)) = self.on_screen(|_, all| hud::scrolls(all, at)).filter(|_| lines.is_finite()) else {
             return false;
         };
-        let now = self.hands[usize::from(self.paused)].scroll.entry(which).or_default();
-        *now = (now.min(most) + lines * 12.0 * size.0.min(size.1) as f32 / 270.0).clamp(0.0, most);
+        let hands = &mut self.hands[usize::from(self.paused)];
+        hands.scroll_to(which, (hands.down(which, most) + lines * 12.0 * size.0.min(size.1) as f32 / 270.0).clamp(0.0, most));
         self.moment += 1;
         true
     }

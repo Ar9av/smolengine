@@ -948,6 +948,10 @@ impl Reader {
     }
 
     pub fn say(&mut self, at: &str, what: impl Display) {
+        self.tell(at, &what);
+    }
+
+    fn tell(&mut self, at: &str, what: &dyn Display) {
         // What a level brings from another file begins with the name of that.
         let here = if at.contains(".json: ") { String::new() } else { format!("{}: ", self.file) };
         let said = format!("{here}{}: {what}", at.trim_end_matches(": "));
@@ -3529,7 +3533,11 @@ fn distance(a: &str, b: &str) -> usize {
 
 /// The error text for a name that is not in `known`: says what was meant, or lists what exists.
 pub fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a str>) -> String {
-    let mut known: Vec<&str> = known.into_iter().collect();
+    closest(what, name, known.into_iter().collect())
+}
+
+/// Apart, so that it is not built again for each kind of list.
+fn closest(what: &str, name: &str, mut known: Vec<&str>) -> String {
     known.sort_unstable();
     // Comparing takes room for both lengths multiplied.
     let short = |k: &str| k.len().max(name.len()) <= 100;

@@ -2,7 +2,6 @@
 //! curves that are written here. One small texture says for each of its points how far away the middle of the nearest line is, so
 //! that a letter is smooth at every size, and as thick or see-through as one wants.
 
-use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// Five wide and seven high, one number per row, for the characters from space to `~`.
@@ -206,7 +205,9 @@ struct Glyph {
 
 /// All letters of a font.
 pub struct Letters {
-    glyphs: BTreeMap<char, Glyph>,
+    /// The first one stands for all that are not here. For each character, `index` has its place, or 0.
+    glyphs: Vec<(char, Glyph)>,
+    index: Vec<u16>,
     /// How high the texture is, and how far away the next line is in each of its points: 0 is `AROUND` or more, 255 on a line.
     pub high: usize,
     pub texels: Vec<u8>,
@@ -224,7 +225,7 @@ pub fn letters(smooth: bool) -> &'static Letters {
 const NONE: char = '\u{fffd}';
 
 pub fn can_show(c: char) -> bool {
-    c == ' ' || c != NONE && letters(true).glyphs.contains_key(&c)
+    c == ' ' || letters(true).index.get(c as usize).is_some_and(|i| *i > 0)
 }
 
 type Lines = Vec<[[f32; 2]; 2]>;
@@ -287,24 +288,29 @@ impl Letters {
     fn new(smooth: bool) -> Self {
         let named =
             SMOOTH.lines().filter_map(|l| l.split_once(' ')).filter_map(|(c, path)| Some((c.chars().next()?, drawn(path))));
-        let mut all: BTreeMap<char, Lines> = named.collect();
+        let mut all: Vec<(char, Lines)> = vec![(NONE, dotted(&[31, 17, 17, 17, 17, 17, 31]))];
+        all.extend(named.filter(|(c, _)| smooth || !c.is_ascii() && *c != '\u{131}'));
         if !smooth {
             all.extend(LETTERS.iter().enumerate().skip(1).map(|(i, rows)| {
                 let c = (i as u8 + 32) as char;
                 (c, moved(&dotted(rows), [0.0, if "gpqy".contains(c) { 2.0 } else { 0.0 }]))
             }));
-            all.insert('\u{131}', dotted(&[0, 0, 12, 4, 4, 4, 14]));
+            all.push(('\u{131}', dotted(&[0, 0, 12, 4, 4, 4, 14])));
         }
-        all.insert(NONE, dotted(&[31, 17, 17, 17, 17, 17, 31]));
         for signed in SIGNED.chars().collect::<Vec<_>>().as_chunks::<3>().0 {
             let [c, base, sign] = *signed;
-            let (Some(lines), Some((_, path))) = (all.get(&base), SIGNS.iter().find(|s| s.0 == sign)) else { continue };
+            let (Some((_, lines)), Some((_, path))) = (all.iter().find(|a| a.0 == base), SIGNS.iter().find(|s| s.0 == sign))
+            else {
+                continue;
+            };
             let [left, right] = span(lines, 0);
             let high = if ",;/".contains(sign) { 0.0 } else { span(lines, 1)[0] - if smooth { 1.7 } else { 1.8 } };
             let sign = moved(&drawn(path), [(left + right) / 2.0, high]);
-            all.insert(c, [lines.clone(), sign].concat());
+            let both = [lines.clone(), sign].concat();
+            all.push((c, both));
         }
-        let mut font = Self { glyphs: BTreeMap::new(), high: 0, texels: Vec::new(), line: LINE[usize::from(smooth)] };
+        let mut font =
+            Self { glyphs: Vec::new(), index: Vec::new(), high: 0, texels: Vec::new(), line: LINE[usize::from(smooth)] };
         let (mut x, mut y, mut row) = (0, 0, 0);
         for (c, lines) in all {
             let digit = c.is_ascii_digit();
@@ -353,7 +359,11 @@ impl Letters {
             }
             let next = before + (right - left) + after;
             let size_in_dots = size.map(|n| n as f32 / POINTS);
-            font.glyphs.insert(c, Glyph { next, at, size: size_in_dots, from: [x, y] });
+            if c != NONE {
+                font.index.resize(font.index.len().max(c as usize + 1), 0);
+                font.index[c as usize] = font.glyphs.len() as u16;
+            }
+            font.glyphs.push((c, Glyph { next, at, size: size_in_dots, from: [x, y] }));
             x += size[0];
         }
         font.high = (font.texels.len() / WIDE).next_multiple_of(4);
@@ -362,7 +372,7 @@ impl Letters {
     }
 
     fn glyph(&self, c: char) -> Option<&Glyph> {
-        self.glyphs.get(&c).or_else(|| self.glyphs.get(&NONE))
+        self.glyphs.get(self.index.get(c as usize).map_or(0, |i| usize::from(*i))).map(|g| &g.1)
     }
 }
 
@@ -536,29 +546,6 @@ impl Flat {
     }
 }
 
-/// Breaks text into lines of at most `most` characters, between words where it can.
-pub fn wrap(text: &str, most: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let mut now = String::new();
-        for word in line.split(' ') {
-            if !now.is_empty() && now.chars().count() + 1 + word.chars().count() > most {
-                out.push(std::mem::take(&mut now));
-            } else if !now.is_empty() {
-                now.push(' ');
-            }
-            for c in word.chars() {
-                if now.chars().count() >= most.max(1) {
-                    out.push(std::mem::take(&mut now));
-                }
-                now.push(c);
-            }
-        }
-        out.push(now);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,9 +576,6 @@ mod tests {
 
     #[test]
     fn wrapping_loses_nothing() {
-        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
-        assert_eq!(wrap("abcdefgh ij", 3), ["abc", "def", "gh", "ij"]);
-        assert_eq!(wrap("a\nb", 9), ["a", "b"]);
         let flat = Flat::new((320, 240), true);
         let text = "One long line of the story, and Donaudampfschifffahrtsgesellschaft";
         for most in [30.0, 80.0, 300.0] {
