@@ -601,8 +601,8 @@ function fingers({ controls, buttons, menus, together, aims, turns }) {
   for (const kind of ['pointermove', 'pointerup', 'pointercancel']) stick.addEventListener(kind, (e) => { if (kind !== 'pointermove' || stick.hasPointerCapture(e.pointerId)) move(e); });
 }
 
-function listen({ controls, aims, turns }) {
-  const uses = (k) => controls.some(([, keys]) => keys.includes(k));
+function listen({ aims, turns }) {
+  const uses = (k) => Object.values(keys).some((own) => own.includes(k));
   addEventListener('keydown', (e) => {
     // What the browser does with these keys, such as copying, stays, unless the game needs them.
     if (e.metaKey || (e.ctrlKey && !uses('Control'))) return;
