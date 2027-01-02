@@ -1,6 +1,7 @@
-//! Pictures on surfaces, from `.png` files. Only the small part of the format that programs write by default is read;
+//! Pictures on surfaces, from `.png` files and, in jpeg.rs, from `.jpg` ones. Only the small part of the format that programs write by default is read;
 //! the rest is refused by name.
 
+use crate::jpeg;
 use std::sync::Arc;
 
 /// Pictures larger than this are refused, before there is room for them.
@@ -160,9 +161,9 @@ struct Raw<'a> {
 
 fn unpacked(png: &[u8], most: usize) -> Result<Raw<'_>, String> {
     if png.starts_with(&[0xff, 0xd8]) {
-        return Err("this is a JPEG picture: save it as PNG".into());
+        return Err("this is a JPEG picture, which is not exact enough here: save it as PNG".into());
     }
-    let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n").ok_or("this is not a PNG picture")?;
+    let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n").ok_or("this is not a PNG or JPEG picture")?;
     let broken = BROKEN;
     let (mut head, mut palette, mut clear, mut data): (&[u8], &[u8], &[u8], Vec<u8>) = (&[], &[], &[], Vec::new());
     while let Some((start, after)) = rest.split_first_chunk::<8>() {
@@ -214,6 +215,9 @@ fn unpacked(png: &[u8], most: usize) -> Result<Raw<'_>, String> {
 }
 
 fn read(png: &[u8]) -> Result<Image, String> {
+    if png.starts_with(&[0xff, 0xd8]) {
+        return jpeg::read(png, LARGEST).map(|(wide, high, pixels)| Image { wide, high, pixels });
+    }
     let Raw { wide, high, color, bytes, step, palette, clear, data } = unpacked(png, LARGEST)?;
     let pixel = |p: &[u8]| {
         // Of two bytes the first one is enough.
@@ -430,7 +434,7 @@ mod tests {
         assert!(check(&png(60_000, 60_000, 8, 6, &[])).unwrap_err().contains("is the limit"));
         assert!(check(&png(2, 2, 8, 0, &[0, 1, 2])).is_err() && check(&png(2, 1, 8, 0, &[0; 4000])).is_err());
         assert!(check(&png(2, 1, 8, 0, &[9, 1, 2])).is_err() && check(&png(1, 1, 8, 3, &[0, 7])).is_err());
-        assert!(check(&[0xff, 0xd8, 0xff]).unwrap_err().contains("JPEG"));
+        assert!(check(&[0xff, 0xd8, 0xff]).is_err() && Grey::new(&[0xff, 0xd8, 0xff]).unwrap_err().contains("JPEG"));
     }
 
     #[test]

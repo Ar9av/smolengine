@@ -519,6 +519,7 @@ fn textures_come_from_files_and_models() {
         Game::open(&json(kinds, r#"{ "kind": "a", "at": [0, 1, 0] }"#), "", &|path| match path {
             "red.png" => Ok(pixel([255, 0, 0])),
             "old.jpg" => Ok(vec![0xff, 0xd8, 0xff]),
+            "disc.jpg" => Ok(include_bytes!("pictures/usual.jpg").to_vec()),
             _ => Err("no such file".into()),
         })
     };
@@ -539,7 +540,7 @@ fn textures_come_from_files_and_models() {
         let said = open(&format!(r#", "a": {{ "shape": "box 1 1 1", "body": "fixed", {texture} }}"#)).unwrap_err().join("\n");
         assert!(said.contains(what), "{said}");
     };
-    says(r#""texture": "old.jpg""#, "old.jpg: this is a JPEG picture: save it as PNG");
+    says(r#""texture": "old.jpg""#, "old.jpg: it is cut off or broken");
     says(r#""texture": "blue.png""#, "cannot read blue.png");
     says(r#""texture": "../red.png""#, "inside the game's folder");
     says(r#""texture": { "size": 1 }"#, "needs a file");
@@ -562,11 +563,14 @@ fn textures_come_from_files_and_models() {
         }
         [&plain[..12], &(text.len() as u32).to_le_bytes(), b"JSON", text.as_bytes(), &plain[20 + long..], picture].concat()
     };
+    let g = open(r#", "a": { "shape": "box 1 1 1", "texture": "disc.jpg", "body": "fixed" }"#).unwrap();
+    assert_eq!(g.textures.len(), 1);
+    with_model(&with(include_bytes!("pictures/usual.jpg")), "assets/ship.glb").unwrap();
     let g = with_model(&with(&pixel([9, 8, 7])), "assets/ship.glb").unwrap();
     let ship = g.kinds.iter().find(|k| k.name == "ship").unwrap().mesh();
     assert_eq!((g.textures.len(), g.textures[0].size, ship.vertices[0].skin), (1, 0.0, [-1.0, 100.0, 0.5, 1.0]));
     let said = with_model(&with(&[0xff, 0xd8, 0xff]), "assets/ship.glb").unwrap_err().join("\n");
-    assert!(said.contains("a picture in it: this is a JPEG"), "{said}");
+    assert!(said.contains("a picture in it: it is cut off"), "{said}");
 }
 
 #[test]

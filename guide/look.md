@@ -193,7 +193,7 @@ All of it is only drawn: rules cannot ask about it, and it never changes how a g
 - `normal` gives it relief (the kind for OpenGL, where green is up), `rough` says where it is dull (bright) and where it shines (dark). `size` is how many meters wide the picture is.
 - Letters in a picture can be mirrored on some sides of a box.
 - `export --web` makes `.png` files smaller by itself, up to 512 x 512. Pictures inside a `.glb` stay as they are.
-- Only `.png`, up to 2048 pixels, up to 16 textures in a game. They are drawn with 1024 pixels, or 512 when there are more than 8. JPEG has to be saved as PNG first: on a Mac, `sips -s format png wood.jpg --out wood.png`.
+- `.png` or `.jpg`, up to 2048 pixels, up to 16 textures in a game. They are drawn with 1024 pixels, or 512 when there are more than 8. The heights of hills need `.png`.
 - `color` multiplies the picture, and `rough` and `metal` its numbers.
 - Poly Haven and ambientCG have photographed surfaces that anybody may use. Ask before you download.
 - A picture is too large for a link: `share` says so, and `export <game> <folder> --web` makes a page instead.
@@ -202,7 +202,7 @@ All of it is only drawn: rules cannot ask about it, and it never changes how a g
 
 `"model": "assets/ship.glb"` in a kind draws that file instead of the shape. The shape is still needed: the model is made as large as fits into it, standing on its bottom, and others touch the shape, not the model. `check` says when the two differ much, and which box would fit.
 
-`color` multiplies the colors of the model. Only what is in the one file counts: triangles, colors, and PNG pictures for color, relief, roughness and metal. JPEG pictures and compressed files are a mistake. Models count for the triangle budget. No game needs them.
+`color` multiplies the colors of the model. Only what is in the one file counts: triangles, colors, and PNG or JPEG pictures for color, relief, roughness and metal. Compressed triangles are a mistake. Models count for the triangle budget. No game needs them.
 
 ## Figures that move
 
