@@ -142,19 +142,22 @@ fn windy(t: Thing) -> vec3f {
 // From the middle of a sprig of leaves to this corner, for those who look through `view` and are in the direction `to`. Far away
 // they shrink into the crown, and behind it nobody sees them.
 // Right in front of the eye one would fill the screen, so none covers more than a part of it. `at`: where its middle is.
-fn sprig(t: Thing, view: mat4x4f, to: vec3f, at: vec3f) -> vec3f {
+// In a shadow they have no holes. There each is smaller and turned by an angle of its own, or all their corners would line up as
+// steps. `own`: that angle, and 0 in the picture.
+fn sprig(t: Thing, view: mat4x4f, to: vec3f, at: vec3f, own: f32) -> vec3f {
   if (abs(t.skin.y - LEAVES) > 0.5 || t.uv.x == 0.0 || t.tint.w > 3.5 || dot(rotate(t.turn, t.normal), to) < -0.35 * length(t.normal) * length(to)) { return vec3f(0.0); }
   let right = normalize(vec3f(view[0].x, view[1].x, view[2].x));
   let up = normalize(vec3f(view[0].y, view[1].y, view[2].y));
   let size = length(t.normal) * t.surface.z * (1.0 - smoothstep(45.0, 90.0, length(t.place.xyz - g.eye.xyz)));
-  return (right * sign(t.uv.x) + up * sign(t.uv.y)) * min(size, length(at - g.eye.xyz) * 0.2) * (0.5 + 0.5 * abs(t.uv.x) - step(2.5, abs(t.uv.x)));
+  let side = (right * sign(t.uv.x) + up * sign(t.uv.y)) * cos(own) + (up * sign(t.uv.x) - right * sign(t.uv.y)) * sin(own);
+  return side * select(0.75, 1.0, own == 0.0) * min(size, length(at - g.eye.xyz) * 0.2) * (0.5 + 0.5 * abs(t.uv.x) - step(2.5, abs(t.uv.x)));
 }
 
 // Where a corner is in the world, for those who look through `view`.
 fn stands(t: Thing, view: mat4x4f) -> vec3f {
   if (t.place.w < -0.5) { return rotate(t.turn, ground(t)) + t.place.xyz; }
   let at = rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz + windy(t);
-  return at + sprig(t, view, g.sun.xyz, at);
+  return at + sprig(t, view, g.sun.xyz, at, 1.0 + 97.0 * (abs(t.normal.x) + abs(t.normal.y)));
 }
 
 // A corner of a tuft of grass in the style `real`, see `Meadow` in src/puffs.rs: the last number of its color says from how far
@@ -226,7 +229,7 @@ fn faces(in: Lit) -> Land {
   let at = placed(t);
   let bones = held(t);
   let middle = rotate(t.turn, (vec4f(at, 1.0) * bones) * t.surface.zwz) + t.place.xyz + windy(t);
-  let world = middle + sprig(t, g.view, g.eye.xyz - t.place.xyz, middle);
+  let world = middle + sprig(t, g.view, g.eye.xyz - t.place.xyz, middle, 0.0);
   let follows = fract(t.tint.w * 0.5) * 2.0;
   let color = t.tint.rgb * mix(vec3f(1.0), t.color.rgb, follows);
   let glow = select(t.skin.x, t.color.w, t.skin.x < 0.0);
@@ -318,20 +321,31 @@ fn half_map() -> vec2f {
 fn sunlit_far(world: vec3f, normal: vec3f) -> f32 {
   if (g.look.z < 0.5) { return 1.0; }
   let texel = 2.0 / (length(vec3f(g.sun_far[0].x, g.sun_far[1].x, g.sun_far[2].x)) * f32(textureDimensions(shadow_map).y));
-  let p = g.sun_far * vec4f(world + normal * texel * 2.0, 1.0);
-  let uv = vec2f(p.x * 0.5 + 1.5, 0.5 - p.y * 0.5) * half_map();
+  let p = g.sun_far * vec4f(world + normal * texel * 2.5, 1.0);
+  let end = smoothstep(0.9, 0.98, max(abs(p.x), abs(p.y)));
+  if (end == 1.0) { return 1.0; }
   let bias = 1.5 * texel * length(vec3f(g.sun_far[0].z, g.sun_far[1].z, g.sun_far[2].z));
+  // A texel is many pixels wide here, so this is the mean of a round hill five texels wide: nine places between texels give all
+  // 25 of them (after Castano, 2013).
+  let size = vec2f(textureDimensions(shadow_map));
+  let at = vec2f(p.x * 0.5 + 1.5, 0.5 - p.y * 0.5) * half_map() * size + 0.5;
+  let s = fract(at);
+  let wide = mat3x2f(4.0 - 3.0 * s, vec2f(7.0), 1.0 + 3.0 * s);
+  let out = mat3x2f((3.0 - 2.0 * s) / wide[0] - 2.0, (3.0 + s) / 7.0, s / wide[2] + 2.0);
   var sum = 0.0;
-  for (var i = 0; i < 4; i++) {
-    let spot = (vec2f(f32(i & 1), f32(i >> 1u)) - 0.5) / vec2f(textureDimensions(shadow_map));
-    sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + spot, p.z - bias);
+  for (var i = 0; i < 9; i++) {
+    let a = i % 3;
+    let b = i / 3;
+    sum += wide[a].x * wide[b].y * textureSampleCompareLevel(shadow_map, shadow_sampler, (floor(at) - 0.5 + vec2f(out[a].x, out[b].y)) / size, p.z - bias);
   }
-  return mix(sum * 0.25, 1.0, smoothstep(0.9, 0.98, max(abs(p.x), abs(p.y))));
+  return mix(sum / 144.0, 1.0, end);
 }
 
 fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
   // Moving along the surface's normal keeps a surface from shading itself.
   let p = g.sun_view * vec4f(world + normal * g.sun.w * 3.0, 1.0);
+  let edge = smoothstep(0.9, 1.0, max(abs(p.x), abs(p.y)));
+  if (edge == 1.0) { return sunlit_far(world, normal); }
   let uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * half_map();
   // Half a texel, in the depth units of the shadow map, so that it stays small however deep the map reaches.
   let bias = 0.5 * g.sun.w * length(vec3f(g.sun_view[0].z, g.sun_view[1].z, g.sun_view[2].z));
@@ -347,7 +361,6 @@ fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
     // Turned by the golden angle, so they never line up.
     way = vec2f(way.x * -0.737369 - way.y * 0.675490, way.x * 0.675490 - way.y * 0.737369);
   }
-  let edge = smoothstep(0.9, 1.0, max(abs(p.x), abs(p.y)));
   if (edge == 0.0) { return sum / f32(many); }
   return mix(sum / f32(many), sunlit_far(world, normal), edge);
 }
@@ -737,7 +750,7 @@ fn foggy(way: vec3f) -> f32 {
 }
 
 // What a mirror shows: follows the way through the picture of this moment. w: how sure it is, 0 when the way leaves the picture.
-fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
+fn shown(start: vec3f, way: vec3f, rough: f32) -> vec4f {
   // How far something is from the eye, from its depth.
   let z = vec3f(g.view[0].z, g.view[1].z, g.view[2].z);
   let w = vec3f(g.view[0].w, g.view[1].w, g.view[2].w);
@@ -756,10 +769,12 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
   let edge = (select(vec2f(-1.0), vec2f(1.0), run > vec2f(0.0)) - first.xy) / select(run, vec2f(1e-9), run == vec2f(0.0));
   let end = clamp(min(edge.x, edge.y), 0.0, 1.0);
   var before = 0.0;
-  for (var i = 0; i < 12; i++) {
-    let part = (f32(i) + 0.3 + 0.7 * scatter(pixel)) / 12.0;
+  // So many steps that hardly anything fits between two: what is found by chance shows as dots.
+  let many = i32(clamp(length(run * 0.5 * size) * end / 2.5, 8.0, 64.0));
+  for (var i = 1; i <= many; i++) {
+    let part = f32(i) / f32(many);
     // Small steps first: what stands on a mirror must touch its picture.
-    let t = part * part * end;
+    let t = part * (0.5 + 0.5 * part) * end;
     let p = mix(first, last, t);
     let there = b / (textureLoad(deep, vec2i((p.xy * vec2f(0.5, -0.5) + 0.5) * size), 0).x - a);
     let far = 1.0 / p.z;
@@ -779,7 +794,14 @@ fn shown(start: vec3f, way: vec3f, pixel: vec2f) -> vec4f {
       if (1.0 / hit.z - depth < 0.03 * depth + 0.1) {
         let side = min(uv, 1.0 - uv);
         let sure = smoothstep(0.0, 0.08, min(side.x, side.y)) * smoothstep(0.5, 0.0, -back / length(w));
-        return vec4f(textureSampleLevel(seen, tile_sampler, uv, 0.0).rgb, sure);
+        // The rougher the mirror and the longer the way, the less sharp.
+        let blur = rough * rough * high * length(run * size) * 0.08 / size;
+        var color = vec3f(0.0);
+        for (var k = 0; k < 8; k++) {
+          let angle = f32(k) * 2.399963;
+          color += textureSampleLevel(seen, tile_sampler, uv + vec2f(cos(angle), sin(angle)) * sqrt(f32(k) / 8.0) * blur, 0.0).rgb;
+        }
+        return vec4f(color / 8.0, sure);
       }
     }
     before = t;
@@ -792,16 +814,29 @@ fn leaf(in: Lit) -> vec2f {
   let p = in.uv / in.ground.y;
   let needles = in.ground.y > 2.5;
   let own = in.ground.y - select(0.0, 2.0, needles);
+  if (needles) {
+    // A twig that grows out of the crown, with needles on both sides, which lean to its tip.
+    let out = vec2f(dot(in.normal, normalize(vec3f(g.view[0].x, g.view[1].x, g.view[2].x))), dot(in.normal, normalize(vec3f(g.view[0].y, g.view[1].y, g.view[2].y))));
+    let way = normalize(out + 0.6 * vec2f(cos(own * 91.0), sin(own * 91.0)) + vec2f(0.0, 0.001));
+    let side = dot(p, vec2f(-way.y, way.x));
+    let wide = abs(side);
+    let along = dot(p, way) - wide * 0.8;
+    // Needles that are thinner than a pixel would flicker: far away there are only a few wide ones.
+    let thin = 1.0 - smoothstep(7.0, 22.0, length(in.world - g.eye.xyz));
+    let long = 0.6 * (1.0 - smoothstep(-0.1, 1.0, along)) * smoothstep(-1.25, -0.9, along);
+    let tooth = abs(fract(along * 5.0 + own * 7.0 + step(0.0, side) * 0.5) - 0.5) * 2.0;
+    let needle = abs(fract(along * 11.0 + step(0.0, side) * 0.5) - 0.5) * 2.0;
+    let part = wide / max(long, 0.001);
+    let open = mix(part - 0.35 - 0.65 * tooth, max(needle - 0.75 * (1.0 - part * part), part - 1.0), thin);
+    if (open > 0.0 && (wide > 0.03 || along > 0.9 || along < -1.1)) { return vec2f(-1.0); }
+    return vec2f(wide, (0.72 + 0.35 * part + 0.15 * along + 0.2 * (1.0 - thin) * tooth) * (0.62 + 0.28 * own));
+  }
   let far = length(p);
   // Two rounds of pointed leaves, the second one shorter and in front.
-  let around = (atan2(p.y, p.x) + own * 17.0) * select(2.5, 8.5, needles);
+  let around = (atan2(p.y, p.x) + own * 17.0) * 2.5;
   let long = abs(cos(around));
   let short = abs(cos(around + 1.3)) * 0.72;
-  // Needles that are thinner than a pixel would flicker: far away they are wider and fewer.
-  let wide = max(abs(cos(around * 0.6)), abs(cos(around * 0.6 + 1.3)) * 0.85);
-  let thin = 1.0 - smoothstep(10.0, 35.0, length(in.world - g.eye.xyz));
-  let edge = select(0.12 + 0.88 * max(long, short), mix(0.35 + 0.65 * wide * wide, 0.2 + 0.8 * max(long * long, short * short), thin), needles);
-  if (far > edge) { return vec2f(-1.0); }
+  if (far > 0.12 + 0.88 * max(long, short)) { return vec2f(-1.0); }
   // Each leaf is brighter along its middle, and darker where it begins.
   return vec2f(far, (0.55 + 0.55 * far) * (0.86 + 0.24 * select(long, short / 0.72, short > long)) * (0.62 + 0.28 * own));
 }
@@ -844,7 +879,9 @@ fn leaf(in: Lit) -> vec2f {
     let pixel = length(to_eye) / (length(vec3f(g.view[0].y, g.view[1].y, g.view[2].y)) * f32(textureDimensions(corners).y));
     let fine = 1.0 - smoothstep(0.03, 0.12, pixel);
     let thick = 1.0 - smoothstep(0.1, 0.4, pixel);
-    let many = mix(0.5, cloud3(in.local * 2.7 + 2.0), thick) * 0.55 + mix(0.5, cloud3(in.local * 9.7), fine) * 0.45;
+    var many = 0.5;
+    if (thick > 0.0) { many += (cloud3(in.local * 2.7 + 2.0) - 0.5) * 0.55 * thick; }
+    if (fine > 0.0) { many += (cloud3(in.local * 9.7) - 0.5) * 0.45 * fine; }
     // At its edges one sees through.
     if (many < max(0.92 - 0.9 * abs(dot(plain, v)), 0.36) * thick) { discard; }
     // Between the sprigs one looks into the dark crown.
@@ -853,11 +890,12 @@ fn leaf(in: Lit) -> vec2f {
   }
   // Nothing real has one even color, or is equally smooth everywhere, or perfectly flat.
   var worn = 0.5;
-  if (g.look.x > 0.5 && !bare && !is_land && !blades) {
+  let coarse = max(blur.x, blur.y);
+  if (g.look.x > 0.5 && !bare && !is_land && !blades && coarse < 0.4) {
     let large = cloud(uv * 3.7);
     let small = cloud(uv * 17.0);
-    worn = cloud(uv * 0.9 + 4.0) * 0.5 + large * 0.3 + small * 0.2;
-    let fine = 1.0 - smoothstep(0.008, 0.04, max(blur.x, blur.y));
+    worn = mix(cloud(uv * 0.9 + 4.0) * 0.5 + large * 0.3 + small * 0.2, 0.5, smoothstep(0.1, 0.4, coarse));
+    let fine = 1.0 - smoothstep(0.008, 0.04, coarse);
     look.y += (large * 0.008 + small * 0.0022) * fine * smoothstep(0.25, 0.6, in.surface.y);
   }
   // The slope of the surface, from how its height changes from one pixel to the next.
@@ -978,7 +1016,7 @@ fn leaf(in: Lit) -> vec2f {
     // Where a mirror hardly shows, the long way through the picture is not worth it.
     let worth = smoothstep(0.04, 0.08, max(mirror.r, max(mirror.g, mirror.b)) * (1.0 - rough)) * smoothstep(0.45, 0.3, rough);
     if (worth > 0.0) {
-      let close = shown(in.world + plain * 0.004 * length(to_eye), out, in.screen.xy);
+      let close = shown(in.world + plain * 0.004 * length(to_eye), out, rough);
       mirrored = mix(mirrored, close.rgb, close.a * worth);
     }
   }
