@@ -70,7 +70,8 @@ fn layers_lie_where_they_should() {
         let spots = layer(r#", "spots": [0.5, 0.5]"#).unwrap();
         let many = (0..900).filter(|i| green(&spots, 0.1 + (i % 30) as f32 * 0.025, 0.15 + (i / 30) as f32 * 0.025)).count();
         assert!((250..650).contains(&many), "{style}: {many} of 900");
-        let (dull, glows) = (all.light(0.5, 0.5), layer(r#", "glow": 1"#).unwrap().light(0.5, 0.5));
+        let dark = |more: &str| see(style, &format!(r##"{{ "color": "#008000"{more} }}"##)).unwrap().light(0.5, 0.5);
+        let (dull, glows) = (dark(""), dark(r#", "glow": 1"#));
         assert!(glows > dull + 20, "{style}: {glows} glows, {dull} does not");
     }
 
@@ -812,4 +813,31 @@ fn patterns_have_relief_near_by_and_are_calm_far_away() {
         let (Some(near), Some(far)) = (differ(5.0), differ(-200.0)) else { return };
         assert!(near > 2.0 && far < near / 2.0, "{pattern}: {near} near by, {far} far away");
     }
+}
+
+/// Blue must stay far below green, also where it is much brighter than a screen can show.
+#[test]
+fn glowing_orange_is_not_pink() {
+    for glow in [2, 6] {
+        let kinds = format!(r##""hot": {{ "shape": "box 4 4 1", "body": "none", "color": "#ff5a10", "glow": {glow} }}"##);
+        let hot = game(r#", "style": "real""#, &kinds, r#"{ "kind": "hot", "at": [0, 0, 0] }"#, "");
+        let Some(hot) = look(&hot, &Extra::default()) else { return };
+        let [red, green, blue] = hot.at(0.5, 0.5);
+        assert!(red > 240 && green > 100 && blue < green - 60, "glow {glow}: {red} {green} {blue}");
+    }
+}
+
+/// The ball stands in a room without windows, and turns to the wall behind the eye, which is not in the picture.
+#[test]
+fn a_mirror_in_a_room_shows_the_room() {
+    let kinds = r##""slab": { "shape": "box 9 1 9", "color": "#ffffff", "body": "fixed" }, "side": { "shape": "box 1 9 9", "color": "#ffffff", "body": "fixed" },
+        "green": { "shape": "box 9 9 1", "color": "#00ff00", "body": "fixed" }, "ball": { "shape": "sphere 1.5", "metal": 1, "rough": 0.05, "body": "fixed" },
+        "lamp": { "shape": "sphere .1", "light": 14, "body": "none" }"##;
+    let things = r#"{ "kind": "slab", "at": [0, -5, 0] }, { "kind": "slab", "at": [0, 5, 0] }, { "kind": "side", "at": [-5, 0, 0] }, { "kind": "side", "at": [5, 0, 0] },
+        { "kind": "green", "at": [0, 0, -5] }, { "kind": "green", "at": [0, 0, 5] }, { "kind": "lamp", "at": [2, 3, 2] }, { "kind": "ball", "at": [0, 0, -2] }"#;
+    let mut g = (*game(r##", "style": "real", "sky": "#000000", "sunlight": "#000000""##, kinds, things, "")).clone();
+    g.look.camera = Some([0.0, 0.0, 4.0]);
+    let Some(p) = look(&Rc::new(g), &Extra::default()) else { return };
+    let [red, green, blue] = p.at(0.5, 0.5);
+    assert!(green > 60 && green > red + 40 && green > blue + 40, "{red} {green} {blue}");
 }
