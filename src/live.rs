@@ -6,11 +6,12 @@ use crate::hud::{self, Hands, Hit, Line, Scene, Spot};
 use crate::link::Next;
 use crate::picture::pointed;
 use crate::play::{FULL, Keys, TICKS_PER_SECOND};
+use crate::rooms::Hearing;
 use crate::saved;
 use crate::sim::{Event, Sim};
 #[cfg(not(target_family = "wasm"))]
 use crate::stop::{Past, Stopper, Unit};
-use crate::world::{Form, Game, How, Hud, Long, Style, View, is_key, unknown};
+use crate::world::{Form, Game, How, Hud, Long, MOST_GROUPS, Style, View, is_key, unknown};
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -53,6 +54,7 @@ enum Drag {
 enum Page {
     First,
     Keys,
+    Sounds,
     /// The next key is for this control.
     Listens(usize),
 }
@@ -62,6 +64,9 @@ const GO_ON: usize = usize::MAX;
 const CHANGE: usize = usize::MAX - 1;
 const BACK: usize = usize::MAX - 2;
 const AS_BEFORE: usize = usize::MAX - 3;
+const SOUNDS: usize = usize::MAX - 4;
+/// From here on, one for each group of sounds.
+const QUIETER: usize = usize::MAX - 100;
 
 /// Ticks after the end before Enter starts again, so that a key of the game that was still down does not do it.
 const REST: u32 = 30;
@@ -110,6 +115,9 @@ pub struct Live {
     /// The controls with the keys that count now, and those that the player gave them.
     pub controls: Vec<(String, Vec<String>)>,
     own: Vec<(String, Vec<String>)>,
+    /// How loud the player wants groups of sounds, in percent.
+    volumes: Vec<(String, u8)>,
+    hearing: Hearing,
     /// Where the pointer is, in a picture of this size.
     pointer: Option<((f32, f32), (u32, u32))>,
     /// Which way the player looks, for a camera that turns, since this tick at which the level began.
@@ -165,6 +173,8 @@ impl Live {
             seed: 1,
             controls: game.controls.clone(),
             own: Vec::new(),
+            volumes: Vec::new(),
+            hearing: Hearing::default(),
             game,
             mistake: String::new(),
             wrong_files: false,
@@ -301,18 +311,29 @@ impl Live {
         if self.page == Page::First {
             all.extend([title("Paused"), line("Press any key of the game to go on", None), line("Go on", Some(GO_ON))]);
             all.extend(changes.then(|| line("Change keys", Some(CHANGE))));
+            all.extend((!self.game.groups.is_empty()).then(|| line("Sounds", Some(SOUNDS))));
             all[0].inside = (1..all.len()).collect();
             return all;
         }
         let wide = |wide, align| Style { wide, align: Some(align), ..Style::default() };
         all[0].style.wide = Some(Long::Dots(220.0));
-        all.extend([title("Keys"), line("Choose a control, and then press its new key", None)]);
+        let sounds = self.page == Page::Sounds;
+        let (name, how) = if sounds {
+            ("Sounds", "Press one to make it quieter; after 0% it is loud again")
+        } else {
+            ("Keys", "Choose a control, and then press its new key")
+        };
+        all.extend([title(name), line(how, None)]);
         all.push(Hud { form: Form::Column, style: Style { high: Some(Long::Rest), gap: Some(3.0), ..style }, ..line("", None) });
-        for (i, (name, keys)) in self.controls.iter().enumerate().filter(|c| !c.1.1.is_empty()) {
+        let keys = self.controls.iter().enumerate().filter(|c| !sounds && !c.1.1.is_empty()).map(|(i, (name, keys))| {
+            (i, name, if self.page == Page::Listens(i) { "press a key".into() } else { keys.join(", ") })
+        });
+        let groups = self.game.groups.iter().enumerate().filter(|_| sounds);
+        let groups = groups.map(|(i, g)| (QUIETER + i, &g.name, format!("{}%", self.volume(&g.name))));
+        for (i, name, now) in keys.chain(groups) {
             let at = all.len();
             all[3].inside.push(at);
             all.push(Hud { form: Form::Row, inside: vec![at + 1, at + 2], ..line("", Some(i)) });
-            let now = if self.page == Page::Listens(i) { "press a key".into() } else { keys.join(", ") };
             all.push(Hud { style: wide(Some(Long::Rest), 0.0), ..line(name, None) });
             all.push(Hud { style: wide(None, 1.0), ..line(&now, None) });
         }
@@ -328,6 +349,15 @@ impl Live {
             Some(GO_ON) => self.toggle_pause(),
             Some(CHANGE) => self.page = Page::Keys,
             Some(BACK) => self.page = Page::First,
+            Some(SOUNDS) => self.page = Page::Sounds,
+            Some(AS_BEFORE) if self.page == Page::Sounds => self.volumes.clear(),
+            Some(i) if (QUIETER..SOUNDS).contains(&i) => {
+                if let Some(name) = self.game.groups.get(i - QUIETER).map(|g| g.name.clone()) {
+                    let now = self.volume(&name);
+                    self.volumes.retain(|v| v.0 != name);
+                    self.volumes.push((name, if now == 0 { 100 } else { now.saturating_sub(25) }));
+                }
+            }
             Some(AS_BEFORE) => {
                 self.own.clear();
                 self.rebind();
@@ -335,7 +365,7 @@ impl Live {
             Some(i) => self.page = if self.page == Page::Listens(i) { Page::Keys } else { Page::Listens(i) },
             None => {}
         }
-        if matches!(button, Some(CHANGE | BACK)) {
+        if matches!(button, Some(CHANGE | SOUNDS | BACK)) {
             self.hands[1] = Hands::default();
         }
     }
@@ -372,15 +402,27 @@ impl Live {
         self.down.clear();
     }
 
-    /// The keys that the player gave to controls, to be kept apart from what the game saves: no other computer needs them.
+    /// How loud the player wants a group of sounds, in percent.
+    fn volume(&self, group: &str) -> u8 {
+        self.volumes.iter().find(|v| v.0 == group).map_or(100, |v| v.1)
+    }
+
+    /// The keys that the player gave to controls and how loud groups of sounds are, to be kept apart from what the game saves: no
+    /// other computer needs them.
     pub fn own_keys(&self) -> String {
-        Json::Object(self.own.iter().map(|(name, keys)| (name.clone(), keys.clone().into())).collect()).to_string()
+        let mut all = serde_json::Map::new();
+        self.own.iter().for_each(|(name, keys)| drop(all.insert(name.clone(), keys.clone().into())));
+        // No control has a space in its name.
+        self.volumes.iter().for_each(|(name, v)| drop(all.insert(format!("volume {name}"), (*v).into())));
+        Json::Object(all).to_string()
     }
 
     pub fn load_keys(&mut self, text: &str) {
         let all: Json = serde_json::from_str(if text.len() > MOST_KEYS { "" } else { text }).unwrap_or_default();
         let key = |k: &Json| k.as_str().filter(|k| is_key(k)).map(String::from);
         let keys = |v: &Json| v.as_array().filter(|a| a.len() < 30)?.iter().map(key).collect::<Option<Vec<_>>>();
+        let loud = |(name, v): (&String, &Json)| Some((name.strip_prefix("volume ")?.to_string(), v.as_u64()?.min(100) as u8));
+        self.volumes = all.as_object().into_iter().flatten().filter_map(loud).collect();
         self.own = all.as_object().into_iter().flatten().filter_map(|(name, v)| Some((name.clone(), keys(v)?))).collect();
         self.rebind();
     }
@@ -669,8 +711,18 @@ impl Live {
     }
 
     /// What one hears now: what began with these events, and the loops that are on.
-    pub fn heard(&self, events: &[Event]) -> [Vec<Voice>; 2] {
-        heard(&self.game, &self.sim.world(), events, self.player(), self.looked())
+    pub fn heard(&mut self, events: &[Event]) -> [Vec<Voice>; 2] {
+        let mut own = [1.0; MOST_GROUPS];
+        for (own, g) in own.iter_mut().zip(&self.game.groups) {
+            *own = f32::from(self.volume(&g.name)) / 100.0;
+        }
+        let (who, now) = ((self.player(), self.looked()), self.sim.world().tick + self.after);
+        heard(&self.sim, events, who, (&own, now), &mut self.hearing)
+    }
+
+    /// The room around the ears, as `Mixer` wants it.
+    pub fn room(&self) -> [f32; 3] {
+        self.hearing.room()
     }
 
     /// Whether nothing should be heard. Loops go on in silence.

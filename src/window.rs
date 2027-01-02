@@ -435,6 +435,7 @@ impl App {
         }
         if let Ok(mut m) = self.mixer.lock() {
             m.hear(&self.live.heard(&events), self.live.quiet());
+            m.room = self.live.room();
         }
         if well && !self.live.mistake.is_empty() {
             eprintln!("{}", plain(&self.live.mistake));

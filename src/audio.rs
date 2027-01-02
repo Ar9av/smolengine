@@ -2,8 +2,9 @@
 //! Layers are joined with ` + ` and play together. Each one fades out over its length, unless the sound is a loop.
 
 use crate::picture;
-use crate::sim::{Event, Rng, What, World};
-use crate::world::{Game, Sound, unknown};
+use crate::rooms::{self, Hearing, Rooms};
+use crate::sim::{Event, Rng, Shapes, Sim, What, World};
+use crate::world::{Game, MOST_GROUPS, Sound, unknown};
 use rapier3d::math::Vector as Vec3;
 use std::collections::BTreeSet;
 
@@ -119,8 +120,8 @@ pub fn load(game: &Game, rate: u32) -> Vec<Vec<f32>> {
     game.sounds.iter().map(|s| read(s).unwrap_or_default()).collect()
 }
 
-/// Who listens: where the ears are, and which way is right.
-pub struct Ears(Vec3, Vec3);
+/// Who listens: where the ears are, which way is right, and which way is ahead.
+pub struct Ears(pub Vec3, Vec3, Vec3);
 
 impl Ears {
     /// They are at what the camera follows, or at what a shot looks at, because the camera itself is often far away. But left and right
@@ -128,7 +129,8 @@ impl Ears {
     pub fn new(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> Self {
         let (eye, target) = picture::camera(game, w, player, look);
         let at = w.followed(game, player).filter(|_| w.show.shot(player, w.tick).is_none()).map_or(target, |t| t.at.into());
-        Self(at, (target - eye).cross(picture::upward(target - eye)).normalize_or(Vec3::X))
+        let ahead = (target - eye).normalize_or(Vec3::NEG_Z);
+        Self(at, ahead.cross(picture::upward(ahead)).normalize_or(Vec3::X), ahead)
     }
 
     /// How much of a sound from a place comes to each ear.
@@ -139,6 +141,22 @@ impl Ears {
         // Close by it comes from both sides, and never from one side alone.
         let side = way.dot(self.1) / far.max(3.0) * 0.8;
         [1.0 - side, 1.0 + side].map(|part| loud * part.min(1.0))
+    }
+
+    /// The same where walls and rooms count: how much comes to each ear, how much of that is dull, and how much a room gets of it.
+    pub fn sense(&self, game: &Game, w: &World, shapes: &Shapes, s: &Sound, at: [f32; 3]) -> ([f32; 2], f32, f32) {
+        let sides = self.hear(s, at);
+        if !game.acoustics || sides == [0.0; 2] {
+            return (sides, 0.0, 0.0);
+        }
+        let way = Vec3::from(at) - self.0;
+        let [free, through] = rooms::between(game, w, shapes, self.0, at.into());
+        // Ears are open to the front.
+        let behind = (-way.normalize_or_zero().dot(self.2)).max(0.0) * (way.length() / 3.0).min(1.0) * 0.4;
+        let whole = free + through;
+        let dull = 1.0 - free * (1.0 - behind) / whole;
+        // A room is as loud everywhere in it, so from far away one hears more of it than of the sound itself.
+        (sides.map(|v| v * whole), dull, (1.0 - way.length() / s.far) * whole * 0.35)
     }
 }
 
@@ -151,9 +169,19 @@ pub struct Voice {
     /// How loud on the left and on the right.
     pub sides: [f32; 2],
     pub pitch: f32,
+    /// Which part of it is dull, from 0 to 1.
+    pub dull: f32,
+    /// How loud it is in the room around the ears.
+    pub echo: f32,
 }
 
 impl Voice {
+    /// How loud it is in everything that it goes to: left and right, the same dull, and the room.
+    fn parts(&self) -> [f32; 5] {
+        let [left, right] = self.sides;
+        [left * (1.0 - self.dull), right * (1.0 - self.dull), left * self.dull, right * self.dull, self.echo]
+    }
+
     fn loud(&self) -> f32 {
         self.sides[0].max(self.sides[1])
     }
@@ -164,13 +192,25 @@ const MOST_VOICES: usize = 24;
 /// Loops at once: the loudest ones.
 const MOST_LOOPS: usize = 12;
 
-/// What begins to sound for a player, and the loops that are on.
-pub fn heard(game: &Game, w: &World, events: &[Event], player: usize, look: Option<[f32; 2]>) -> [Vec<Voice>; 2] {
+/// What begins to sound for a player, and the loops that are on. `own` is how loud the player wants each group, and `now` are ticks that
+/// also go on after the end.
+pub fn heard(
+    sim: &Sim,
+    events: &[Event],
+    (player, look): (usize, Option<[f32; 2]>),
+    (own, now): (&[f32; MOST_GROUPS], u32),
+    hearing: &mut Hearing,
+) -> [Vec<Voice>; 2] {
+    let (game, shapes, w) = (&*sim.shared.game, &sim.shared.shapes, &*sim.world());
     let ears = std::cell::OnceCell::new();
+    let ears = || ears.get_or_init(|| Ears::new(game, w, player, look));
+    if game.acoustics {
+        hearing.look(game, w, shapes, ears().0);
+    }
     let voice = |sound: usize, of: u32, at: Option<[f32; 3]>, [pitch, loud]: [f32; 2]| {
         let s = &game.sounds[sound];
-        let sides = at.map_or([1.0; 2], |at| ears.get_or_init(|| Ears::new(game, w, player, look)).hear(s, at));
-        Some(Voice { sound, of, sides: sides.map(|v| v * loud * s.volume), pitch }).filter(|v| v.loud() > 0.0)
+        let sides = at.map_or([1.0; 2], |at| ears().hear(s, at)).map(|v| v * loud * s.volume);
+        Some((Voice { sound, of, sides, pitch, dull: 0.0, echo: 0.0 }, at, loud * s.volume)).filter(|v| v.0.loud() > 0.0)
     };
     let starts = events.iter().filter_map(|e| match &e.what {
         What::Sound(which, from, how) if !game.sounds[*which].loops => voice(*which, 0, from.map(|f| f.1), *how),
@@ -185,12 +225,23 @@ pub fn heard(game: &Game, w: &World, events: &[Event], player: usize, look: Opti
         voice(*which, of.unwrap_or(0), at, *how)
     });
     let [mut starts, mut loops] = [starts.collect::<Vec<_>>(), loops.collect()];
-    [&mut starts, &mut loops].into_iter().for_each(|all| all.sort_by(|a, b| b.loud().total_cmp(&a.loud())));
+    [&mut starts, &mut loops].into_iter().for_each(|all| all.sort_by(|a, b| b.0.loud().total_cmp(&a.0.loud())));
     // The same one twice at once would only be louder.
     let mut known = BTreeSet::new();
-    starts.retain(|v| known.insert(v.sound));
+    starts.retain(|v| known.insert(v.0.sound));
+    starts.truncate(MOST_VOICES);
     loops.truncate(MOST_LOOPS);
-    [starts, loops]
+    // Only for what is heard at all, because looking for walls takes time.
+    let sense = |(mut v, at, loud): (Voice, Option<[f32; 3]>, f32)| {
+        if let Some(at) = at.filter(|_| game.acoustics) {
+            let (sides, dull, echo) = ears().sense(game, w, shapes, &game.sounds[v.sound], at);
+            (v.sides, v.dull, v.echo) = (sides.map(|v| v * loud), dull, echo * loud);
+        }
+        v
+    };
+    let mut all = [starts, loops].map(|all| all.into_iter().map(sense).collect::<Vec<_>>());
+    hearing.mix(game, w, now, own, &mut all);
+    all
 }
 
 /// A voice at work: where it is in its samples, and how loud it is now, which follows how loud it should be.
@@ -198,7 +249,7 @@ struct Playing {
     voice: Voice,
     loops: bool,
     at: f64,
-    now: [f32; 2],
+    now: [f32; 5],
 }
 
 /// All sounds of a game, and those that play now.
@@ -212,6 +263,12 @@ pub struct Mixer {
     master: f32,
     /// Samples since the game was last heard of.
     alone: usize,
+    /// The room around the ears, as `Hearing::room` says it.
+    pub room: [f32; 3],
+    /// What makes dull sounds and echoes, since the first one.
+    rooms: Option<Rooms>,
+    /// What goes to it: left, right, and into the room.
+    sent: Vec<[f32; 3]>,
 }
 
 /// Without news from the game for this long, it stands still, and its loops must not go on.
@@ -232,7 +289,7 @@ impl Mixer {
     pub fn hear(&mut self, [starts, loops]: &[Vec<Voice>; 2], quiet: bool) {
         (self.quiet, self.alone) = (quiet, 0);
         for v in starts.iter().filter(|_| !quiet) {
-            self.playing.push(Playing { voice: *v, loops: false, at: 0.0, now: v.sides });
+            self.playing.push(Playing { voice: *v, loops: false, at: 0.0, now: v.parts() });
             let all = self.playing.iter().enumerate().filter(|(_, p)| !p.loops);
             if all.clone().count() > MOST_VOICES
                 && let Some((i, _)) = all.min_by(|a, b| a.1.voice.loud().total_cmp(&b.1.voice.loud()))
@@ -240,7 +297,7 @@ impl Mixer {
                 self.playing.remove(i);
             }
         }
-        self.playing.iter_mut().filter(|p| p.loops).for_each(|p| p.voice.sides = [0.0; 2]);
+        self.playing.iter_mut().filter(|p| p.loops).for_each(|p| (p.voice.sides, p.voice.echo) = ([0.0; 2], 0.0));
         for v in loops {
             let same = |p: &&mut Playing| p.loops && (p.voice.of, p.voice.sound) == (v.of, v.sound);
             match self.playing.iter_mut().find(same) {
@@ -250,7 +307,7 @@ impl Mixer {
                     // Ten fires that burn since the start must not sound like one loud fire.
                     let part = (f64::from(v.of) * 0.618).fract();
                     let at = part * self.sounds.get(v.sound).map_or(0, Vec::len) as f64;
-                    self.playing.push(Playing { voice: *v, loops: true, at, now: [0.0; 2] });
+                    self.playing.push(Playing { voice: *v, loops: true, at, now: [0.0; 5] });
                 }
             }
         }
@@ -259,19 +316,25 @@ impl Mixer {
     /// The next samples of everything together, left and right in turn, always from -1 to 1.
     pub fn fill(&mut self, out: &mut [f32], rate: u32) {
         out.fill(0.0);
+        if self.rooms.is_none() && self.playing.iter().any(|p| p.voice.dull + p.voice.echo > 0.0) {
+            self.rooms = Some(Rooms::new(rate));
+        }
+        self.sent.clear();
+        self.sent.resize(out.len() / 2, [0.0; 3]);
         let rate = rate as f32;
         for p in &mut self.playing {
             let Some(s) = self.sounds.get(p.voice.sound).filter(|s| !s.is_empty()) else { continue };
             let most = 1.0 / (SOFT[usize::from(p.voice.of == 0)] * rate);
-            for pair in out.as_chunks_mut::<2>().0 {
+            let wanted = p.voice.parts();
+            for (pair, sent) in out.as_chunks_mut::<2>().0.iter_mut().zip(&mut self.sent) {
                 if p.loops {
                     p.at %= s.len() as f64;
                 }
                 let Some(v) = s.get(p.at as usize) else { break };
                 let next = s.get(p.at as usize + 1).copied().unwrap_or(if p.loops { s[0] } else { 0.0 });
                 let v = (v + (next - v) * p.at.fract() as f32) * 0.5;
-                for (i, o) in pair.iter_mut().enumerate() {
-                    p.now[i] += (p.voice.sides[i] - p.now[i]).clamp(-most, most);
+                for (i, o) in pair.iter_mut().chain(sent).enumerate() {
+                    p.now[i] += (wanted[i] - p.now[i]).clamp(-most, most);
                     *o += v * p.now[i];
                 }
                 p.at += f64::from(p.voice.pitch);
@@ -280,8 +343,11 @@ impl Mixer {
         let sounds = &self.sounds;
         self.playing.retain(|p| {
             let left = sounds.get(p.voice.sound).is_some_and(|s| p.at < s.len() as f64);
-            if p.loops { p.now != [0.0; 2] || p.voice.sides != [0.0; 2] } else { left }
+            if p.loops { p.now != [0.0; 5] || p.voice.sides != [0.0; 2] } else { left }
         });
+        if let Some(rooms) = &mut self.rooms {
+            rooms.fill(out, &self.sent, self.room, rate);
+        }
         let (wanted, most) = (f32::from(!self.quiet && (self.alone as f32) < ALONE * rate), 1.0 / (0.03 * rate));
         self.alone += out.len() / 2;
         for pair in out.as_chunks_mut::<2>().0 {
@@ -371,7 +437,7 @@ mod tests {
     }
 
     fn voice(sound: usize, of: u32, sides: [f32; 2]) -> Voice {
-        Voice { sound, of, sides, pitch: 1.0 }
+        Voice { sound, of, sides, pitch: 1.0, dull: 0.0, echo: 0.0 }
     }
 
     /// One side of what comes next, with this said to the mixer before every 0.01 seconds.

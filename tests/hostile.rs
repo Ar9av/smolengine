@@ -72,7 +72,7 @@ fn names_as_text_do_not_get_past_the_check() {
 fn sounds_stay_within_their_limits() {
     let open = |sound: &str, rule: &str| {
         let json = format!(
-            r#"{{ "smolengine": 1, "name": "T", "sounds": {{ "hum": {sound}, "ping": "sine 440 .1" }}, "kinds": {{ "a": {{ "body": "none" }} }},
+            r#"{{ "smolengine": 1, "name": "T", "acoustics": true, "groups": {{ "music": 0.5, "talk": {{ "under": "music" }} }}, "sounds": {{ "hum": {sound}, "ping": "sine 440 .1" }}, "kinds": {{ "a": {{ "body": "none" }} }},
             "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
         );
         Game::parse(&json, &format!("fn a_tick(g, me) {{ {rule} }}")).map(Rc::new).map_err(|e| e.join("\n"))
@@ -86,9 +86,25 @@ fn sounds_stay_within_their_limits() {
         (r#"{ "loop": 1, "sound": "sine 440 .1" }"#.into(), "sounds.hum.loop: must be true or false"),
         (r#"{ "loop": true }"#.into(), "sounds.hum: is missing"),
         ("5".into(), "sounds.hum: must be text"),
+        (hum(r#", "group": "musik""#), "did you mean \"music\""),
     ] {
         let said = open(&sound, "").unwrap_err();
         assert!(said.contains(says), "{sound}: {said}");
+    }
+    for (more, says) in [
+        (r#""acoustics": 1"#, "acoustics: must be true or false"),
+        (r#""groups": { "a": 5 }"#, "groups.a.volume"),
+        (r#""groups": { "a": { "under": "a" } }"#, "groups.a.under: unknown other group \"a\""),
+        (r#""groups": { "a": { "under": "b", "to": 2 }, "b": 1 }"#, "groups.a.to"),
+        (r#""groups": { "A b": "loud" }"#, "groups.A b"),
+        (
+            r#""groups": { "a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 1, "h": 1, "i": 1 }"#,
+            "groups: a game can have up to 8",
+        ),
+    ] {
+        let json = format!(r#"{{ "smolengine": 1, "name": "T", "levels": {{ "l": [] }}, {more} }}"#);
+        let said = Game::parse(&json, "").unwrap_err().join("\n");
+        assert!(said.contains(says), "{more}: {said}");
     }
     for (rule, says) in [
         ("sound(me, \"hum\", 0.0 / 0.0);", "not finite"),
@@ -104,6 +120,11 @@ fn sounds_stay_within_their_limits() {
         ("shot(1, 2, 3, 0, 0, 0, 1, 3);", "players 1 and 2"),
         ("shot(1, 2, 3);", "write shot("),
         ("sound(me, \"hum\", 1, 1, 1);", "write sound("),
+        ("volume(\"musik\", 1);", "did you mean \"music\""),
+        ("volume(\"mu\" + \"sik\", 1);", "did you mean \"music\""),
+        ("volume(\"music\", 5);", "from 0 to 4"),
+        ("volume(\"music\", 0.0 / 0.0);", "not finite"),
+        ("volume(\"music\");", "write volume("),
     ] {
         let said = open(&hum(""), rule).and_then(|g| Sim::new(&g, 1, 0).map_err(|e| e.join("\n"))?.step(Keys::default()));
         assert!(said.as_ref().is_err_and(|e| e.contains(says)), "{rule}: {said:?}");
@@ -115,7 +136,7 @@ fn sounds_stay_within_their_limits() {
     for _ in 0..3 {
         // It ends with a mistake, or goes on: both in good time.
         let _ = sim.step(Keys::default());
-        smolengine::audio::heard(&game, &sim.world(), &sim.shared.events.borrow(), 0, None);
+        smolengine::audio::heard(&sim, &sim.shared.events.borrow(), (0, None), (&[1.0; 8], 0), &mut Default::default());
     }
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }

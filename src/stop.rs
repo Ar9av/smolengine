@@ -3,14 +3,14 @@
 
 use crate::describe;
 use crate::play::{Inputs, Keys};
-use crate::rules::{GONE, Me, Shared, ask, changes, names, shown};
+use crate::rules::{ENDLESS, GONE, Me, Shared, ask, changes, names, shown};
 use crate::run::{Play, question, seconds};
 use crate::sim::{Sim, World};
 use crate::why::why;
 use crate::world::Game;
 use rhai::{
-    AST, ASTNode, Dynamic, Engine, EvalAltResult, EvalContext, Expr, FnCallExpr, Module, Position, Scope, ScriptFuncPayload, Stmt,
-    StmtBlock,
+    AST, ASTNode, Dynamic, Engine, EvalAltResult, EvalContext, Expr, FnCallExpr, Module, Position, Scope, ScriptFuncPayload,
+    Stmt, StmtBlock,
 };
 use std::rc::Rc;
 
@@ -224,7 +224,7 @@ fn open(sim: &mut Sim) -> Vec<Place> {
     engine.on_var(move |name, _, context| {
         let Some(n) = name.strip_prefix(MARK).and_then(|n| n.parse().ok()) else { return Ok(None) };
         // Two for each mark, as the language counts.
-        s.extra.set(s.extra.get() + 2);
+        s.most.set(s.most.get() + 2);
         if let Some(t) = &mut *s.trace.borrow_mut()
             && t.step(&s, &context, n)
         {
@@ -357,7 +357,9 @@ impl Stopper {
             let Some(place) = plan.places.iter().find(here) else {
                 let near = plan.places.iter().map(|p| p.at.0).min_by_key(|l| l.abs_diff(line.unwrap_or(0)));
                 let hint = near.map_or(String::new(), |n| format!(", the nearest that does is {n}"));
-                return Err(line.map_or(format!("nothing runs in {head}"), |n| format!("nothing runs in line {n} of game.rhai{hint}")));
+                return Err(
+                    line.map_or(format!("nothing runs in {head}"), |n| format!("nothing runs in line {n} of game.rhai{hint}"))
+                );
             };
             let names = ast.iter_fn_def().find(|f| *f.name == *place.of).map(|f| inside(f)).unwrap_or_default();
             plan.test = test.map(|t| sim.rules.question_about(t, &names)).transpose()?;
@@ -407,7 +409,7 @@ impl Stopper {
             past.to(&self.sim, tick);
         }
         let s = self.sim.shared.clone();
-        s.extra.set(0);
+        s.most.set(ENDLESS);
         let truth = |sim: &Sim| self.plan.truth.as_ref().is_some_and(|q| sim.rules.is_true(q).unwrap_or(false));
         self.was = truth(&self.sim);
         *s.trace.borrow_mut() = Some(Box::new(Trace { plan: self.plan.clone(), here, ..Trace::default() }));

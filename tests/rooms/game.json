@@ -1,0 +1,44 @@
+{
+  "smolengine": 1,
+  "name": "Rooms",
+  "acoustics": true,
+  "controls": { "left": ["A", "Left"], "right": ["D", "Right"], "up": ["W", "Up"], "down": ["S", "Down"], "talk": ["T", "PadY"] },
+  "groups": {
+    "music": { "volume": 0.5, "under": "voices", "to": 0.2 },
+    "voices": 1,
+    "effects": 0.8
+  },
+  "sounds": {
+    "song": { "sound": "sine 110 2 + sine 165 2 + sine 220 2", "loop": true, "group": "music" },
+    "radio": { "sound": "square 440 .2 + saw 220 .4", "loop": true, "far": 40, "group": "effects" },
+    "step": { "sound": "noise .03 + sine 90 .05", "group": "effects" },
+    "hello": { "sound": "saw 180>140 .5 + sine 360>280 .4", "far": 40, "group": "voices" }
+  },
+  "look": { "camera": [0, 20, 7], "follow": "player", "sky": "#87b5d9" },
+  "kinds": {
+    "player": { "shape": "capsule 0.4 1.6", "color": "#ffd166", "body": "character", "fields": { "walked": 0.0 } },
+    "meadow": { "shape": "box 60 1 40", "color": "#6a994e", "pattern": "grass", "body": "fixed" },
+    "long": { "shape": "box 16 7 1", "color": "#8d99ae", "pattern": "bricks", "body": "fixed" },
+    "back": { "shape": "box 1 7 12", "color": "#8d99ae", "pattern": "bricks", "body": "fixed" },
+    "front": { "shape": "box 1 7 5", "color": "#8d99ae", "pattern": "bricks", "body": "fixed" },
+    "flags": { "shape": "box 16 0.2 12", "color": "#8d99ae", "pattern": "cobbles", "body": "fixed" },
+    "roof": { "shape": "box 17 0.4 13", "color": "#8d99ae", "opacity": 0.15, "pattern": "tiles", "body": "fixed" },
+    "radio": { "shape": "box 0.6 0.6 0.6", "color": "#e63946", "glow": 0.6, "body": "fixed" }
+  },
+  "levels": {
+    "hall": [
+      { "kind": "meadow", "at": [0, -0.5, 0] },
+      { "kind": "flags", "at": [8, 0.05, 0] },
+      { "kind": "roof", "at": [8, 7.2, 0] },
+      { "kind": "long", "at": [8, 3.5, -6] },
+      { "kind": "long", "at": [8, 3.5, 6] },
+      { "kind": "back", "at": [16, 3.5, 0] },
+      { "kind": "front", "at": [0, 3.5, -3.5] },
+      { "kind": "front", "at": [0, 3.5, 3.5] },
+      { "kind": "radio", "at": [8, 0.6, -3] },
+      { "kind": "player", "at": [-10, 1, -4] }
+    ]
+  },
+  "first": "hall",
+  "hud": [{ "text": "WASD walk, T talks. The radio is in the stone hall: behind the wall it is dull, and inside it rings." }]
+}

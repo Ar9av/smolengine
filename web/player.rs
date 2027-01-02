@@ -315,8 +315,15 @@ pub extern "C" fn sound(which: usize) -> *const usize {
     list(with(|p| p.sounds.get(which).map(|s| at(s).to_vec()).unwrap_or_default()))
 }
 
-/// Lets time pass, and gives the sounds that begin in it: how many, and then those and all loops that are on. Each is five numbers:
-/// which one, the thing that it comes from, and, as fractions, how loud it is on the left and on the right, and how high.
+/// What one of three rooms makes of a click, left and then right.
+#[unsafe(no_mangle)]
+pub extern "C" fn answer(which: usize) -> *const usize {
+    list(smolengine::rooms::answer(which, RATE).iter().map(|v| v.to_bits() as usize).collect())
+}
+
+/// Lets time pass, and gives the sounds that begin in it: how many, how much of each of the three rooms is around the ears, and then
+/// those and all loops that are on. Each is seven numbers: which one, the thing that it comes from, and, as fractions, how loud it
+/// is on the left and on the right, how high, which part of it is dull, and how loud it is in the room.
 #[unsafe(no_mangle)]
 pub extern "C" fn advance(seconds: f64) -> *const usize {
     NOW.set(NOW.get() + seconds);
@@ -332,10 +339,14 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
             }
         }
         let numbers = |v: &audio::Voice| {
-            let [left, right, pitch] = [v.sides[0], v.sides[1], v.pitch].map(|n| n.to_bits() as usize);
-            [v.sound, v.of as usize, left, right, pitch]
+            let [left, right, pitch, dull, echo] =
+                [v.sides[0], v.sides[1], v.pitch, v.dull, v.echo].map(|n| n.to_bits() as usize);
+            [v.sound, v.of as usize, left, right, pitch, dull, echo]
         };
-        std::iter::once(heard[0].len()).chain(heard.iter().flatten().flat_map(numbers)).collect()
+        let mut all = vec![heard[0].len()];
+        all.extend(p.live.room().map(|n| n.to_bits() as usize));
+        heard.iter().flatten().for_each(|v| all.extend(numbers(v)));
+        all
     }))
 }
 

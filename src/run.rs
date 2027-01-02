@@ -4,6 +4,7 @@ use crate::audio::Ears;
 use crate::describe::{describe, point};
 use crate::picture::{Extra, Picture, Shapes, many};
 use crate::play::{Inputs, TICKS_PER_SECOND};
+use crate::rooms::Hearing;
 use crate::rules::{GONE, MOST_EVENTS};
 use crate::sim::{Event, Over, Sim, Thing, What, World};
 use crate::world::{Game, Reader, unknown};
@@ -325,7 +326,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     let changes = input.changes();
     let (mut path, mut whose) = (Vec::new(), walk.as_ref().map(|k| k.id));
     see(&sim.world());
-    let mut loud = BTreeMap::new();
+    let mut heard = (BTreeMap::new(), Hearing::default());
     let mut reached = 0;
     let mut lost_things = BTreeSet::new();
     while (until.is_empty() || reached < until.len()) && sim.world().over.is_none() && sim.world().tick < last {
@@ -357,7 +358,7 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         }
         let w = sim.world();
         see(&w);
-        listen(game, &w, &sim.shared.events.borrow(), tick, &mut loud);
+        listen(game, &sim, &sim.shared.events.borrow(), tick, &mut heard);
         for t in w.things.awake().map(|i| &w.things[i]) {
             if t.at[1] < -1000.0 && lost_things.insert(t.kind) {
                 r.notes.push(format!("a {} fell out of the world at {}", game.kinds[t.kind].name, seconds(w.tick)));
@@ -464,15 +465,16 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     if let Some(k) = &walk {
         r.story.extend(flights.lines(&game.kinds[k.kind].name));
     }
-    r.story.extend(events(game, &sim, &loud));
+    r.story.extend(events(game, &sim, &heard.0));
     r.last = game.fields.iter().zip(&w.game).map(|(f, v)| (f.0.clone(), v.to_string())).collect();
     r.last.extend(walk.iter().map(|k| (format!("{} at", game.kinds[k.kind].name), point(k.now))));
     (r.end, r.hash, r.ticks) = (describe(game, &w), w.hash(), w.tick);
     Ok(r)
 }
 
-/// For each sound: how loud it was at the least and at the most, how far to the right, and how high.
-type Loud = BTreeMap<String, [[f32; 2]; 3]>;
+/// For each sound: how loud it was at the least and at the most, how far to the right, how high, how dull, and for how many seconds
+/// the room rang.
+type Loud = BTreeMap<String, [[f32; 2]; 5]>;
 
 /// What a sound is called in a report.
 fn called(game: &Game, which: usize, kind: Option<usize>) -> String {
@@ -482,7 +484,8 @@ fn called(game: &Game, which: usize, kind: Option<usize>) -> String {
 }
 
 /// Notes what one hears after a tick. Loops change slowly, so they are not asked every time.
-fn listen(game: &Game, w: &World, events: &[Event], tick: u32, loud: &mut Loud) {
+fn listen(game: &Game, sim: &Sim, events: &[Event], tick: u32, (loud, hearing): &mut (Loud, Hearing)) {
+    let (w, shapes) = (&*sim.world(), &sim.shared.shapes);
     let new = events.iter().rev().take_while(|e| e.tick == tick);
     let new = new.filter_map(|e| if let What::Sound(which, from, how) = e.what { Some((which, from, how)) } else { None });
     let on = w.show.loops.iter().filter(|_| tick.is_multiple_of(6) && w.over.is_none()).filter_map(|((of, which), how)| {
@@ -490,19 +493,33 @@ fn listen(game: &Game, w: &World, events: &[Event], tick: u32, loud: &mut Loud) 
         // One that is gone is silent.
         (!matches!(t, Some(None))).then(|| (*which, t.flatten().map(|t| (t.kind, t.at)), *how))
     });
+    let all: Vec<_> = new.chain(on).collect();
+    all.iter().for_each(|v| hearing.note(&game.sounds[v.0], v.2[0], tick));
     let mut ears = None;
-    for (which, from, [pitch, volume]) in new.chain(on) {
-        let s = &game.sounds[which];
-        let sides = from.map_or([1.0; 2], |f| ears.get_or_insert_with(|| Ears::new(game, w, 0, None)).hear(s, f.1));
+    for (which, from, [pitch, volume]) in all {
+        let (s, mut rings) = (&game.sounds[which], 0.0);
+        let (sides, dull, _) = from.map_or(([1.0; 2], 0.0, 0.0), |f| {
+            let (ears, room) = ears.get_or_insert_with(|| {
+                let (ears, mut room) = (Ears::new(game, w, 0, None), Hearing::default());
+                if game.acoustics {
+                    room.look(game, w, shapes, ears.0);
+                }
+                (ears, room.rings())
+            });
+            rings = if room[1] > 0.1 { room[0] } else { 0.0 };
+            ears.sense(game, w, shapes, s, f.1)
+        });
         let most = sides[0].max(sides[1]);
-        let one = [most * volume * s.volume, if most > 0.0 { sides[1] - sides[0] } else { 0.0 } / most.max(1e-6), pitch];
+        let volume = volume * s.volume * hearing.part(game, w, s, tick);
+        let side = if most > 0.0 { sides[1] - sides[0] } else { 0.0 } / most.max(1e-6);
+        let one = [most * volume, side, pitch, dull, rings];
         let known = loud.entry(called(game, which, from.map(|f| f.0))).or_insert(one.map(|n| [n, n]));
         known.iter_mut().zip(one).for_each(|(k, n)| *k = [k[0].min(n), k[1].max(n)]);
     }
 }
 
 /// How loud a sound was, in words. Nothing when it was always as it is.
-fn how_loud([volume, side, pitch]: &[[f32; 2]; 3]) -> String {
+fn how_loud([volume, side, pitch, dull, rings]: &[[f32; 2]; 5]) -> String {
     let range = |from: String, to: String| if from == to { from } else { format!("{from} to {to}") };
     let percent = |n: f32| format!("{}%", (n * 100.0).round());
     let mut out = match volume {
@@ -517,6 +534,14 @@ fn how_loud([volume, side, pitch]: &[[f32; 2]; 3]) -> String {
     }
     if *pitch != [1.0, 1.0] {
         out += &format!(", {} times as high", range(round(pitch[0]).to_string(), round(pitch[1]).to_string()));
+    }
+    match dull {
+        [_, most] if *most < 0.6 => {}
+        [least, _] => out += if *least < 0.6 { ", at times dull behind a wall" } else { ", dull behind a wall" },
+    }
+    if rings[1] > 0.0 {
+        let times = if rings[0] == 0.0 { "at times " } else { "" };
+        out += &format!(", {times}in a room that rings {} s", round((rings[1] * 10.0).round() / 10.0));
     }
     out
 }

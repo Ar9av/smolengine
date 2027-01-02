@@ -57,6 +57,29 @@ fn lift_tick(g, me) {
 
 You cannot hear it, but `play` says how it was for the player: `loop "engine" of lift at tick 30, 20% to 80% loud, left to middle, 0.8 to 1.1 times as high`.
 
+## Walls, rooms and groups of sounds
+
+`"acoustics": true` in `game.json` makes sounds with a place belong to it, in the browser as in the window:
+
+- A wall between the player and the sound makes it dull, and about half as loud; each further wall again, up to three. Walls are all kinds with the body `fixed` or `moving`, so a door that opens lets the sound out. Near an edge or a doorway a part of it comes around. What is behind the camera is a little duller too.
+- A room rings by its size and by what it is made of: bricks, cobbles, tiles, cracks, water and metal for long, plain colors and wood for less, grass and leaves for a moment. Where half of all ways are open, as outdoors, nothing rings. A roof counts.
+- Sounds without a place, such as music, stay as they are.
+
+`groups` are sounds that get louder or quieter together, up to 8 of them:
+
+```json
+"groups": {
+  "music": { "volume": 0.5, "under": "voices", "to": 0.2 },
+  "voices": 1,
+  "effects": 0.8
+},
+"sounds": { "song": { "sound": "assets/theme.wav", "loop": true, "group": "music" }, "hello": { "sound": "assets/hello.wav", "group": "voices" } }
+```
+
+`under` makes music give way: while a sound of `voices` is heard, music has `to` of its strength, 0.3 if you do not say it. `volume("music", 0.2)` sets a group from a rule, until the next call. Players find the groups in the pause under "Sounds", and their choice stays for the next time. Loops follow all this; a short sound keeps what it began with.
+
+`play` says how it was: `loop "radio" of radio at tick 0, 11% to 64% loud, right, at times dull behind a wall, at times in a room that rings 2.1 s`. [tests/rooms](../tests/rooms) has a stone hall to walk into. `acoustics` listens from one place, where the player is: a sound that rings in a far hall does not ring when one hears it from a meadow.
+
 ## Sticks, triggers and a gamepad that shakes
 
 `amount("right")` is how far a control is down, from 0 to 1 in steps of 1/15: a key gives 1, a stick or trigger says how far. `held` and `pressed` go on as before. So one walks slowly and steers gently:

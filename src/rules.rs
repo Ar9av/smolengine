@@ -80,8 +80,8 @@ pub struct Shared {
     pub clock: Cell<Option<fn() -> f64>>,
     /// Seconds that physics took by that clock.
     pub physics: Cell<f64>,
-    /// Script steps of somebody who watches the rules, which are none of the game.
-    pub extra: Cell<u64>,
+    /// `ENDLESS`, and more for somebody who watches the rules, as that is none of the game.
+    pub most: Cell<u64>,
     /// Writes down where the rules go, for somebody who stops them.
     #[cfg(not(target_family = "wasm"))]
     pub trace: RefCell<Option<Box<crate::stop::Trace>>>,
@@ -102,7 +102,7 @@ impl Shared {
             costs: None.into(),
             clock: None.into(),
             physics: 0.0.into(),
-            extra: 0.into(),
+            most: ENDLESS.into(),
             #[cfg(not(target_family = "wasm"))]
             trace: None.into(),
         })
@@ -352,7 +352,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.on_progress(move |n| {
         c.call.set(n);
-        (c.steps.get() + n > ENDLESS + c.extra.get()).then(|| "this looks like a loop that never ends".into())
+        (c.steps.get() + n > c.most.get()).then(|| "this looks like a loop that never ends".into())
     });
     let c = s.clone();
     e.on_print(move |text| c.log(What::Print(text.chars().take(500).collect())));
@@ -854,6 +854,13 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("sound", move |m: Me, name: &str, high: Dynamic| sound(&c, Some(m), name, [high, usual()]));
     let c = s.clone();
     e.register_fn("sound", move |m: Me, name: &str, high: Dynamic, loud: Dynamic| sound(&c, Some(m), name, [high, loud]));
+    let c = s.clone();
+    e.register_fn("volume", move |group: &str, loud: Dynamic| -> Res<()> {
+        let known = || c.game.groups.iter().map(|g| g.name.as_str());
+        let which = known().position(|k| k == group).ok_or_else(|| unknown("group of sounds", group, known()))?;
+        c.world.borrow_mut().show.volumes[which] = Some(within("volume", &loud, 0.0, 4.0)?);
+        Ok(())
+    });
     let hush = move |c: &Shared, m: Option<Me>, name: Option<&str>| -> Res<()> {
         let which = name.map(|name| named(c, name)).transpose()?;
         if let Some(s) = which.map(|i| &c.game.sounds[i]).filter(|s| !s.loops) {
@@ -1527,7 +1534,9 @@ impl Rules {
     /// Looks at the watched value, if there is one, after something that `who` names.
     pub fn look(&self, who: impl Fn() -> String) {
         #[cfg(not(target_family = "wasm"))]
-        crate::stop::after(&self.shared, &self.engine, &who);
+        if self.shared.trace.borrow().is_some() {
+            crate::stop::after(&self.shared, &self.engine, &who);
+        }
         if let Some(watch) = &mut *self.shared.watch.borrow_mut() {
             let now = self.value(&watch.question).unwrap_or_else(|e| e);
             if now != watch.now && watch.log.len() < MOST_EVENTS {
@@ -1706,6 +1715,7 @@ const HANDS: [&str; 3] = ["hand", "right hand", "left hand"];
 enum Names {
     Control,
     Sound,
+    Group,
     Kind,
     Level,
     Menu,
@@ -1723,7 +1733,8 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 74] = [
+const CALLS: [(&str, &str, &[Names]); 75] = [
+    ("volume", "volume(\"music\", 0.3)", &[Names::Group, Any]),
     ("amount", "amount(\"right\")", &[Control]),
     ("rumble", "rumble(0.5, 0.2)", &[Any, Any, Any]),
     ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
@@ -2216,6 +2227,7 @@ impl<'a> Reading<'a> {
             Any => return,
             Control => ("control", g.controls.iter().map(|c| c.0.as_str()).collect()),
             Sound => ("sound", g.sounds.iter().map(|s| s.name.as_str()).collect()),
+            Names::Group => ("group of sounds", g.groups.iter().map(|s| s.name.as_str()).collect()),
             Names::Kind => ("kind", g.kind_names().collect()),
             Names::Menu if text.is_empty() => return,
             Names::Menu => ("menu", g.menus.iter().map(String::as_str).collect()),

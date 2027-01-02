@@ -271,6 +271,8 @@ pub struct Show {
     /// The loops that are on, by the thing they come from and the number of the sound: how high, and how loud. What sounds is always
     /// worked out from this, so nothing goes on after a rewind, a new start or a new level.
     pub loops: BTreeMap<(Option<u32>, usize), [f32; 2]>,
+    /// How loud rules want each group of sounds.
+    pub volumes: [Option<f32>; crate::world::MOST_GROUPS],
     /// Where rules want the camera of each player.
     pub shot: [Option<Shot>; 2],
     /// What lines of the HUD said last that move when they change, and when that was.
@@ -1009,7 +1011,7 @@ impl World {
         let me = self.things[i].kind;
         let solid =
             |t: &Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger) && !game.passes(me, t.kind);
-        self.meets(game, shapes, ray, |n, t| n != i && solid(t))
+        self.meets(game, shapes, ray, &|n, t| n != i && solid(t))
     }
 
     /// The same, and also the place where it is met, which way the surface faces there, and how far that is.
@@ -1068,7 +1070,7 @@ impl World {
         game: &Game,
         shapes: &Shapes,
         ray: &Ray,
-        test: impl Fn(usize, &Thing) -> bool,
+        test: &dyn Fn(usize, &Thing) -> bool,
     ) -> Option<(usize, f32)> {
         let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
         let asleep = fixed.intersect_ray(*ray, 1.0, true).filter_map(|(_, c, _)| self.find(c.user_data as u32));
