@@ -290,6 +290,16 @@ impl Rig {
     fn rest(&self) -> Vec<Stand> {
         self.joints.iter().map(|j| j.rest).collect()
     }
+
+    /// Whether the hips come close to the height of the feet or go far, so that it means nothing without the legs.
+    fn whole(&self, joints: &[Vec3]) -> bool {
+        let Some((waist, leg)) = self.waist.zip(self.legs.first()) else { return true };
+        let (hips, foot, many) = (self.joints[waist].parent, leg[2], self.joints.len());
+        let all = self.stand(&self.rest());
+        let high = place(&all[hips]).y - place(&all[foot]).y;
+        let (low, far) = mesh_bounds(joints.chunks(many).map(|f| f[hips] - Vec3::Y * f[foot].y));
+        low.y < high * 0.3 || (far - low).with_y(0.0).length() > high
+    }
 }
 
 impl Bones {
@@ -311,8 +321,9 @@ impl Bones {
         mesh
     }
 
-    /// Works one movement out. With `steps` it stays in its place, however far it goes in the file. `room` is what is left for all.
-    pub fn clip(&self, which: usize, steps: bool, room: &mut usize) -> Result<Clip, String> {
+    /// Works one movement out, for these bones or for those of another file. With `steps` it stays in its place, however far it goes
+    /// in the file. `room` is what is left for all.
+    pub fn clip(&self, which: usize, steps: bool, room: &mut usize, fit: Option<&Fit>) -> Result<Clip, String> {
         struct Track {
             joint: usize,
             part: usize,
@@ -327,8 +338,9 @@ impl Bones {
             *room = room.checked_sub(n).ok_or("all movements together are too long")?;
             Ok::<_, String>(())
         };
-        let many = self.rig.joints.len();
-        take(many)?;
+        let rig = fit.map_or(&self.rig, |f| &f.rig);
+        let many = rig.joints.len();
+        take(many + self.rig.joints.len())?;
         let mut tracks = Vec::new();
         let mut clocks: BTreeMap<usize, Rc<Vec<f32>>> = BTreeMap::new();
         for c in j["animations"][which]["channels"].as_array().into_iter().flatten() {
@@ -371,7 +383,7 @@ impl Bones {
             return Err(format!("it takes {long:.0} seconds, and the limit is {LONGEST}"));
         }
         let count = (long * FRAMES_PER_SECOND).ceil() as usize + 1;
-        take(count * (many + tracks.len()))?;
+        take(count * (many + tracks.len() + fit.map_or(0, |_| self.rig.joints.len())))?;
 
         let usual = self.rig.rest();
         // Where the joints are, for the feet below.
@@ -395,12 +407,15 @@ impl Bones {
                     _ => own.size = v.truncate(),
                 }
             }
-            joints.extend(self.rig.stand(&own).iter().map(place));
+            if let Some(fit) = fit {
+                own = fit.bring(&self.rig.stand(&own));
+            }
+            joints.extend(rig.stand(&own).iter().map(place));
             frames.extend(own);
         }
         let name = j["animations"][which]["name"].as_str().unwrap_or_default().to_string();
         let mut clip =
-            Clip { name, frames, seconds: long.max(DT), whole: self.whole(&joints), speed: None, strides: 1.0, ahead: 0.0 };
+            Clip { name, frames, seconds: long.max(DT), whole: rig.whole(&joints), speed: None, strides: 1.0, ahead: 0.0 };
         if steps {
             let middle = |i: usize| joints[i * many..][..many].iter().sum::<Vec3>() / many as f32;
             let gone = (middle(count - 1) - middle(0)) * Vec3::new(1.0, 0.0, 1.0);
@@ -410,7 +425,7 @@ impl Bones {
                 clip.frames[i * many].at -= back;
             }
             clip.speed = pace(&joints, many).map(|far| far * (count - 1) as f32 / clip.seconds);
-            if let [[.., a], [.., b], ..] = self.rig.legs[..] {
+            if let [[.., a], [.., b], ..] = rig.legs[..] {
                 // The wave that fits best to how much higher the first foot is than the second.
                 let high = |i: usize| joints[i * many + a].y - joints[i * many + b].y;
                 let wave = |n: f32| {
@@ -424,15 +439,127 @@ impl Bones {
         }
         Ok(clip)
     }
+}
 
-    /// Whether the hips come close to the height of the feet or go far, so that it means nothing without the legs.
-    fn whole(&self, joints: &[Vec3]) -> bool {
-        let Some((waist, leg)) = self.rig.waist.zip(self.rig.legs.first()) else { return true };
-        let (hips, foot, many) = (self.rig.joints[waist].parent, leg[2], self.rig.joints.len());
-        let all = self.rig.stand(&self.rig.rest());
-        let high = place(&all[hips]).y - place(&all[foot]).y;
-        let (low, far) = mesh_bounds(joints.chunks(many).map(|f| f[hips] - Vec3::Y * f[foot].y));
-        low.y < high * 0.3 || (far - low).with_y(0.0).length() > high
+/// The name of a bone without what programs write differently: `mixamorig:LeftArm`, `Arm.L` and `upperarm_l` are the same one.
+fn bare(name: &str) -> String {
+    const SAME: [(&str, &[&str]); 9] = [
+        ("hips", &["hip", "pelvis"]),
+        ("upleg", &["thigh", "upperleg"]),
+        ("leg", &["shin", "calf", "lowerleg"]),
+        ("foot", &["ankle"]),
+        ("toe", &["toes", "ball", "toebase"]),
+        ("shoulder", &["clavicle"]),
+        ("arm", &["upperarm"]),
+        ("forearm", &["fore", "lowerarm"]),
+        ("hand", &["wrist"]),
+    ];
+    let own = name.rsplit([':', '|']).next().unwrap_or(name).to_lowercase();
+    let (mut side, mut rest) = ("", String::new());
+    for part in own.split(|c: char| !c.is_alphanumeric()) {
+        match part {
+            "l" | "left" => side = "l",
+            "r" | "right" => side = "r",
+            _ => rest += part.trim_start_matches('0'),
+        }
+    }
+    let mut rest = rest.as_str();
+    if let Some(own) = ["mixamorig", "bip", "ccbase"].iter().find_map(|p| rest.strip_prefix(p)) {
+        rest = own.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    for (word, letter) in [("left", "l"), ("right", "r")] {
+        if let Some(own) = rest.strip_prefix(word).or(rest.strip_suffix(word)) {
+            (rest, side) = (own, letter);
+        }
+    }
+    // `LeftHandIndex1` is `index_01_l`.
+    let rest = rest.strip_prefix("hand").filter(|r| !r.is_empty()).unwrap_or(rest);
+    let rest = SAME.iter().find(|s| s.1.contains(&rest)).map_or(rest, |s| s.0);
+    if rest.is_empty() { String::new() } else { format!("{rest} {side}") }
+}
+
+/// How the bones of one file follow those of another, which has the movements. Turns come from there, and lengths stay.
+pub struct Fit {
+    rig: Arc<Rig>,
+    /// For each joint the one that it follows, and what comes between how the two are turned.
+    pairs: Vec<Option<(usize, Quat)>>,
+    /// What goes up, down and away: the hips here and there, where both are at rest, and how much larger this one is.
+    hips: (usize, usize, Vec3, Vec3, f32),
+}
+
+impl Fit {
+    /// Also says which bones stay as they are.
+    pub fn new(rig: &Arc<Rig>, from: &Rig) -> Result<(Self, Vec<String>), String> {
+        let names: HashMap<String, usize> =
+            from.joints.iter().enumerate().skip(1).rev().map(|(i, j)| (bare(&j.called), i)).filter(|n| !n.0.is_empty()).collect();
+        let mut found: Vec<Option<usize>> = rig.joints.iter().map(|j| names.get(&bare(&j.called)).copied()).collect();
+        // What holds the head and the arms, and what holds the legs, can be found without a name.
+        let holds = |r: &Rig| [r.chest, r.legs.first().map(|l| r.joints[l[0]].parent)];
+        for (own, other) in holds(rig).into_iter().zip(holds(from)) {
+            if let Some((own, other)) = own.zip(other).filter(|(own, _)| *own > 0 && found[*own].is_none()) {
+                found[own] = Some(other);
+            }
+        }
+        let (here, there) = (rig.stand(&rig.rest()), from.stand(&from.rest()));
+        let Some(first) = found.iter().position(Option::is_some) else {
+            let some = |r: &Rig| r.joints.iter().skip(1).take(6).map(|j| j.called.as_str()).collect::<Vec<_>>().join(", ");
+            return Err(format!("no bone there has the name of one here: there are {}, and here {}", some(from), some(rig)));
+        };
+        // The next one above that follows another.
+        let mut above = vec![0; found.len()];
+        for (i, j) in rig.joints.iter().enumerate().skip(1) {
+            above[i] = if found[j.parent].is_some() { j.parent } else { above[j.parent] };
+        }
+        let (mut pairs, mut fixes) = (vec![None; found.len()], vec![Quat::IDENTITY; found.len()]);
+        for (i, there_i) in found.iter().enumerate().skip(1).filter_map(|(i, s)| Some((i, (*s)?))) {
+            let mut next = rig.part(i).skip(1).filter(|n| found[*n].is_some() && above[*n] == i);
+            let only = next.next().filter(|_| next.next().is_none());
+            // One file may hold its arms out and the other down. The trunk and the soles are the same in both.
+            let sole = rig.legs.iter().any(|l| rig.part(l[2]).contains(&i));
+            if !sole && !rig.head.is_some_and(|head| rig.part(i).contains(&head)) {
+                fixes[i] = fixes[above[i]];
+                let way = |all: &[Mat4], a: usize, b: usize| (place(&all[b]) - place(&all[a])).try_normalize();
+                let ways = only.and_then(|n| way(&here, i, n).zip(way(&there, there_i, found[n]?)));
+                if let Some((own, other)) = ways {
+                    fixes[i] = Quat::from_rotation_arc((fixes[i] * own).normalize(), other) * fixes[i];
+                }
+            }
+            let (own, other) = (Stand::new(here[i]).turn, Stand::new(there[there_i]).turn);
+            pairs[i] = Some((there_i, other.inverse() * fixes[i] * own));
+        }
+        let hips = rig.legs.first().map_or(first, |l| rig.joints[l[0]].parent);
+        let (hips, other) = found[hips].map_or((first, found[first].unwrap_or(0)), |other| (hips, other));
+        // As far as the feet are below it, or else as large as all of it.
+        let high = |all: &[Mat4], hips: usize, foot: Option<usize>, some: &mut dyn Iterator<Item = usize>| {
+            let (low, high) = mesh_bounds(some.map(|i| place(&all[i])));
+            foot.map_or(high.y - low.y, |f| place(&all[hips]).y - place(&all[f]).y)
+        };
+        let foot = rig.legs.first().map(|l| l[2]).and_then(|f| Some((f, found[f]?)));
+        let own = high(&here, hips, foot.map(|f| f.0), &mut (0..found.len()).filter(|i| found[*i].is_some()));
+        let ratio = own / high(&there, other, foot.map(|f| f.1), &mut found.iter().copied().flatten());
+        let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
+        let lost = rig.joints.iter().zip(&found).skip(1).filter(|(_, f)| f.is_none()).map(|(j, _)| j.called.clone()).collect();
+        let hips = (hips, other, place(&here[hips]), place(&there[other]), ratio);
+        Ok((Self { rig: rig.clone(), pairs, hips }, lost))
+    }
+
+    /// How the joints stand when those of the other file are there.
+    fn bring(&self, there: &[Mat4]) -> Vec<Stand> {
+        let mut own = self.rig.rest();
+        let mut all: Vec<Mat4> = Vec::with_capacity(own.len());
+        for (i, (j, now)) in self.rig.joints.iter().zip(&mut own).enumerate() {
+            let on = if i == 0 { Mat4::IDENTITY } else { all[j.parent] * j.from };
+            if let Some((other, between)) = self.pairs[i] {
+                now.turn = (Stand::new(on).turn.inverse() * Stand::new(there[other]).turn * between).normalize();
+            }
+            let (hips, other, here, was, ratio) = self.hips;
+            if i == hips {
+                let at = on.inverse().transform_point3(here + (place(&there[other]) - was) * ratio);
+                now.at = if at.is_finite() { at } else { now.at };
+            }
+            all.push(on * now.matrix());
+        }
+        own
     }
 }
 
