@@ -903,6 +903,10 @@ impl Reader {
     }
 
     pub fn say(&mut self, at: &str, what: impl Display) {
+        self.tell(at, &what);
+    }
+
+    fn tell(&mut self, at: &str, what: &dyn Display) {
         // What a level brings from another file begins with the name of that.
         let here = if at.contains(".json: ") { String::new() } else { format!("{}: ", self.file) };
         let said = format!("{here}{}: {what}", at.trim_end_matches(": "));
@@ -1234,7 +1238,12 @@ impl Reader {
             }
         }
         // The first is how it stands.
-        wanted.sort_by_key(|w| plain.iter().position(|p| *p == w.0).unwrap_or(plain.len()));
+        for name in plain.iter().rev() {
+            if let Some(i) = wanted.iter().position(|w| w.0 == *name) {
+                let one = wanted.remove(i);
+                wanted.insert(0, one);
+            }
+        }
         let mut moves = Vec::new();
         for (name, i) in &wanted {
             let key = (path.to_string(), *i, figure::steps(name));
@@ -3167,7 +3176,11 @@ fn distance(a: &str, b: &str) -> usize {
 
 /// The error text for a name that is not in `known`: says what was meant, or lists what exists.
 pub fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a str>) -> String {
-    let mut known: Vec<&str> = known.into_iter().collect();
+    closest(what, name, known.into_iter().collect())
+}
+
+/// Apart, so that it is not built again for each kind of list.
+fn closest(what: &str, name: &str, mut known: Vec<&str>) -> String {
     known.sort_unstable();
     // Comparing takes room for both lengths multiplied.
     let short = |k: &str| k.len().max(name.len()) <= 100;

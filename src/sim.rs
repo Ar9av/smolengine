@@ -272,7 +272,7 @@ pub struct Show {
     /// Where rules want the camera of each player.
     pub shot: [Option<Shot>; 2],
     /// What lines of the HUD said last that move when they change, and when that was.
-    pub stirred: BTreeMap<(usize, u32), (String, Option<u32>)>,
+    pub stirred: Vec<((usize, u32), String, Option<u32>)>,
 }
 
 /// The camera on its way: an eye and what it looks at. `None` is where the game has it, which can move.

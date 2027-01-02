@@ -2031,15 +2031,17 @@ impl<'a> Reading<'a> {
             return;
         };
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
-        let shorter =
-            ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "limp"]
-                .contains(&name)
-                && given + 1 == args.len()
-                || ["join", "route"].contains(&name) && given == 3
-                || name == "menu" && given < 2
-                || ["face", "motor"].contains(&name) && (2..4).contains(&given)
-                || name == "shot" && [0, 1, 7].contains(&given)
-                || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
+        let shorter = [
+            "look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "limp",
+            "rumble",
+        ]
+        .contains(&name)
+            && given + 1 == args.len()
+            || ["join", "route"].contains(&name) && given == 3
+            || name == "menu" && given < 2
+            || ["face", "motor"].contains(&name) && (2..4).contains(&given)
+            || name == "shot" && [0, 1, 7].contains(&given)
+            || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.
         if args.len() != given && !shorter && !(name == "push" && given == 2) {
             // Lists have their own `remove` and `all`, which take more.

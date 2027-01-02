@@ -275,7 +275,7 @@ if pressed("leave") { menu(""); }
 - A list that is too long for its box scrolls, by wheel, finger, keys and gamepad.
 - `"pops": true` lets a line grow for a moment when its text or bar changes, and `"fades": 2` hides it 2 seconds after that.
 - `"theme": { "font": "smooth", "color": "#ffffff", "light": "#e8843c", "fill": "#101820d0", "border": "#ffffff30", "round": 6 }` in game.json is the look of all of them. `light` is for what is chosen. The font is `smooth` with `"style": "real"`, and `dots` without.
-- Above a thing: `"label": { "text": "{name}", "bar": "life", "of": 50, "far": 20 }` in a kind, with the fields of that thing, or a box. It is seen up to `far` away, 40 at once, and not while a menu stops the game.
+- Above a thing: `"label": { "text": "{name}", "bar": "life", "of": 50, "far": 20 }` in a kind, with the fields of that thing, or a box. It is seen up to `far` away from what the camera follows, 40 at once, and not while a menu stops the game.
 
 ## Limits
 

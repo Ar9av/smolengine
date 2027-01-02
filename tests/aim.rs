@@ -2,7 +2,7 @@
 
 use smolengine::find::{Search, find};
 use smolengine::link::{Link, Wire};
-use smolengine::live::Live;
+use smolengine::live::{Live, Touch};
 use smolengine::picture::camera;
 use smolengine::play::Inputs;
 use smolengine::run::{Play, play};
@@ -259,4 +259,31 @@ fn two_computers_point_each_with_its_own_mouse() {
         all[1].advance(TICK);
     }
     assert_eq!(all[0].sim.world().hash(), all[1].sim.world().hash());
+}
+
+/// How far a stick is down, and what was slid on the screen, count in the same tick on both sides.
+#[test]
+fn two_computers_share_sticks_and_settings() {
+    let json = r#"{ "smolengine": 1, "name": "T", "controls": { "walk": "D", "walk2": "Right" }, "game": { "loud": 0.5, "far": 0.0, "far2": 0.0 },
+        "kinds": { "one": { "body": "none" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] },
+        "hud": [{ "text": "Loud", "slider": "loud", "at": "center", "wide": 200 }] }"#;
+    let rules = "fn one_tick(g, me) { g.far += amount(\"walk\"); g.far2 += amount(\"walk2\"); }";
+    let pipe = Pipe::default();
+    let other = Pipe(pipe.1.clone(), pipe.0.clone());
+    let mut all = [(pipe, false), (other, true)].map(|(pipe, second)| {
+        let mut l = Live::new(json, rules, None).unwrap();
+        l.welcome(Link::new(Box::new(pipe), second, 3), 0, 5, "");
+        l
+    });
+    all[0].lean("D", 0.2);
+    all[1].lean("D", 0.6);
+    all[1].finger(1, Touch::Down, (880.0, 360.0), (1280, 720));
+    (0..30).for_each(|_| all.iter_mut().for_each(|l| drop(l.advance(TICK))));
+    while all[0].sim.world().tick != all[1].sim.world().tick {
+        all[1].advance(TICK);
+    }
+    let w = all[0].sim.world();
+    let [far, far2, loud] = [0, 1, 2].map(|n| w.game[n].to_string().parse::<f32>().unwrap());
+    assert!(loud > 0.5 && far > 1.0 && (far2 / far - 3.0).abs() < 0.01, "{loud} {far} {far2}");
+    assert_eq!(w.hash(), all[1].sim.world().hash());
 }

@@ -5,7 +5,6 @@ use crate::sim::World;
 use crate::text::{Flat, HIGH};
 use crate::world::{Form, Game, How, Hud, Long, Shown, Value, fill};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 
 /// A line of the HUD by its place in the list, and which value of its own list it shows.
 pub type Spot = (usize, u32);
@@ -16,7 +15,18 @@ pub struct Hands {
     /// What a key would press.
     pub light: Option<Spot>,
     /// How far down each box is scrolled, in pixels.
-    pub scroll: BTreeMap<usize, f32>,
+    pub scroll: Vec<(usize, f32)>,
+}
+
+impl Hands {
+    pub fn down(&self, which: usize, most: f32) -> f32 {
+        self.scroll.iter().find(|s| s.0 == which).map_or(0.0, |s| s.1).clamp(0.0, most.max(0.0))
+    }
+
+    pub fn scroll_to(&mut self, which: usize, to: f32) {
+        self.scroll.retain(|s| s.0 != which);
+        self.scroll.push((which, to));
+    }
 }
 
 /// Lines, and what fills them: those of the game, those above a thing, or those of a pause.
@@ -26,8 +36,8 @@ pub struct Scene<'a> {
     pub fields: &'a [(String, Value)],
     pub values: &'a [Value],
     pub menu: Option<usize>,
-    /// When lines changed, and the tick now.
-    pub stirred: Option<&'a BTreeMap<Spot, (String, Option<u32>)>>,
+    /// When lines changed, in the order of their places, and the tick now.
+    pub stirred: Option<&'a [(Spot, String, Option<u32>)]>,
     pub now: u32,
 }
 
@@ -213,7 +223,8 @@ impl<'a> Scene<'a> {
 
     /// How long ago a line changed, in seconds. None: it never did.
     fn since(&self, spot: Spot) -> Option<f32> {
-        let when = self.stirred?.get(&spot)?.1?;
+        let all = self.stirred?;
+        let when = all[all.binary_search_by(|s| s.0.cmp(&spot)).ok()?].2?;
         Some(self.now.saturating_sub(when) as f32 / 60.0)
     }
 
@@ -262,10 +273,10 @@ pub fn stir(game: &Game, w: &mut World) {
     all(&roots, &mut now);
     for l in now {
         let text = says(l, &w.game);
-        match stirred.get_mut(&l.spot) {
-            Some(was) if was.0 == text => {}
-            Some(was) => *was = (text, Some(w.tick)),
-            None => drop(stirred.insert(l.spot, (text, None))),
+        match stirred.binary_search_by(|s| s.0.cmp(&l.spot)) {
+            Ok(i) if stirred[i].1 == text => {}
+            Ok(i) => stirred[i] = (l.spot, text, Some(w.tick)),
+            Err(i) => stirred.insert(i, (l.spot, text, None)),
         }
     }
     w.show.stirred = stirred;
@@ -591,7 +602,7 @@ impl<'a> Space<'_, 'a> {
             places = self.arrange(&l, inner, true);
             let full = full(&places);
             l.scroll = Some([full, inner[3]]);
-            let down = self.hands.scroll.get(&l.spot.0).copied().unwrap_or(0.0).clamp(0.0, (full - inner[3]).max(0.0));
+            let down = self.hands.down(l.spot.0, full - inner[3]);
             places.iter_mut().for_each(|a| a[1] -= down);
             clip = [clip[0], clip[1].max(inner[1]), clip[2], clip[3].min(inner[1] + inner[3])];
         }
@@ -831,10 +842,10 @@ pub fn reveal(all: &[Line], spot: Spot, hands: &mut Hands) {
     let Some(b) = all[..i].iter().rev().find(|b| b.scroll.is_some() && b.to > i) else { return };
     let (Some([full, seen]), [_, top, _, high]) = (b.scroll, all[i].at) else { return };
     let clip = [all[i].clip[1], all[i].clip[3]];
-    let now = hands.scroll.get(&b.spot.0).copied().unwrap_or(0.0).clamp(0.0, (full - seen).max(0.0));
+    let now = hands.down(b.spot.0, full - seen);
     let by = (top - clip[0]).min(0.0) + (top + high - clip[1]).max(0.0);
     if by != 0.0 {
-        hands.scroll.insert(b.spot.0, (now + by).clamp(0.0, (full - seen).max(0.0)));
+        hands.scroll_to(b.spot.0, (now + by).clamp(0.0, (full - seen).max(0.0)));
     }
 }
 
@@ -932,7 +943,7 @@ pub fn draw(scene: &Scene, all: &[Line], hands: &Hands, waits: bool, flat: &mut 
         }
         if let Some([full, high]) = l.scroll.filter(|s| s[0] > s[1]) {
             let [px, py] = Space { scene, flat, hands, dot: d, upright: whole[2] < whole[3] }.pad(h);
-            let down = hands.scroll.get(&l.spot.0).copied().unwrap_or(0.0).clamp(0.0, full - high);
+            let down = hands.down(l.spot.0, full - high);
             let (left, top) = (x + w - px - 2.5 * d, y + py);
             flat.round([left, top, 2.5 * d, high], 1.25 * d, [1.0, 1.0, 1.0, 0.08]);
             let part = (high * high / full).max(10.0 * d).min(high);
@@ -1038,5 +1049,98 @@ mod tests {
             let more = &all[all.len() - 2];
             assert_eq!(more.text, if some { format!("... {} more", 20 - (all.len() - 3)) } else { "n19".into() });
         }
+    }
+
+    /// A game with one thing, and with this among the rest of game.json.
+    fn game(kind: &str, at: &str, rest: &str, rules: &str) -> Rc<Game> {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "look": {{ "camera": [0, 0, 10] }}, "kinds": {{ "one": {{ "body": "none", "shape": "box 1 1 1"{kind} }} }},
+            "levels": {{ "a": [{{ "kind": "one", "at": {at} }}] }}, {rest} }}"#
+        );
+        let file = std::fs::read("docs/games.png").unwrap();
+        Rc::new(Game::open(&json, rules, &|_| Ok(file.clone())).unwrap_or_else(|e| panic!("{e:#?}")))
+    }
+
+    #[test]
+    fn the_bag_of_the_guide_fits_every_screen() {
+        let guide = include_str!("../guide/look.md").split("### Boxes").nth(1).unwrap();
+        let part = guide.split("```").nth(1).unwrap().trim_start_matches("json");
+        let text = "Somebody scratched a small star into it, and nobody knows why. ".repeat(3);
+        let bag =
+            (0..30).map(|i| format!(r#"{{ "name": "Señor Iglesias' key {i}", "icon": "key", "count": {i}, "text": "{text}" }}"#));
+        let bag = bag.collect::<Vec<_>>().join(", ");
+        let rest = format!(r#""controls": {{ "apply": "F", "close": "Q" }}, "game": {{ "chosen": 1, "bag": [{bag}] }}, {part}"#);
+        let game = game(
+            "",
+            "[0, 0, 0]",
+            &rest,
+            r#"fn one_start(g, me) { menu("bag", true); } fn one_tick(g, me) { if pressed("close") { menu(""); } }"#,
+        );
+        crate::run::check_game(&game, &[]).unwrap();
+        let sim = Sim::new(&game, 1, 0).unwrap();
+        sim.step(Keys::default()).unwrap();
+        let w = sim.world();
+        for size in [(1280, 720), (400, 800), (2560, 1080), (320, 240)] {
+            let all = places(&Scene::new(&game, &w), size, false, &Hands::default());
+            let within = |a: [f32; 4], b: [f32; 4], n: usize| a[n] >= b[n] - 1.0 && a[n] + a[n + 2] <= b[n] + b[n + 2] + 1.0;
+            assert!((0..2).all(|n| within(all[0].at, [0.0, 0.0, size.0 as f32, size.1 as f32], n)), "{size:?} {:?}", all[0].at);
+            for (i, l) in all.iter().enumerate() {
+                let (mut j, mut before) = (i + 1, Vec::<[f32; 4]>::new());
+                while j < l.to {
+                    let c = all[j].at;
+                    assert!(
+                        within(c, l.at, 0) && (within(c, l.at, 1) || l.scroll.is_some()),
+                        "{size:?}: {} {c:?} in {:?}",
+                        all[j].text,
+                        l.at
+                    );
+                    let hits = |b: &[f32; 4]| (0..2).all(|n| c[n] + 1.0 < b[n] + b[n + 2] && b[n] + 1.0 < c[n] + c[n + 2]);
+                    assert!(!before.iter().any(hits), "{size:?}: {} {c:?} lies on another one", all[j].text);
+                    before.push(c);
+                    j = all[j].to.max(j + 1);
+                }
+            }
+            assert!(all.iter().any(|l| l.scroll.is_some()) && all.iter().filter(|l| l.text.contains("star")).count() == 1);
+        }
+    }
+
+    #[test]
+    fn a_line_grows_or_goes_when_it_changes_and_the_world_stays_the_same() {
+        let run = |more: &str| {
+            let hud = format!(r#""game": {{ "n": 0 }}, "hud": [{{ "text": "n {{n}}"{more} }}]"#);
+            let game = game("", "[0, 0, 0]", &hud, "fn one_tick(g, me) { if tick() == 20 { g.n += 1; } }");
+            let sim = Sim::new(&game, 1, 0).unwrap();
+            let high = |_| {
+                sim.step(Keys::default()).unwrap();
+                let (w, mut flat, hands) = (sim.world(), Flat::new((640, 360), false), Hands::default());
+                let scene = Scene::new(&game, &w);
+                draw(&scene, &places(&scene, (640, 360), false, &hands), &hands, false, &mut flat);
+                flat.rects.iter().map(|r| r.at[3]).fold(0.0, f32::max)
+            };
+            let all: Vec<f32> = (0..90).map(high).collect();
+            (all, sim.world().hash())
+        };
+        let (usual, hash) = run("");
+        let (pops, same) = run(r#", "pops": true"#);
+        assert!(pops[10] == usual[10] && pops.iter().any(|h| *h > usual[10] * 1.1) && pops[89] == usual[89] && same == hash);
+        let (fades, same) = run(r#", "fades": 0.5"#);
+        assert!(fades[10] == 0.0 && fades[25] == usual[25] && fades[89] == 0.0 && same == hash, "{fades:?}");
+    }
+
+    #[test]
+    fn a_label_stands_above_its_thing_while_it_is_near() {
+        // The camera looks at the middle between the two.
+        let at = r#"[-3, 0, 0] }, { "kind": "one", "at": [3, 0, 0]"#;
+        let boxes = |far: u32| {
+            let label =
+                format!(r#", "fields": {{ "life": 3 }}, "label": {{ "text": "Wolf", "bar": "life", "of": 5, "far": {far} }}"#);
+            let game = game(&label, at, r#""game": {}"#, "");
+            let (sim, mut shapes) = (Sim::new(&game, 1, 0).unwrap(), crate::picture::Shapes::new(&game));
+            crate::picture::Picture::new(&game, &mut shapes, &sim.world(), (640, 360), &crate::picture::Extra::default()).rects
+        };
+        let near = boxes(5);
+        assert!(near.iter().all(|r| r[1] < 180.0 && (r[0] - 320.0).abs() > 20.0), "{near:?}");
+        assert!([-1.0, 1.0].iter().all(|side| near.iter().filter(|r| (r[0] - 320.0) * side > 0.0).count() >= 6), "{near:?}");
+        assert!(boxes(1).is_empty(), "too far away");
     }
 }
