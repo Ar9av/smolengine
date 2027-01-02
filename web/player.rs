@@ -165,7 +165,9 @@ pub extern "C" fn start(seed: u32) -> bool {
         Ok((live, together)) => {
             let g = &live.game;
             let buttons: Vec<_> = g.hud.iter().filter_map(|h| h.button).map(|b| &g.controls[b].0).collect();
-            let text = serde_json::json!({ "name": g.name, "controls": g.controls, "buttons": buttons, "together": together,
+            let menus: Vec<_> =
+                g.hud.iter().filter(|h| h.menu.is_some()).filter_map(|h| Some(&g.controls[h.button?].0)).collect();
+            let text = serde_json::json!({ "name": g.name, "controls": g.controls, "buttons": buttons, "menus": menus, "together": together,
                 "aims": g.aims, "turns": g.look.view != View::Fixed })
             .to_string();
             let sounds = audio::load(g, RATE);
@@ -280,6 +282,7 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
             note: l.note.clone(),
             player: l.player(),
             look: l.looked(),
+            chosen: l.chosen(),
             ..Extra::default()
         };
         let new = Picture::new(&l.game, &mut p.shapes, &l.sim.world(), (wide, high), &extra);
@@ -377,12 +380,20 @@ pub extern "C" fn moment() -> u32 {
 }
 
 /// 1 when paused, 2 when muted, 4 when the game can start again, 8 with another computer, 16 when the mouse turns the
-/// player, 32 when nothing should be heard: their sum.
+/// player, 32 when nothing should be heard, 64 when the game waits for a choice in a menu: their sum.
 #[unsafe(no_mangle)]
 pub extern "C" fn state() -> u32 {
     with(|p| {
         let live = &p.live;
-        let all = [live.paused, live.muted, live.can_again(), live.link.is_some(), live.steers(), live.quiet()];
+        let all = [
+            live.paused,
+            live.muted,
+            live.can_again(),
+            live.link.is_some(),
+            live.steers(),
+            live.quiet(),
+            live.chosen().is_some(),
+        ];
         all.iter().rev().fold(0, |sum, is| sum * 2 + u32::from(*is))
     })
 }

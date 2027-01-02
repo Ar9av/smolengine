@@ -172,10 +172,12 @@ A `.glb` with movements (bones, or parts that move) stands, walks, runs and jump
 - The engine picks `idle`, `walk` and `run` by the speed of the thing, and `air` for a `character` without ground, and blends between them. The feet keep step with the ground at any speed, and find stairs, slopes and hills near the camera if their bones have `foot` in their names. It finds the movements by their names in the file; `check` says which ones it took and lists the others.
 - `smolengine look assets/figure.glb out.png` shows every movement in a file, each with its name and how long it takes: look before you choose.
 - `moves` names more of them, or better ones: `"moves": { "run": "Sprint_Loop", "hit": "Sword_Attack" }`.
+- `"clips": "assets/library.glb"` beside `model` takes the movements of another file instead of its own: one library for all figures. Bones are matched by their names, as Unreal, Mixamo and Blender write them (`upperarm_l`, `mixamorig:LeftArm` and `Arm.L` are one). Turns come from that file and lengths from the model, so others can be taller or have longer arms; `check` names the bones without a partner, which stay as they are. Both must look toward +z. Hands do not reach for the exact same place, and fingers only move if both have them.
 - `act(me, "wave")` plays one once. `act(me, "fall", true)` stays as it ends, until the next `act`. Like `flash`, it is only to be seen. While the thing walks, only the body above its legs plays it, and the legs walk on. What needs the legs, like falling or a roll, is played with them anyway; `"kick": { "move": "Kick", "whole": true }` in `moves` says so for others, and `false` the opposite.
 - `"moves": { "slash": { "move": "Sword_Attack", "at": 0.45 } }` runs `fn player_slash(g, me)` when the movement that `act(me, "slash")` began is 0.45 seconds old. There the sword hits, so there belongs what it does: a sound, or `near(me, "goblin", 1.5)`. This is the same in every play. If another `act` comes before that, it never runs; the same `act` again changes nothing until the movement is over.
 - `"carries": { "sword": "hand", "hat": { "on": "head", "at": [0, 0.15, 0], "turn": 0 } }` beside `moves` draws other kinds on it, in the size and color they have: up to 8, on `hand` (the right one), `left hand`, `head`, `back`, or a bone as the file calls it. In a hand the middle of the thing is in the fist, its top (+y) is at the thumb and its front (+z) at the fingers: build a sword upright and move it up with `at` until its handle is at the fist. `carry(me, "sword", false)` puts it away, `carry(me, "sword")` takes it out again; `walker_start` is a good place for the first. Nothing touches it.
 - `gaze(me, other)` turns the head, and the chest a little, toward a thing, as far as a neck can: call it once, and `gaze(me, ())` to look ahead again. Only to be seen too. The model needs a bone with `head` in its name.
+- `limp(me)` lets a figure fall down without strength, as it was moving: over edges, down stairs, thrown by `blast`. `limp(me, false)` gets it up where its hips lie. Both answer whether it is limp now. Until then `me.x` and `me.z` follow its hips, `me.y` is as high as if it stood on its lowest part, and speeds that rules set do nothing. It needs the body `"character"` or `"moving"`, a shape, and a model with bones. At most 20 are limp at once: for the next one it answers `false`, so let that one play a movement, like `act(me, "fall", true)`. What falls is as high as the shape and as wide as a slim person, so thick arms can reach into the floor. Others walk through it, and water does not carry it.
 - Some files have a movement twice: choose the one that stays in its place, not the one that walks away (often called `RM` or root motion).
 - A figure looks toward `turn`. Who aims, or steps back from somebody, can walk in another direction than that: the legs turn or go backward, and the body looks ahead. If the file has `back`, `left` and `right` (found by names like `Walk_Left`, or named in `moves`), it takes those. Who only walks should turn: `if me.vx != 0 || me.vz != 0 { me.turn = atan(me.vx, me.vz).to_degrees(); }` It turns smoothly by itself.
 - It is made as high as its shape, however far its arms reach: `capsule .3 1.8` is a grown person.
@@ -189,6 +191,21 @@ A `.glb` with movements (bones, or parts that move) stands, walks, runs and jump
 
 - A bar: `{ "text": "health", "bar": "health", "of": 5, "at": "top right" }` is full when the `game` field `health` is 5, and red when little is left.
 - A button: `{ "text": "Jump", "button": "jump", "at": "bottom right" }`. A click on it holds the control `jump`, so rules, plays and `find` treat it like the key. Phones get a stick and buttons by themselves.
+- A picture: `{ "text": "{hearts}", "picture": "assets/heart.png", "size": 14, "at": "top left" }` stands before the text, or alone. `size` is its height, 10 if you leave it out, where a letter is 7. Corners can be see-through. Draw it small, like 16 x 16: it is drawn with up to 64 x 64 pixels, and coarser, down to 16 x 16, when it has many colors, so photos look like mosaics. Up to 32 different ones.
+- A list: `{ "text": "- {each}", "each": "bag", "at": "right" }` has one line for each value of the `game` field `bag`, up to 20.
+- A menu: lines with `"menu": "shop"` instead of `at` stand in a panel in the middle, but only while it is open. `menu("shop", true)` opens it and stops the game, `menu("shop")` lets the game go on behind it, `menu("")` closes it, and `menu()` is the name of the open one or `""`.
+
+```json
+"hud": [{ "text": "You have {gold} gold", "menu": "shop" },
+  { "text": "A heart for 10", "button": "buy", "menu": "shop" }, { "text": "Leave", "button": "leave", "menu": "shop" }]
+```
+
+```rust
+if pressed("buy") && menu() == "shop" && g.gold >= 10 { g.gold -= 10; g.hearts += 1; }
+if pressed("leave") { menu(""); }
+```
+
+  While it stops the game, arrows or W and S choose, Enter or Space presses, and so do the mouse, a finger and a gamepad. In a play, `tap buy` does. Each press of one of its buttons lets one tick pass, in which your rules see it; then the game waits again until a rule closes the menu. `tick()` counts on meanwhile, but `after`, `glide` and movements wait. A new level closes it. Every button needs its control in `controls`.
 - The end: `win("You kept {wood} logs")` and `lose("why")` show a panel at the top with a title, that text, and how to play again, and in a game for two also when the other one has left. It covers the upper third of the middle, so bring the winner below that first. `"end": { "won": "Good morning", "lost": "Too cold" }` in game.json changes the titles. Do not build your own end screen.
 
 ## Limits

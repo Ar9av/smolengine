@@ -10,7 +10,7 @@ const part = (b) => { const n = Buffer.alloc(4); n.writeUInt32LE(b.length); retu
 
 for (let args = process.argv.slice(2); args.length; args = args.slice(2)) {
   const [folder, play] = args;
-  const names = ['game.json', 'game.rhai', ...new Set(readFileSync(`${folder}/game.json`, 'utf8').match(/[\w/-]+\.(glb|wav|json)/g))];
+  const names = ['game.json', 'game.rhai', ...new Set(readFileSync(`${folder}/game.json`, 'utf8').match(/[\w/-]+\.(glb|wav|png|json)/g))];
   give(Buffer.concat(names.flatMap((n) => [part(Buffer.from(n)), part(readFileSync(`${folder}/${n}`))])));
   if (!e.start(1)) throw new Error(`${folder} does not open`);
   give(readFileSync(`${folder}/plays/${play}.json`));

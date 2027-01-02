@@ -21,6 +21,25 @@ struct Image {
     pixels: Vec<[u8; 4]>,
 }
 
+/// A picture of the HUD, as boxes of one color each: left, top, right and bottom, where the picture is 1 high.
+#[derive(Debug)]
+pub struct Icon {
+    pub path: String,
+    pub wide: f32,
+    pub boxes: Vec<([f32; 4], [f32; 4])>,
+}
+
+/// More boxes than this make a picture coarser.
+const MOST_BOXES: usize = 600;
+
+impl Icon {
+    pub fn new(path: &str, png: &[u8]) -> Result<Self, String> {
+        let image = read(png)?;
+        let all = [64, 48, 32, 24, 16].into_iter().map(|side| image.boxes(path, side));
+        all.reduce(|a, b| if a.boxes.len() <= MOST_BOXES { a } else { b }).ok_or_else(String::new)
+    }
+}
+
 /// What is wrong with a picture, if anything.
 pub fn check(png: &[u8]) -> Result<(), String> {
     read(png).map(|_| ())
@@ -90,13 +109,14 @@ fn read(png: &[u8]) -> Result<Image, String> {
     }
     let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n").ok_or("this is not a PNG picture")?;
     let broken = "it is cut off or broken";
-    let (mut head, mut palette, mut data): (&[u8], &[u8], Vec<u8>) = (&[], &[], Vec::new());
+    let (mut head, mut palette, mut clear, mut data): (&[u8], &[u8], &[u8], Vec<u8>) = (&[], &[], &[], Vec::new());
     while let Some((start, after)) = rest.split_first_chunk::<8>() {
         let long = u32::from_be_bytes([start[0], start[1], start[2], start[3]]) as usize;
         let (part, after) = after.split_at_checked(long).ok_or(broken)?;
         match &start[4..] {
             b"IHDR" => head = part,
             b"PLTE" => palette = part,
+            b"tRNS" => clear = part,
             b"IDAT" => data.extend(part),
             b"IEND" => break,
             _ => {}
@@ -137,11 +157,13 @@ fn read(png: &[u8]) -> Result<Image, String> {
             // Of two bytes the first one is enough.
             let v = |i: usize| p[i * bytes];
             pixels.push(match color {
-                0 | 4 => [v(0), v(0), v(0), 255],
+                0 => [v(0), v(0), v(0), 255],
+                4 => [v(0), v(0), v(0), v(1)],
                 3 => {
                     let c = palette.get(usize::from(v(0)) * 3..).and_then(|c| c.first_chunk::<3>()).ok_or(broken)?;
-                    [c[0], c[1], c[2], 255]
+                    [c[0], c[1], c[2], clear.get(usize::from(v(0))).copied().unwrap_or(255)]
                 }
+                6 => [v(0), v(1), v(2), v(3)],
                 _ => [v(0), v(1), v(2), 255],
             });
         }
@@ -165,6 +187,40 @@ impl Image {
             sum.map(|s| ((s + count / 2) / count) as u8)
         };
         Self { wide: side, high: side, pixels: (0..side * side).map(pixel).collect() }
+    }
+
+    /// Up to `side` pixels wide and high. Neighbors whose colors are almost the same become one box.
+    fn boxes(&self, path: &str, side: usize) -> Icon {
+        let long = self.wide.max(self.high).max(side);
+        let [wide, high] = [self.wide, self.high].map(|n| (n * side / long).max(1));
+        let span = |n: usize, of: usize, all: usize| n * all / of..(n + 1) * all / of;
+        let pixel = |i: usize| {
+            let (mut sum, mut count) = ([0_u64; 4], 0);
+            for y in span(i / wide, high, self.high) {
+                for p in &self.pixels[y * self.wide..][span(i % wide, wide, self.wide)] {
+                    // What nobody sees has no color.
+                    let seen = u64::from(p[3]);
+                    sum.iter_mut().zip(&p[..3]).for_each(|(s, v)| *s += u64::from(*v) * seen);
+                    sum[3] += seen;
+                    count += 1;
+                }
+            }
+            let few = |n: u64| ((n * 31 + 127) / 255 * 255 / 31) as u8;
+            let solid = few(sum[3] / count);
+            (solid > 15).then(|| [few(sum[0] / sum[3]), few(sum[1] / sum[3]), few(sum[2] / sum[3]), solid])
+        };
+        let mut left: Vec<Option<[u8; 4]>> = (0..wide * high).map(pixel).collect();
+        let mut boxes = Vec::new();
+        for i in 0..left.len() {
+            let Some(color) = left[i] else { continue };
+            let (x, y) = (i % wide, i / wide);
+            let same = |p: &Option<[u8; 4]>| *p == Some(color);
+            let across = left[i..(y + 1) * wide].iter().take_while(|p| same(p)).count();
+            let down = (y..high).take_while(|y| left[y * wide + x..][..across].iter().all(same)).count();
+            (y..y + down).for_each(|y| left[y * wide + x..][..across].fill(None));
+            boxes.push(([x, y, x + across, y + down].map(|n| n as f32 / high as f32), color.map(|c| f32::from(c) / 255.0)));
+        }
+        Icon { path: path.to_string(), wide: wide as f32 / high as f32, boxes }
     }
 }
 
@@ -195,7 +251,8 @@ impl Layers {
             let many = |v: [u8; 4]| vec![v; side * side];
             let mut color = color.unwrap_or_else(|| many([255; 4]));
             let mut relief = normal.unwrap_or_else(|| many([128, 128, 255, 255]));
-            relief.iter_mut().for_each(|r| r[2] = 255);
+            color.iter_mut().for_each(|c| c[3] = 255);
+            relief.iter_mut().for_each(|r| (r[2], r[3]) = (255, 255));
             // In a grey picture blue says nothing.
             let grey = rough.iter().flatten().all(|p| p[0] == p[1] && p[1] == p[2]);
             for ((c, r), from) in color.iter_mut().zip(&mut relief).zip(rough.iter().flatten()) {
@@ -240,6 +297,22 @@ mod tests {
         let i = read(&png(2, 5, 8, 0, &rows)).unwrap();
         assert!(i.pixels.chunks(2).all(|p| p[0][0] == 10 && p[1][0] == 30), "{:?}", i.pixels);
         assert_eq!(read(&png(1, 1, 16, 2, &[0, 1, 9, 2, 9, 3, 9])).unwrap().pixels, [[1, 2, 3, 255]]);
+    }
+
+    /// Half of it is red, a quarter cannot be seen, and the last quarter is as good as white.
+    #[test]
+    fn a_picture_of_the_hud_is_a_few_boxes() {
+        let row = |left: [u8; 4], right: [u8; 4]| [&[0][..], &left, &left, &right, &right].concat();
+        let (red, white) = ([255, 0, 0, 255], [253, 255, 254, 255]);
+        let rows = [row(red, [9, 9, 9, 0]), row(red, white)].concat();
+        let icon = Icon::new("a", &png(4, 2, 8, 6, &rows)).unwrap();
+        let all = [([0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 0.0, 1.0]), ([1.0, 0.5, 2.0, 1.0], [1.0; 4])];
+        assert_eq!((icon.wide, &icon.boxes[..]), (2.0, &all[..]));
+        // However wild it is, it stays small.
+        let rows: Vec<u8> =
+            (0..300).flat_map(|y: u32| (0..301).map(move |x| if x == 0 { 0 } else { (x * y * 77 % 251) as u8 })).collect();
+        let boxes = Icon::new("a", &png(300, 300, 8, 0, &rows)).unwrap().boxes.len();
+        assert!((1..=MOST_BOXES).contains(&boxes), "{boxes}");
     }
 
     #[test]

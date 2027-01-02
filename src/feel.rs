@@ -1,9 +1,10 @@
 //! Measures what an agent cannot feel: how late a key press is seen, and what happens in silence.
 
+use crate::picture::lines;
 use crate::play::{Inputs, Keys, TICKS_PER_SECOND};
 use crate::run::Play;
-use crate::sim::{Over, Sim, What};
-use crate::world::{Game, Value, fill};
+use crate::sim::{Over, Sim, What, World};
+use crate::world::Game;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -25,7 +26,7 @@ fn seen_at_all(game: &Game, kind: usize) -> bool {
 
 fn differ(a: &Sim, b: &Sim) -> bool {
     let (v, w, game) = (a.world(), b.world(), &a.shared.game);
-    let hud = |w: &[Value]| game.hud.iter().map(|h| fill(&h.text, &game.fields, w)).collect::<Vec<_>>();
+    let hud = |w: &World| lines(game, w).into_iter().map(|l| l.1).collect::<Vec<_>>();
     let noticed = |s: &Sim| -> Vec<(u32, String)> {
         s.shared.events.borrow().iter().filter_map(|e| Some((e.tick, effect(game, &e.what)?))).collect()
     };
@@ -42,7 +43,7 @@ fn differ(a: &Sim, b: &Sim) -> bool {
         || v.over != w.over
         || p.len() != q.len()
         || !(0..p.len()).all(same)
-        || hud(&v.game) != hud(&w.game)
+        || hud(&v) != hud(&w)
         || v.show.loops != w.show.loops
         || v.show.shot != w.show.shot
         || noticed(a) != noticed(b)

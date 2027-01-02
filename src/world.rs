@@ -1,6 +1,6 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
-use crate::figure::{self, Bones, Clip, Figure, Move};
+use crate::figure::{self, Bones, Clip, Figure, Fit, Move};
 use crate::forces;
 use crate::land::{self, Land, Line, Way};
 use crate::mesh::{self, Mesh};
@@ -10,7 +10,7 @@ use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, Rng};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown};
-use crate::texture::{self, Texture};
+use crate::texture::{self, Icon, Texture};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::Aabb;
@@ -20,6 +20,7 @@ use serde_json::{Map, Value as Json};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// What a field can hold. Nothing else is allowed in, so a world can always be copied, compared and sent between threads.
@@ -323,6 +324,12 @@ pub struct Hud {
     /// A control that a click on this presses.
     pub button: Option<usize>,
     pub color: u32,
+    /// A picture before the text, and how high it is in dots.
+    pub picture: Option<(Arc<Icon>, f32)>,
+    /// The game field with a list that has one line for each of its values.
+    pub each: Option<usize>,
+    /// The menu that must be open.
+    pub menu: Option<usize>,
 }
 
 /// One of the game's own sounds.
@@ -364,6 +371,8 @@ pub struct Game {
     pub sown: Vec<Vec<Sown>>,
     pub first: usize,
     pub hud: Vec<Hud>,
+    /// The names of the menus that lines of the HUD are in.
+    pub menus: Vec<String>,
     /// The words when the game is won, and when it is lost.
     pub end: [String; 2],
     /// What `check` says about the levels.
@@ -511,6 +520,8 @@ pub(crate) struct Reader {
     textures: Vec<(String, Texture)>,
     /// By their files. None: something was wrong with it.
     models: BTreeMap<String, Option<model::Model>>,
+    /// The bones of files that only give movements.
+    movers: BTreeMap<String, Option<Rc<Bones>>>,
     /// The movements that were worked out, by their file, their number, and whether they are steps.
     clips: BTreeMap<(String, usize, bool), Option<Arc<Clip>>>,
     /// How many kinds have movements, and how much room is left for all of these.
@@ -570,6 +581,7 @@ impl Reader {
             corners: 0,
             textures: Vec::new(),
             models: BTreeMap::new(),
+            movers: BTreeMap::new(),
             clips: BTreeMap::new(),
             figures: 0,
             room: figure::ROOM,
@@ -745,6 +757,9 @@ impl Reader {
     /// A model, whose corners know the textures that it brings.
     fn model(&mut self, at: &str, path: &str, load: Load) -> Option<model::Model> {
         let read = model::read(&self.file(at, path, load)?);
+        let empty = |m: &model::Model| m.mesh.indices.is_empty();
+        let none = "there is nothing to draw in it; a file with movements for another model belongs into \"clips\"";
+        let read = read.and_then(|m| if empty(&m) { Err(none.into()) } else { Ok(m) });
         let mut model = read.map_err(|e| self.say(at, format!("{path}: {e}"))).ok()?;
         let mut places = Vec::new();
         for (i, t) in std::mem::take(&mut model.textures).into_iter().enumerate() {
@@ -763,7 +778,7 @@ impl Reader {
 
     /// Which movements of a model a kind shows, and a line about them: those that `moves` names, and for standing, walking,
     /// running and being in the air those whose names say so.
-    fn moves(&mut self, at: &str, v: Option<&Json>, path: &str, bones: &Bones) -> (Vec<Move>, String) {
+    fn moves(&mut self, at: &str, v: Option<&Json>, path: &str, bones: &Bones, fit: Option<&Fit>) -> (Vec<Move>, String) {
         let (names, at) = (bones.names(), format!("{at}.moves"));
         let plain = figure::PLAIN.map(|p| p.0);
         let guess = plain.into_iter().zip(figure::guess(&names)).filter_map(|(name, i)| Some((name, i?)));
@@ -797,7 +812,7 @@ impl Reader {
         for (name, i) in &wanted {
             let key = (path.to_string(), *i, figure::steps(name));
             if !self.clips.contains_key(&key) {
-                let new = bones.clip(*i, key.2, &mut self.room);
+                let new = bones.clip(*i, key.2, &mut self.room, fit);
                 let new = new.map_err(|e| self.say(&at, format!("{path}: the movement \"{}\": {e}", names[*i])));
                 self.clips.insert(key.clone(), new.ok().map(Arc::new));
             }
@@ -820,6 +835,27 @@ impl Reader {
             said += &format!("; \"moves\" can also name {}{more}", rest[..rest.len().min(60)].join(", "));
         }
         (moves, said)
+    }
+
+    /// The file whose movements a model takes instead of its own, how its bones follow that, and a line about those that do not.
+    fn clips(&mut self, at: &str, v: &Json, bones: &Bones, load: Load) -> Option<(Rc<Bones>, String, Fit, String)> {
+        let at = format!("{at}.clips");
+        let path = self.text(&at, Some(v)).to_string();
+        if path.is_empty() {
+            return None;
+        }
+        if !self.movers.contains_key(&path) {
+            let read = model::read(&self.file(&at, &path, load)?);
+            let found = read.and_then(|m| m.bones.filter(|b| !b.names().is_empty()).ok_or("it has no movements".into()));
+            let found = found.map_err(|e| self.say(&at, format!("{path}: {e}"))).ok();
+            self.movers.insert(path.clone(), found);
+        }
+        let from = self.movers[&path].clone()?;
+        let (fit, lost) = Fit::new(&bones.rig, &from.rig).map_err(|e| self.say(&at, format!("{path}: {e}"))).ok()?;
+        let more = if lost.len() > 20 { ", ..." } else { "" };
+        let some = lost[..lost.len().min(20)].join(", ");
+        let said = format!("; without a partner in {path}, these bones stay as they are: {some}{more}");
+        Some((from, path, fit, if lost.is_empty() { String::new() } else { said }))
     }
 
     /// Degrees around the up axis, or around all three.
@@ -1228,10 +1264,10 @@ impl Reader {
             self.say("levels", "a game needs at least one level");
         }
 
-        let mut hud = Vec::new();
+        let (mut hud, mut menus, mut icons) = (Vec::new(), Vec::new(), Vec::<Arc<Icon>>::new());
         for (i, v) in self.list("hud", get("hud")).iter().enumerate() {
             let at = format!("hud[{i}]");
-            self.object(&at, Some(v), &["text", "at", "bar", "of", "button", "color"]);
+            self.object(&at, Some(v), &["text", "at", "bar", "of", "button", "color", "picture", "size", "each", "menu"]);
             let bar = v.get("bar").and_then(|b| {
                 let name = self.text(&format!("{at}.bar"), Some(b));
                 let found = fields.iter().position(|f| f.0 == name && matches!(f.1, Value::Int(_) | Value::Float(_)));
@@ -1254,13 +1290,56 @@ impl Reader {
             if bar.is_some() && button.is_some() {
                 self.say(&at, "cannot be a bar and a button at once: make two lines");
             }
-            let text =
-                if bar.is_some() && v.get("text").is_none() { "" } else { self.text(&format!("{at}.text"), v.get("text")) };
-            self.shown(&format!("{at}.text"), text, &fields);
+            let each = v.get("each").and_then(|e| {
+                let name = self.text(&format!("{at}.each"), Some(e));
+                let lists = || fields.iter().filter(|f| matches!(f.1, Value::List(_))).map(|f| f.0.as_str());
+                if !lists().any(|l| l == name) {
+                    self.say(&format!("{at}.each"), unknown("game field with a list", name, lists()));
+                }
+                fields.iter().position(|f| f.0 == name)
+            });
+            if each.is_some() && button.is_some() {
+                self.say(&at, "cannot be a list and a button at once: a button presses one control");
+            }
+            let menu = v.get("menu").map(|m| {
+                let name = self.text(&format!("{at}.menu"), Some(m));
+                self.short(&format!("{at}.menu"), name);
+                if name.is_empty() || v.get("at").is_some() {
+                    self.say(&at, "needs the name of a menu, and then no \"at\": a menu is in the middle");
+                }
+                menus.iter().position(|m| m == name).unwrap_or_else(|| {
+                    menus.push(name.to_string());
+                    menus.len() - 1
+                })
+            });
+            let picture = v.get("picture").and_then(|p| {
+                let size = self.number(&format!("{at}.size"), v.get("size"), 10.0, 4.0, 200.0);
+                let at = format!("{at}.picture");
+                let path = self.text(&at, Some(p));
+                let known = icons.iter().find(|i| i.path == path).cloned();
+                if known.is_none() && icons.len() == MOST_ICONS {
+                    self.say(&at, format!("the HUD can have up to {MOST_ICONS} different pictures"));
+                    return None;
+                }
+                let icon = known.or_else(|| {
+                    let new = Icon::new(path, &self.file(&at, path, load)?);
+                    new.map_err(|e| self.say(&at, format!("{path}: {e}"))).ok().map(Arc::new)
+                })?;
+                icons.push(icon.clone());
+                icons.dedup_by(|a, b| a.path == b.path);
+                Some((icon, size))
+            });
+            let text = match v.get("text") {
+                None if bar.is_some() || picture.is_some() => "",
+                text => self.text(&format!("{at}.text"), text),
+            };
+            // What stands for a value of the list is no field.
+            self.shown(&format!("{at}.text"), &if each.is_some() { text.replace("{each}", "") } else { text.into() }, &fields);
             let color = self.color(&format!("{at}.color"), v.get("color")).unwrap_or(0xffffff);
             self.one_of(&format!("{at}.at"), "place", v.get("at"), &ANCHORS);
-            let at = v.get("at").and_then(Json::as_str).unwrap_or("top left").to_string();
-            hud.push(Hud { text: text.to_string(), at, bar, button, color });
+            let usual = if menu.is_some() { "menu" } else { "top left" };
+            let at = v.get("at").and_then(Json::as_str).unwrap_or(usual).to_string();
+            hud.push(Hud { text: text.to_string(), at, bar, button, color, picture, each, menu });
         }
         self.object("end", get("end"), &["won", "lost"]);
         let end = [("won", "You won"), ("lost", "You lost")].map(|(key, usual)| {
@@ -1287,6 +1366,7 @@ impl Reader {
             sown: std::mem::take(&mut self.sown),
             first,
             hud,
+            menus,
             end,
             notes: std::mem::take(&mut self.notes),
             pages: self.pages,
@@ -1376,10 +1456,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 37] = [
+        const KNOWN: [&str; 38] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid",
+            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid", "clips",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1484,8 +1564,18 @@ impl Reader {
                         if self.figures > figure::MOST_KINDS {
                             return Err(format!("only {} kinds can have a model with bones", figure::MOST_KINDS));
                         }
-                        let (moves, said) = self.moves(&kind, v.get("moves"), &path, &bones);
-                        if bones.names().is_empty() || moves.is_empty() {
+                        let other = v.get("clips").and_then(|v| self.clips(&kind, v, &bones, load));
+                        let (moves, said) = match &other {
+                            Some((from, clips, fit, lost)) => {
+                                let key = format!("{path} with {clips}");
+                                let (moves, said) = self.moves(&kind, v.get("moves"), &key, from, Some(fit));
+                                (moves, said + lost.as_str())
+                            }
+                            // Its mistake is known already, and its own movements have other names.
+                            None if v.get("clips").is_some() => return model::fit(bones.still(m.mesh), &shape),
+                            None => self.moves(&kind, v.get("moves"), &path, &bones, None),
+                        };
+                        if moves.is_empty() {
                             let (mesh, better) = model::fit(bones.still(m.mesh), &shape)?;
                             return Ok((mesh, better.or((!bones.names().is_empty()).then(|| format!("note: {name}: {said}")))));
                         }
@@ -1511,6 +1601,9 @@ impl Reader {
         }
         if v.get("moves").is_some() && (v.get("model").is_none() || model.is_some() && figure.is_none()) {
             self.say(&format!("{at}.moves"), "needs a \"model\" with movements, as a .glb file can have them");
+        }
+        if v.get("clips").is_some() && (v.get("model").is_none() || model.is_some() && figure.is_none()) {
+            self.say(&format!("{at}.clips"), "needs a \"model\" with bones, which then moves as that file says");
         }
         self.corners += fine.as_ref().or(model.as_ref()).map_or(0, |m| m.vertices.len());
         if self.corners > MOST_CORNERS {
@@ -2112,6 +2205,9 @@ fn repeated(json: &str) -> Option<String> {
 fn holes(text: &str) -> impl Iterator<Item = &str> {
     text.split('{').skip(1).map(|rest| rest.split('}').next().unwrap_or(rest))
 }
+
+/// Different pictures in the HUD of a game.
+const MOST_ICONS: usize = 32;
 
 /// A HUD text with its `{names}` filled in.
 pub fn fill(text: &str, fields: &Fields, values: &[Value]) -> String {

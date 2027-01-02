@@ -453,8 +453,8 @@ function key(name, down) {
 
 const WAYS = { left: ['A', 'Left'], right: ['D', 'Right'], up: ['W', 'Up'], down: ['S', 'Down'] };
 
-/** A stick for the four ways, and a button for every other control that has none on the screen. */
-function fingers({ controls, buttons, together, aims, turns }) {
+/** A stick for the four ways, and a button for every other control that has none on the screen. The same for a gamepad. */
+function fingers({ controls, buttons, menus, together, aims, turns }) {
   const pad = $('pad'), ways = {};
   // With another player far away, that one has controls of their own.
   const second = (c) => c.endsWith('2') && controls.some(([o]) => o === c.slice(0, -1));
@@ -481,6 +481,7 @@ function fingers({ controls, buttons, together, aims, turns }) {
     for (const end of ['pointerup', 'pointercancel']) b.addEventListener(end, press(false));
   }
   for (const way in ways) ways[way] = mine.find(([c]) => c === ways[way])[1][0];
+  hold(ways, first, menus);
   const stick = $('stick');
   if (!Object.keys(ways).length) return;
   stick.hidden = false;
@@ -558,6 +559,58 @@ function listen({ controls, aims, turns }) {
   $('mute').addEventListener('click', (e) => { wake(); engine.mute(); e.target.blur(); });
 }
 
+// ---- A gamepad
+
+// Its buttons by their numbers, those that are easy to reach first. 0 is A, or the cross.
+const EASY = [0, 2, 3, 1, 7, 6, 5, 4], STICK = 0.4;
+let does = {}, held = new Set(), old = new Set(), stale = new Set(), mode;
+
+/** Which key each part of a gamepad stands for: the ways, A for what Space does, the right trigger for the mouse, and then the rest. */
+function hold(ways, controls, menus) {
+  const late = ([c]) => menus.includes(c), free = [...EASY];
+  // Up may also be what Space does, such as a jump. Then A does it too.
+  const other = controls.filter(([, keys]) => keys.includes('Space') || !Object.values(ways).some((k) => keys.includes(k)));
+  let rest = [...other.filter((c) => !late(c)), ...other.filter(late)];
+  does = { ...ways };
+  const put = (found, button) => {
+    if (!found || button === undefined) return;
+    does[button] = found[1][0];
+    free.splice(free.indexOf(button), 1);
+    rest = rest.filter((c) => c !== found);
+  };
+  put(rest.find(([, keys]) => keys.includes('Space')), 0);
+  put(rest.find(([, keys]) => keys.includes('Mouse')), 7);
+  for (const c of [...rest]) put(c, free[0]);
+}
+
+/** Before each picture: a gamepad presses the keys of the game, so every game can be played with one. */
+function gamepad(seconds) {
+  // A page that is not in front gets no keys either.
+  const pad = document.hasFocus() && navigator.getGamepads?.().find((p) => p?.connected), state = engine.state(), now = new Set();
+  if (pad) {
+    const [x = 0, y = 0, right = 0, down = 0] = pad.axes, on = (b) => pad.buttons[b]?.pressed;
+    if (x < -STICK || on(14)) now.add('left');
+    if (x > STICK || on(15)) now.add('right');
+    if (y < -STICK || on(12)) now.add('up');
+    if (y > STICK || on(13)) now.add('down');
+    for (const b of [...EASY, 9]) if (on(b)) now.add(String(b));
+    // The other stick looks around, slowly near its middle.
+    const turn = (n) => (Math.abs(n) < 0.15 ? 0 : n * Math.abs(n) * 200 * Math.min(seconds, 0.1));
+    if (state & 16 && (turn(right) || turn(down))) engine.steer(turn(right), -turn(down));
+  }
+  // What is down while a menu opens or closes, or the game ends, means nothing until it goes up.
+  if (mode !== (mode = state & 68)) stale = new Set(now);
+  for (const n of stale) if (!now.has(n)) stale.delete(n);
+  const fresh = (n) => now.has(n) && !old.has(n) && !stale.has(n);
+  if (fresh('9')) engine.pause();
+  if (mode === 4 && fresh('0')) { engine.again(); stale.add('0'); }
+  const keys = mode & 64 ? { up: 'Up', down: 'Down', 0: 'Enter' } : does, want = new Set();
+  for (const n of now) if (!stale.has(n) && keys[n]) want.add(keys[n]);
+  for (const k of held) if (!want.has(k)) key(k, false);
+  for (const k of want) if (!held.has(k)) key(k, true);
+  [old, held] = [now, want];
+}
+
 // ---- A second player
 
 let wire;
@@ -629,6 +682,7 @@ function pass(now) {
 
 function go(now) {
   try {
+    gamepad((now - (before ?? now)) / 1000);
     const sound = pass(now), state = engine.state();
     $('mute').classList.toggle('off', state & 2);
     play(sound, state & 32);

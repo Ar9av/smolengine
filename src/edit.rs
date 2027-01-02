@@ -27,8 +27,9 @@ const STILL: f32 = 4.0;
 
 const REACH: f32 = 2000.0;
 
-const HELP: [&str; 3] = [
+const HELP: [&str; 4] = [
     "Drag: move   Shift and drag: up, down   R: turn",
+    "Enter: a value, like color #ff8800   Control and click: one more",
     "C: copy   X: delete   N: add   Tab: add what   Z: back",
     "Right button: look   W A S D Q E: fly   F2: play",
 ];
@@ -110,8 +111,8 @@ fn put(text: &str, thing: &Span, name: &str, value: &str) -> String {
     if let Some(old) = member(text, thing, name) {
         return with(text, &old, value);
     }
-    let to = parts(text, thing).last().map_or(thing.start + 1, |p| p.1.end);
-    with(text, &(to..to), &format!(", \"{name}\": {value}"))
+    let (to, comma) = parts(text, thing).last().map_or((thing.start + 1, ""), |p| (p.1.end, ", "));
+    with(text, &(to..to), &format!("{comma}\"{name}\": {value}"))
 }
 
 /// Adds a thing after this one, with the same space before it as others have.
@@ -153,6 +154,10 @@ pub struct Editor {
     pub world: World,
     /// Counted as in the text.
     chosen: Option<usize>,
+    /// What is chosen besides it.
+    more: Vec<usize>,
+    /// What somebody is typing: a name and its new value.
+    pub typed: Option<String>,
     shapes: Shapes,
     sizes: Vec<Vector>,
     files: Files,
@@ -194,6 +199,8 @@ impl Editor {
             shapes,
             world,
             chosen: None,
+            more: Vec::new(),
+            typed: None,
             files,
             json: json.to_string(),
             rules: rules.to_string(),
@@ -238,8 +245,9 @@ impl Editor {
             _ if !self.said.is_empty() => self.said.clone(),
             Some(t) => {
                 let [x, y, z] = t.at.map(number);
+                let more = if self.more.is_empty() { String::new() } else { format!("{} and ", self.more.len()) };
                 format!(
-                    "{} at {x}, {y}, {z}, turn {}",
+                    "{more}{} at {x}, {y}, {z}, turn {}",
                     self.game.kinds[t.kind].name,
                     number(self.turned(self.chosen.unwrap_or(0)))
                 )
@@ -247,8 +255,13 @@ impl Editor {
             None => format!("Click something in level {}", self.game.levels[self.level].0),
         };
         let next = self.game.kinds.get(self.kind).map_or(String::new(), |k| format!("N adds: {}", k.name));
-        let lines = [first, next].into_iter().chain(HELP.map(str::to_string)).collect();
-        Edit { eye: self.eye, target: self.target(), chosen: self.chosen.map(|i| self.nth(i)), lines }
+        let lines = match &self.typed {
+            Some(typed) => {
+                vec![first, self.names(), "kind glow 0.5 changes all of its kind   Escape: not".into(), format!("> {typed}_")]
+            }
+            None => [first, next].into_iter().chain(HELP.map(str::to_string)).collect(),
+        };
+        Edit { eye: self.eye, target: self.target(), chosen: self.every().into_iter().map(|i| self.nth(i)).collect(), lines }
     }
 
     /// Takes another text, if the game can be played with it.
@@ -270,7 +283,9 @@ impl Editor {
                 self.kind = self.game.kinds.get(self.kind).and_then(|k| game.kind(&k.name)).unwrap_or(0);
                 (self.game, self.shapes, self.world, self.json) = (Rc::new(game), shapes, world, json);
                 self.level = self.world.level;
-                self.chosen = self.chosen.filter(|i| *i < self.written().len());
+                let many = self.written().len();
+                self.chosen = self.chosen.filter(|i| *i < many);
+                self.more.retain(|i| *i < many);
                 self.said.clear();
                 true
             }
@@ -314,7 +329,8 @@ impl Editor {
         let same = json == self.json;
         if !same {
             // Another thing may have its number now.
-            self.chosen = None;
+            (self.chosen, self.typed) = (None, None);
+            self.more.clear();
         }
         let well = self.take(json.to_string());
         if !well {
@@ -368,8 +384,25 @@ impl Editor {
         &self.world.things[self.nth(i)]
     }
 
+    /// All that is chosen, in the order of the text.
+    fn every(&self) -> Vec<usize> {
+        let all: BTreeSet<usize> =
+            self.chosen.into_iter().chain(self.chosen.and(Some(&self.more)).into_iter().flatten().copied()).collect();
+        all.into_iter().collect()
+    }
+
+    /// Changes the text of all that is chosen, from the last to the first, so that those before stay where they are in it.
+    fn each(&mut self, edit: impl Fn(&Self, &str, usize, &Span) -> Option<String>) -> bool {
+        let (all, mut json) = (self.written(), self.json.clone());
+        for i in self.every().into_iter().rev() {
+            json = all.get(i).and_then(|t| edit(self, &json, i, t)).unwrap_or(json);
+        }
+        self.change(json)
+    }
+
     fn select(&mut self, i: Option<usize>) {
         self.said.clear();
+        self.more.clear();
         // What stands in another file is not in this text.
         self.chosen = i.filter(|i| *i < self.written().len());
         if let Some(i) = i {
@@ -439,12 +472,15 @@ impl Editor {
             let high = |p: Vector| self.world.height(&self.game, p.x, p.z);
             new.y += high(new).zip(high(start)).map_or(0.0, |(new, old)| new - old);
         }
-        // The wheels of a car come along.
-        let (n, by) = (self.nth(i), new - now);
-        let many = self.wheels(self.world.things[n].kind);
-        for i in n..=n + many {
-            let t = &mut self.world.things[i];
-            t.at = (Vector::from(t.at) + by).into();
+        // All that is chosen comes along, and the wheels of cars.
+        let by = new - now;
+        for n in self.every() {
+            let n = self.nth(n);
+            let many = self.wheels(self.world.things[n].kind);
+            for i in n..=n + many {
+                let t = &mut self.world.things[i];
+                t.at = (Vector::from(t.at) + by).into();
+            }
         }
         self.moment += 1;
     }
@@ -461,7 +497,20 @@ impl Editor {
         let Some(&(i, far)) = all.get(here.unwrap_or(0)) else { return self.select(None) };
         let ray = self.ray();
         let next = here.and_then(|n| all.get(n + 1).or(all.first())).map(|h| h.0);
+        let (mut more, one) = (self.every(), self.down.contains("Control"));
+        let known = more.contains(&i);
         self.select(Some(i));
+        if one || known {
+            // One more, or one less. Without the key, all of them are taken.
+            more.retain(|m| *m != i);
+            if one && known {
+                self.chosen = more.pop();
+            }
+            self.more = more;
+        }
+        if one {
+            return;
+        }
         if self.chosen.is_none() {
             return;
         }
@@ -476,7 +525,7 @@ impl Editor {
 
     /// It went up again. True when the text has changed, here and in all that follows.
     pub fn release(&mut self) -> bool {
-        let (Some(drag), Some(i)) = (self.drag.take(), self.chosen) else { return false };
+        let Some(drag) = self.drag.take() else { return false };
         if drag.down.is_some() {
             // A second click without moving means what is behind.
             if drag.behind.is_some() {
@@ -484,17 +533,16 @@ impl Editor {
             }
             return false;
         }
-        let to = self.thing(i).at;
-        self.place(i, to)
+        self.each(|e, json, i, t| e.placed(json, i, t, e.thing(i).at))
     }
 
-    /// Writes where a thing is now, and only the numbers that are new.
-    fn place(&mut self, i: usize, to: [f32; 3]) -> bool {
-        let Some(at) = self.written().get(i).and_then(|t| member(&self.json, t, "at")) else { return false };
+    /// The text when a thing is there, with only the numbers changed that are new.
+    fn placed(&self, json: &str, i: usize, thing: &Span, to: [f32; 3]) -> Option<String> {
+        let at = member(json, thing, "at")?;
         let was = self.game.levels[self.level].1[i].at;
-        let numbers: Vec<Span> = parts(&self.json, &at).into_iter().map(|p| p.2).collect();
+        let numbers: Vec<Span> = parts(json, &at).into_iter().map(|p| p.2).collect();
         let higher = (to[1] - was[1]).abs() > 0.0005;
-        let mut json = self.json.clone();
+        let mut json = json.to_string();
         if numbers.len() == 2 && higher && to[0] == was[0] && to[2] == was[2] {
             // It no longer stands on the hills.
             json = with(
@@ -507,6 +555,47 @@ impl Editor {
             for (span, k) in numbers.iter().zip(which).rev().filter(|(_, k)| (to[**k] - was[**k]).abs() > 0.0005) {
                 json = with(&json, span, &number(to[*k]));
             }
+        }
+        Some(json)
+    }
+
+    /// What can get another value: fields, and some of what every thing has.
+    fn names(&self) -> String {
+        let fields = self.chosen.map(|i| &self.game.kinds[self.thing(i).kind].fields).into_iter().flatten();
+        fields.fold("color, size, turn".to_string(), |all, f| format!("{all}, {}", f.0))
+    }
+
+    /// Letters that somebody types.
+    pub fn write(&mut self, text: &str) {
+        let Some(typed) = &mut self.typed else { return };
+        typed.extend(text.chars().filter(|c| crate::text::can_show(*c)).take(200_usize.saturating_sub(typed.len())));
+        self.moment += 1;
+    }
+
+    /// `color #ff8800` for all that is chosen, and `kind color #ff8800` for all of their kinds.
+    fn set(&mut self, line: &str) -> bool {
+        let (line, whole) = line.trim().strip_prefix("kind ").map_or((line.trim(), false), |l| (l.trim(), true));
+        let (name, value) = line.split_once(' ').unwrap_or((line, ""));
+        if value.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            self.say("Type a name and a value, like color #ff8800".into());
+            return false;
+        }
+        // Words and colors need no quotes.
+        let value = match serde_json::from_str::<serde_json::Value>(value) {
+            Ok(_) => value.trim().to_string(),
+            Err(_) => serde_json::Value::from(value.trim()).to_string(),
+        };
+        if !whole {
+            return self.each(|_, json, _, thing| Some(put(json, thing, name, &value)));
+        }
+        let mut json = self.json.clone();
+        for kind in self.every().into_iter().map(|i| self.thing(i).kind).collect::<BTreeSet<_>>() {
+            let kind = &self.game.kinds[kind];
+            let root = blank(&json, 0)..json.len();
+            let all = member(&json, &root, "kinds").and_then(|all| member(&json, &all, &kind.name));
+            let field = kind.fields.iter().any(|f| f.0 == name);
+            let Some(to) = all.and_then(|k| if field { member(&json, &k, "fields") } else { Some(k) }) else { continue };
+            json = put(&json, &to, name, &value);
         }
         self.change(json)
     }
@@ -545,6 +634,19 @@ impl Editor {
             self.down.remove(name);
             return false;
         }
+        if let Some(mut line) = self.typed.take() {
+            self.moment += 1;
+            match name {
+                "Enter" => return self.set(&line),
+                "Escape" => return false,
+                "Backspace" => {
+                    line.pop();
+                }
+                _ => {}
+            }
+            self.typed = Some(line);
+            return false;
+        }
         self.down.insert(name.to_string());
         if self.drag.is_some() {
             return false;
@@ -562,6 +664,13 @@ impl Editor {
             "C" => self.copy(),
             "X" | "Delete" | "Backspace" => self.delete(),
             "N" => self.add(),
+            "Enter" if self.chosen.is_some() => {
+                // Nobody hears these keys go up while somebody types.
+                self.down.clear();
+                self.typed = Some(String::new());
+                self.say(String::new());
+                false
+            }
             "Z" => self.again(shift),
             "Tab" => {
                 let many = self.game.kinds.len().max(1);
@@ -574,16 +683,11 @@ impl Editor {
     }
 
     fn nudge(&mut self, by: Vector) -> bool {
-        let Some(i) = self.chosen else { return false };
-        let at = Vector::from(self.thing(i).at);
-        self.place(i, (at + by).into())
+        self.each(|e, json, i, t| e.placed(json, i, t, (Vector::from(e.thing(i).at) + by).into()))
     }
 
     fn rotate(&mut self, by: f32) -> bool {
-        let Some(i) = self.chosen else { return false };
-        let turn = (self.turned(i) + by).rem_euclid(360.0);
-        let Some(thing) = self.written().get(i).cloned() else { return false };
-        self.change(put(&self.json, &thing, "turn", &number(turn)))
+        self.each(|e, json, i, t| Some(put(json, t, "turn", &number((e.turned(i) + by).rem_euclid(360.0)))))
     }
 
     /// Adds a text after the chosen thing, or at the end, and chooses what it makes.
@@ -613,10 +717,14 @@ impl Editor {
     }
 
     fn delete(&mut self) -> bool {
-        let Some(i) = self.chosen.take() else { return false };
-        let all = self.parts().1;
-        let Some(&n) = single(&self.json, &all).get(i) else { return false };
-        self.change(remove(&self.json, &all, n))
+        let mut json = self.json.clone();
+        for i in self.every().into_iter().rev() {
+            let Some((_, all)) = level(&json, &self.game.levels[self.level].0) else { return false };
+            let Some(&n) = single(&json, &all).get(i) else { return false };
+            json = remove(&json, &all, n);
+        }
+        self.select(None);
+        self.change(json)
     }
 
     /// Puts a new thing where the pointer is, on top of what is there.
@@ -817,6 +925,78 @@ mod tests {
         e.key("Shift", false);
         assert!(e.key("Z", true) && e.key("Z", true) && !e.key("Z", true));
         assert_eq!(e.json(), GAME);
+    }
+
+    /// Values for one thing, for several, and for a kind, each with one step back.
+    #[test]
+    fn typed_values_change_only_what_was_meant() {
+        let game = GAME.replace(r#""body": "none" }"#, r#""body": "none", "fields": { "n": 1, "say": "a" } }"#);
+        let game = game.replace(r#"{ "kind": "me""#, r#"{ "kind": "hat", "at": [3, 0.5, 0], "size": 2 }, { "kind": "me""#);
+        let mut e = editor(&game);
+        let kind = e.game.kind("hat").unwrap();
+        let set = |e: &mut Editor, line: &str| {
+            e.key("Enter", true);
+            // Letters are no commands now.
+            for c in line.chars() {
+                e.key(&c.to_uppercase().to_string(), true);
+                e.write(&c.to_string());
+            }
+            e.write("\r#");
+            e.key("Backspace", true);
+            e.key("Enter", true)
+        };
+        assert!(!set(&mut e, "size 3") && e.json() == game, "nothing is chosen");
+        e.select(Some(1));
+        let (one, other) = (r#"[-3, 0.5, 0]"#, r#"[3, 0.5, 0], "size": 2"#);
+        for (line, new) in [
+            ("color #ff8800", game.replace(one, &format!(r##"{one}, "color": "#ff8800""##))),
+            ("n 7", game.replace(one, &format!(r#"{one}, "n": 7"#))),
+            ("say two words", game.replace(one, &format!(r#"{one}, "say": "two words""#))),
+            ("kind n 7", game.replace(r#""n": 1"#, r#""n": 7"#)),
+            ("kind glow 0.5", game.replace(r#""say": "a" } }"#, r#""say": "a" }, "glow": 0.5 }"#)),
+        ] {
+            assert!(set(&mut e, line), "{line}: {}", e.said);
+            assert_eq!(e.json(), new, "{line}");
+            assert!(e.key("Z", true) && e.json() == game && e.chosen == Some(1));
+        }
+        for (bad, says) in [
+            ("n", "Type a name and a value"),
+            ("colour #fff", "did you mean \"color\""),
+            ("size \"a\" }, { \"kind\": \"me\"", "size"),
+            ("a\"b 5", "Type a name"),
+            ("size -5", "size"),
+            ("kind body 5", "body"),
+        ] {
+            assert!(!set(&mut e, bad) && e.json() == game && e.said.contains(says), "{bad}: {}", e.said);
+        }
+        // One more, with the key held, and then all of it at once.
+        e.key("Control", true);
+        e.point(pixel(&e, [3.0, 0.5, 0.5]), SIZE);
+        e.press();
+        e.release();
+        e.key("Control", false);
+        assert_eq!((e.every(), e.view().chosen.len()), (vec![1, 2], 2));
+        assert!(set(&mut e, "size 1.5"));
+        assert_eq!(e.json(), game.replace(one, &format!(r#"{one}, "size": 1.5"#)).replace(other, r#"[3, 0.5, 0], "size": 1.5"#));
+        assert!(e.key("Z", true) && e.key("Right", true) && e.key("R", true));
+        assert!(
+            e.json().contains(r#"[-2.9, 0.5, 0], "turn": 15"#) && e.json().contains(r#"[3.1, 0.5, 0], "size": 2, "turn": 15"#)
+        );
+        e.point(pixel(&e, [3.1, 0.5, 0.5]), SIZE);
+        e.press();
+        e.point(pixel(&e, [3.1, 0.5, 2.5]), SIZE);
+        assert!(e.release() && e.every() == [1, 2]);
+        let [a, b] = [1, 2].map(|i| e.thing(i).at);
+        assert!(a[2] > 1.0 && (a[2] - b[2]).abs() < 0.001 && (b[0] - a[0] - 6.0).abs() < 0.001, "{a:?} {b:?}");
+        assert!(e.key("X", true) && e.game.levels[0].1.iter().all(|p| p.kind != kind) && e.chosen.is_none());
+        (0..4).for_each(|_| assert!(e.key("Z", true)));
+        assert_eq!(e.json(), game);
+        // Who types nothing and leaves changes nothing.
+        e.select(Some(1));
+        e.key("Enter", true);
+        assert!(e.view().lines[1].contains("color, size, turn, n, say"), "{:?}", e.view().lines);
+        e.key("Escape", true);
+        assert!(e.typed.is_none() && e.key("R", true));
     }
 
     #[test]

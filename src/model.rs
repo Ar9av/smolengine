@@ -419,9 +419,6 @@ pub fn read(bytes: &[u8]) -> Result<Model, String> {
             file.primitive(p, seen_from, mirrored, &hold, &mut out)?;
         }
     }
-    if out.mesh.indices.is_empty() {
-        return Err("there is nothing to draw in it".into());
-    }
     let textures = out.pictures.into_iter().map(|p| p.1).collect();
     let place = |id: usize| all.iter().position(|n| n.id == id).unwrap_or(0);
     let at: Vec<usize> = bones.iter().map(|b| place(b.0)).collect();

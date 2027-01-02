@@ -881,6 +881,41 @@ fn engine(s: &Rc<Shared>) -> Engine {
         w.things[m.0].motion.gaze = to;
         Ok(())
     });
+    let menu = |c: &Shared, name: &str, waits: bool| -> Res<()> {
+        let (menus, mut w) = (&c.game.menus, c.world.borrow_mut());
+        if c.asking.get() {
+            return Err("a question can only look: menu()".into());
+        }
+        if name.is_empty() {
+            w.menu = None;
+            return Ok(());
+        }
+        let Some(which) = menus.iter().position(|m| m == name) else {
+            return Err(unknown("menu", name, menus.iter().map(String::as_str)).into());
+        };
+        if waits && !c.game.hud.iter().any(|h| h.menu == Some(which) && h.button.is_some()) {
+            return Err(format!("the game cannot wait for the menu {name}: it has no line with a \"button\"").into());
+        }
+        w.menu = Some((which, waits));
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("menu", move |name: &str| menu(&c, name, false));
+    let c = s.clone();
+    e.register_fn("menu", move |name: &str, waits: bool| menu(&c, name, waits));
+    let c = s.clone();
+    e.register_fn("menu", move || c.world.borrow().menu.and_then(|m| c.game.menus.get(m.0)).cloned().unwrap_or_default());
+    let limp = |c: &Shared, m: Me, falls: bool| -> Res<bool> {
+        let was = c.world.borrow().things[m.0].limp;
+        let now = c.world.borrow_mut().limp(&c.game, &c.shapes, m.0, falls)?;
+        // Eleven bodies and their joints are made or taken away.
+        c.steps.set(c.steps.get() + if was == now { 0 } else { 110 });
+        Ok(now)
+    };
+    let c = s.clone();
+    e.register_fn("limp", move |m: Me| limp(&c, m, true));
+    let c = s.clone();
+    e.register_fn("limp", move |m: Me, falls: bool| limp(&c, m, falls));
     let c = s.clone();
     e.register_fn("shake", move |far: Dynamic| -> Res<()> {
         let far = within("shake", &far, 0.0, 5.0)?;
@@ -1374,7 +1409,7 @@ impl Rules {
         for name in reading.used.iter().filter(|u| {
             CALLS.iter().any(|c| c.0 == *u)
                 && ![
-                    "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around",
+                    "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
                     "tables", "left", "stacks", "cooldown", "slot", "sweep",
                 ]
                 .contains(&u.as_str())
@@ -1497,6 +1532,7 @@ enum Names {
     Sound,
     Kind,
     Level,
+    Menu,
     /// A movement of the thing before it.
     Move,
     /// What follows the kind in the name of a rule, which takes this.
@@ -1508,7 +1544,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 63] = [
+const CALLS: [(&str, &str, &[Names]); 65] = [
     ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
     ("save", "save(\"one\")", &[Any]),
     ("load", "load(\"one\")", &[Any]),
@@ -1570,6 +1606,8 @@ const CALLS: [(&str, &str, &[Names]); 63] = [
     ("look", "look(\"sky\", \"#ffb070\", 3)", &[Any, Any, Any]),
     ("win", "win(\"a new record\")", &[Any]),
     ("lose", "lose(\"fell\")", &[Any]),
+    ("limp", "limp(me) or limp(me, false)", &[Any, Any]),
+    ("menu", "menu(\"shop\", true) or menu(\"\") or menu()", &[Names::Menu, Any]),
     ("tick", "tick()", &[]),
     ("random", "random()", &[]),
 ];
@@ -1902,13 +1940,15 @@ impl<'a> Reading<'a> {
             return;
         };
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
-        let shorter =
-            ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell", "effect"]
-                .contains(&name)
-                && given + 1 == args.len()
-                || ["join", "route"].contains(&name) && given == 3
-                || name == "shot" && [0, 1, 7].contains(&given)
-                || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
+        let shorter = [
+            "look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell", "effect", "limp",
+        ]
+        .contains(&name)
+            && given + 1 == args.len()
+            || ["join", "route"].contains(&name) && given == 3
+            || name == "menu" && given < 2
+            || name == "shot" && [0, 1, 7].contains(&given)
+            || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.
         if args.len() != given && !shorter && !(name == "push" && given == 2) {
             // Lists have their own `remove` and `all`, which take more.
@@ -1942,6 +1982,8 @@ impl<'a> Reading<'a> {
             Control => ("control", g.controls.iter().map(|c| c.0.as_str()).collect()),
             Sound => ("sound", g.sounds.iter().map(|s| s.name.as_str()).collect()),
             Names::Kind => ("kind", g.kind_names().collect()),
+            Names::Menu if text.is_empty() => return,
+            Names::Menu => ("menu", g.menus.iter().map(String::as_str).collect()),
             Names::Move => {
                 let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.name.as_str());
                 ("movement", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())

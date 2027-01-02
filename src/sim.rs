@@ -5,6 +5,7 @@ use crate::aim::Aim;
 use crate::figure::Motion;
 use crate::forces::{Car, along};
 use crate::land::{self, Land};
+use crate::limp::Limp;
 use crate::mesh;
 use crate::play::Keys;
 use crate::route::Way;
@@ -356,6 +357,8 @@ pub struct Thing {
     pub(crate) drive: Option<[f32; 2]>,
     /// It flies where `shoot` sent it, so nobody points at it.
     pub(crate) shot: bool,
+    /// It lies there as `limp` left it. Its rules do not move it.
+    pub(crate) limp: bool,
     pub(crate) body: Option<RigidBodyHandle>,
     pub(crate) soft: Option<SoftBodyHandle>,
     /// Where something fixed was when the physics engine last heard of it.
@@ -470,6 +473,9 @@ pub struct World {
     pub(crate) cars: Vec<Car>,
     /// The ids of those that touch now, if one of the two has a rule for the beginning or the end of that.
     touches: BTreeSet<(u32, u32)>,
+    pub(crate) limps: Vec<Limp>,
+    /// The menu that is open, and whether the game waits until one of its buttons is pressed.
+    pub menu: Option<(usize, bool)>,
     pub(crate) physics: Physics,
 }
 
@@ -504,6 +510,8 @@ impl World {
             searched: (0, 0),
             cars: Vec::new(),
             touches: BTreeSet::new(),
+            limps: Vec::new(),
+            menu: None,
             physics: Physics(PhysicsWorld::default()),
         };
         w.enter(game, shapes, level)?;
@@ -521,6 +529,8 @@ impl World {
         self.told.clear();
         self.cars.clear();
         self.touches.clear();
+        self.limps.clear();
+        self.menu = None;
         (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
         self.entered = self.tick;
         // A place means nothing in another level.
@@ -582,6 +592,7 @@ impl World {
             way: None,
             drive: None,
             shot: false,
+            limp: false,
             body: None,
             soft: None,
             told: None,
@@ -668,7 +679,7 @@ impl World {
             }
         }
         let physics = &mut self.physics.0;
-        for t in self.things.awake_mut().filter(|t| t.alive) {
+        for t in self.things.awake_mut().filter(|t| t.alive && !t.limp) {
             let body = game.kinds[t.kind].body;
             if let Some(g) = &t.glide {
                 let part = (self.tick + 1 - g.start) as f32 / g.ticks as f32;
@@ -711,6 +722,7 @@ impl World {
         self.step();
         self.place_wheels();
         self.place_soft(game);
+        self.place_limps(shapes);
         if !self.lands.is_empty() {
             self.things.awake().collect::<Vec<_>>().into_iter().for_each(|i| self.above_ground(i, game));
         }
@@ -729,7 +741,7 @@ impl World {
             }
         }
         for i in self.things.awake().collect::<Vec<_>>() {
-            if self.things[i].alive && game.kinds[self.things[i].kind].body == Body::Character {
+            if self.things[i].alive && !self.things[i].limp && game.kinds[self.things[i].kind].body == Body::Character {
                 let flow = self.flow(game, shapes, &flows, i);
                 self.walk(i, game, shapes, flow);
             }
@@ -744,7 +756,7 @@ impl World {
             let to = to.map(|n| (eyes(n) - eyes(i)).into());
             self.things[i].motion.sees(to);
         }
-        for t in self.things.awake_mut().filter(|t| t.alive) {
+        for t in self.things.awake_mut().filter(|t| t.alive && !t.limp) {
             let kind = &game.kinds[t.kind];
             if let Some(figure) = &kind.figure {
                 let size = t.paint.unwrap_or(kind.paint).looks[3].max(0.01);
@@ -756,6 +768,17 @@ impl World {
         }
         self.look_around(game);
         was
+    }
+
+    /// A tick in which nothing happens, because a menu is open: what is due comes one tick later.
+    fn wait(&mut self) {
+        self.tick += 1;
+        self.later.iter_mut().for_each(|l| l.0 += 1);
+        self.limps.iter_mut().for_each(|l| l.since += 1);
+        for t in self.things.awake_mut() {
+            t.glide.iter_mut().for_each(|g| g.start += 1);
+            t.deed.iter_mut().for_each(|d| d.0 += 1);
+        }
     }
 
     /// Whose movements are at their `Move::at` in this tick, and the names of those.
@@ -1287,6 +1310,10 @@ impl World {
         if !self.grown.taken.is_empty() {
             b.extend(format!("{:?}", self.grown.taken).bytes());
         }
+        if let Some(menu) = self.menu {
+            b.extend(format!("{menu:?}").bytes());
+        }
+        b.extend(self.limbs().flatten().flat_map(|n| n.to_bits().to_le_bytes()));
         let mut h = hash(&b);
         for t in self.things.iter() {
             // One thing at a time, because all their texts together can be large.
@@ -1415,6 +1442,13 @@ impl Sim {
         let s = &self.shared;
         if s.world.borrow().over.is_some() {
             return Ok(());
+        }
+        if let Some((menu, true)) = { s.world.borrow().menu } {
+            let chosen = |b: usize| s.game.controls.get(b).is_some_and(|c| keys.pressed.contains(&c.0));
+            if !s.game.hud.iter().any(|h| h.menu == Some(menu) && h.button.is_some_and(chosen)) {
+                s.world.borrow_mut().wait();
+                return Ok(());
+            }
         }
         for (now, new) in s.world.borrow_mut().aim.iter_mut().zip(keys.aim) {
             *now = new.or(*now);

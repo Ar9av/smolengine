@@ -1,5 +1,7 @@
 //! Figures that move, with the one of games/stroll: what each part of it does is seen in where its bones are.
 
+use rapier3d::glamx::{Quat, Vec3};
+use serde_json::json;
 use smolengine::figure::{Figure, Motion};
 use smolengine::picture::{Extra, Picture, Shapes};
 use smolengine::play::Keys;
@@ -282,6 +284,210 @@ fn a_movement_runs_a_rule_at_its_moment() {
         (r#""slash": "Wave""#, "fn walker_slash(g, me) { }", "nothing ever calls walker_slash"),
     ] {
         let said = run(moves, rules, 0).unwrap_err();
+        assert!(said.contains(says), "{said}");
+    }
+}
+
+/// A bone of a made up skeleton: its name, the one that it hangs on, how it is turned and where it is.
+type Bone = (&'static str, usize, Quat, Vec3);
+
+/// A `.glb` with these bones, a small triangle on each if it can be seen, and a movement to how they stand in `to`, if there is one.
+fn skeleton(from: &[Bone], seen: bool, to: Option<&[Bone]>) -> Vec<u8> {
+    let bytes = |all: &[f32]| all.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+    let own = |all: &[Bone], i: usize| {
+        let ((_, _, turn, at), (_, _, up, middle)) = (all[i], all[all[i].1]);
+        if i == 0 { (turn, at) } else { (up.inverse() * turn, up.inverse() * (at - middle)) }
+    };
+    let many = from.len();
+    let (mut data, mut views, mut lists) = (Vec::new(), Vec::new(), Vec::new());
+    let mut add = |part: Vec<u8>, kind: usize, count: usize, shape: &str| {
+        lists.push(json!({ "bufferView": views.len(), "componentType": kind, "count": count, "type": shape }));
+        views.push(json!({ "buffer": 0, "byteOffset": data.len(), "byteLength": part.len() }));
+        data.extend(part);
+        lists.len() - 1
+    };
+    let node = |i: usize| {
+        let ((turn, at), under) = (own(from, i), (1..many).filter(|n| from[*n].1 == i).collect::<Vec<_>>());
+        json!({ "name": from[i].0, "rotation": turn.to_array(), "translation": at.to_array(), "children": under })
+    };
+    let mut nodes: Vec<_> = (0..many).map(node).collect();
+    let mut j = json!({ "scenes": [{ "nodes": [0] }] });
+    if seen {
+        let corners = [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.01, 0.0]].concat().repeat(many);
+        let place = add(bytes(&corners), 5126, many * 3, "VEC3");
+        let joints = add((0..many * 3).flat_map(|i| [(i / 3) as u8, 0, 0, 0]).collect(), 5121, many * 3, "VEC4");
+        let holds = add(bytes(&[1.0, 0.0, 0.0, 0.0].repeat(many * 3)), 5126, many * 3, "VEC4");
+        let look = json!({ "POSITION": place, "JOINTS_0": joints, "WEIGHTS_0": holds });
+        j["meshes"] = json!([{ "primitives": [{ "attributes": look }] }]);
+        j["skins"] = json!([{ "joints": (0..many).collect::<Vec<_>>() }]);
+        nodes.push(json!({ "mesh": 0, "skin": 0 }));
+        j["scenes"][0]["nodes"] = json!([0, many]);
+    }
+    if let Some(to) = to {
+        let clock = add(bytes(&[0.0, 1.0]), 5126, 2, "SCALAR");
+        let (mut ways, mut tracks) = (Vec::new(), Vec::new());
+        for i in 0..many {
+            let ((a, b), (c, d)) = (own(from, i), own(to, i));
+            let turns = add(bytes(&[a.to_array(), c.to_array()].concat()), 5126, 2, "VEC4");
+            let moves = add(bytes(&[b.to_array(), d.to_array()].concat()), 5126, 2, "VEC3");
+            for (out, path) in [(turns, "rotation"), (moves, "translation")] {
+                ways.push(json!({ "sampler": tracks.len(), "target": { "node": i, "path": path } }));
+                tracks.push(json!({ "input": clock, "output": out }));
+            }
+        }
+        j["animations"] = json!([{ "name": "Raise", "channels": ways, "samplers": tracks }]);
+    }
+    (j["nodes"], j["bufferViews"], j["accessors"]) = (nodes.into(), views.into(), lists.into());
+    j["buffers"] = json!([{ "byteLength": data.len() }]);
+    let mut text = j.to_string();
+    text.extend(std::iter::repeat_n(' ', text.len().next_multiple_of(4) - text.len()));
+    let word = |n: usize| (n as u32).to_le_bytes();
+    let all = 28 + text.len() + data.len();
+    [b"glTF", &word(2)[..], &word(all), &word(text.len()), b"JSON", text.as_bytes(), &word(data.len()), b"BIN\0", &data].concat()
+}
+
+/// The movements of another file: that one is twice as large, lets its arms hang, names and turns its bones in another way, and has
+/// nothing to draw. Here the arms are held out.
+#[test]
+fn movements_come_from_a_file_with_other_bones() {
+    // What hangs on what, and where it is. The arm follows.
+    const BODY: [(&str, &str, usize, f32, f32); 10] = [
+        ("Hips", "mixamorig:hips", 0, 0.0, 1.0),
+        ("LeftUpLeg", "mixamorig:LEFT_UP_LEG", 0, 0.1, 0.9),
+        ("LeftLeg", "calf_l", 1, 0.1, 0.5),
+        ("LeftFoot", "mixamorig:left_foot", 2, 0.1, 0.1),
+        ("RightUpLeg", "Thigh.R", 0, -0.1, 0.9),
+        ("RightLeg", "Bip001 R Calf", 4, -0.1, 0.5),
+        ("RightFoot", "mixamorig:right_foot", 5, -0.1, 0.1),
+        ("Spine", "trunk", 0, 0.0, 1.2),
+        ("Head", "mixamorig:head", 7, 0.0, 1.6),
+        ("LeftArm", "upperarm_l", 7, 0.2, 1.4),
+    ];
+    let odd = |i: usize| Quat::from_rotation_x(i as f32) * Quat::from_rotation_z(0.7 * i as f32 + 1.0);
+    let mut here: Vec<Bone> = BODY.iter().map(|b| (b.0, b.2, Quat::IDENTITY, Vec3::new(b.3, b.4, 0.0))).collect();
+    let mut there: Vec<Bone> = BODY.iter().enumerate().map(|(i, b)| (b.1, b.2, odd(i), Vec3::new(b.3, b.4, 0.0) * 2.0)).collect();
+    here.push(("LeftForeArm", 9, Quat::IDENTITY, Vec3::new(0.5, 1.4, 0.0)));
+    here.push(("LeftHand", 10, Quat::IDENTITY, Vec3::new(0.8, 1.4, 0.0)));
+    there.push(("lowerarm_l", 9, odd(10), Vec3::new(0.4, 2.2, 0.0)));
+    there.push(("mixamorig:left_hand", 10, odd(11), Vec3::new(0.4, 1.6, 0.0)));
+    // The hips go down, the upper arm points up, the lower one to the front, and the hand turns with that.
+    let (up, front) = (Quat::from_rotation_z(std::f32::consts::PI), Quat::from_rotation_arc(Vec3::NEG_Y, Vec3::Z));
+    let mut raised = there.clone();
+    raised.iter_mut().for_each(|b| b.3.y -= 0.6);
+    for (i, turn) in [(9, up), (10, front), (11, front)] {
+        raised[i].2 = turn * raised[i].2;
+    }
+    raised[10].3 = raised[9].3 + Vec3::Y * 0.6;
+    raised[11].3 = raised[10].3 + Vec3::Z * 0.6;
+    let good = skeleton(&there, false, Some(&raised));
+    let (library, model) = (std::cell::RefCell::new(good.clone()), skeleton(&here, true, None));
+    // A second model for the same file, with one bone more.
+    let tail = skeleton(&[&here[..], &[("Tail", 0, Quat::IDENTITY, Vec3::new(0.0, 1.0, -0.3))]].concat(), true, None);
+    let stone = skeleton(&[("Stone", 0, Quat::IDENTITY, Vec3::ZERO), ("Top", 0, Quat::IDENTITY, Vec3::Y)], true, None);
+    let open = |kind: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "a": {{ "shape": "box 1 1.51 1", "body": "none", {kind} }},
+            "b": {{ "shape": "box 1 1.51 1", "body": "none", "model": "tail.glb", "clips": "library.glb", "moves": {{ "idle": "Raise" }} }} }},
+            "levels": {{ "a": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
+        );
+        Game::open(&json, "", &|path| {
+            let all = [("library.glb", &*library.borrow()), ("tail.glb", &tail), ("stone.glb", &stone), ("a.glb", &model)];
+            all.iter().find(|f| f.0 == path).map(|f| f.1.clone()).ok_or("no such file".into())
+        })
+    };
+    let game = open(r#""model": "a.glb", "clips": "library.glb", "moves": { "idle": "Raise" }"#).unwrap();
+    for (which, kind) in game.kinds.iter().enumerate() {
+        let figure = kind.figure.as_ref().unwrap();
+        let (mut m, mut rows) = (Motion::new(0, 0.0, Some(figure)), Vec::new());
+        let first = bones(figure, &m);
+        // To just before its end, as it begins again then.
+        (0..59).for_each(|_| m.step(figure, 0.0, [0.0; 2], None));
+        figure.pose(&m, 0, None, &mut rows);
+        let all: Vec<Vec3> = bones(figure, &m).into_iter().map(Vec3::from).collect();
+        // Turns as there, lengths as here. One bone comes before those of the file.
+        for (a, b, to) in [(10, 11, Vec3::Y * 0.3), (11, 12, Vec3::Z * 0.3), (2, 3, Vec3::NEG_Y * 0.4), (1, 8, Vec3::Y * 0.2)] {
+            assert!((all[b] - all[a]).distance(to) < 0.03, "{which}: from {a} to {b} it goes {}", all[b] - all[a]);
+        }
+        let down = all[1].y - first[1][1];
+        assert!((down + 0.3).abs() < 0.02, "half as far as there: {down}");
+        // Held out, it pointed along x. It points where the lower arm does, as there.
+        let hand = Vec3::new(rows[12 * 12], rows[12 * 12 + 4], rows[12 * 12 + 8]);
+        assert!(hand.normalize().distance(Vec3::Z) < 0.1, "{hand}");
+    }
+    let note = |i: usize| game.kinds[i].note.clone().unwrap();
+    assert!(!note(0).contains("partner") && note(1).contains("without a partner in library.glb"), "{} {}", note(0), note(1));
+    assert!(note(1).ends_with("as they are: Tail"), "{}", note(1));
+    for (kind, says) in [
+        (r#""model": "stone.glb", "clips": "library.glb""#, "no bone there has the name of one here: there are mixamorig:hips"),
+        (r#""model": "a.glb", "clips": "a.glb""#, "it has no movements"),
+        (r#""model": "library.glb""#, "nothing to draw"),
+        (r#""model": "a.glb", "clips": 5"#, "must be text"),
+        (r#""clips": "library.glb""#, "needs a \"model\" with bones"),
+        (r#""model": "a.glb", "clips": "library.glb", "moves": { "hit": "Rise" }"#, "did you mean \"Raise\""),
+    ] {
+        let said = open(kind).unwrap_err().join("\n");
+        assert!(said.contains(says), "{said}");
+    }
+    // A broken file may look odd or be refused, but nothing may break.
+    for n in (0..good.len()).step_by(3) {
+        library.borrow_mut()[n] ^= 0x55;
+        if let Ok(game) = open(r#""model": "a.glb", "clips": "library.glb""#) {
+            bones(game.kinds[1].figure.as_ref().unwrap(), &Motion::new(0, 0.0, game.kinds[1].figure.as_ref()));
+        }
+        library.borrow_mut()[n] = good[n];
+    }
+}
+
+#[test]
+fn who_goes_limp_falls_lies_still_and_gets_up() {
+    // It runs into a wall, falls down there, and something is thrown at it.
+    let rules = r#"fn walker_start(g, me) { create("floor", 0, 0.5, 21.6); }
+        fn walker_tick(g, me) {
+            me.vz = 3.0;
+            if tick() == 30 { limp(me); }
+            if tick() == 200 { let o = create("thing", me.x + 1, 0.5, me.z); blast(o, 3, 4); remove(o); }
+            if tick() > 600 { me.vz = 0.0; limp(me, false); }
+        }"#;
+    let sim = played("", rules, 0).unwrap();
+    let game = &sim.shared.game;
+    let kind = game.kind("walker").unwrap();
+    // Where its bones are, seen as they are drawn, and where it is.
+    let now = || {
+        let (w, i) = (sim.world(), sim.world().alive(kind).next().unwrap());
+        let (mut rows, t) = (Vec::new(), &w.things[i]);
+        game.kinds[kind].figure.as_ref().unwrap().pose_limp(&t.motion, 0, None, w.lies(i), &mut rows);
+        (rows.chunks(12).map(|b| b[7] + t.at[1]).collect::<Vec<f32>>(), t.at, w.hash())
+    };
+    let to = |tick: u32| {
+        while sim.world().tick < tick {
+            sim.step(Keys::default()).unwrap();
+        }
+    };
+    to(30);
+    let stands = now();
+    assert!(stands.0[HEAD] > 1.4, "{stands:?}");
+    to(60);
+    let half = sim.snapshot();
+    to(199);
+    let lies = now();
+    assert!(lies.0.iter().skip(1).all(|y| (-0.05..0.75).contains(y)) && lies.0[HEAD] < 0.5, "{lies:?}");
+    to(230);
+    assert!(now().1 != lies.1, "a blast throws it");
+    to(500);
+    let (still, hash) = (now(), format!("{:?}", now().0));
+    to(600);
+    assert_eq!((still.1, hash), (now().1, format!("{:?}", now().0)), "it lies still");
+    to(660);
+    let (up, w) = (now(), sim.world());
+    assert!(up.0[HEAD] > 1.4 && (up.1[1] - 0.91).abs() < 0.02, "{up:?}");
+    assert!(w.stuck_together(game, &sim.shared.shapes).is_empty() && w.limps() == 0);
+    drop(w);
+    sim.restore(&half);
+    to(660);
+    assert_eq!(now(), up, "the same again");
+    for (rule, says) in [("limp(o);", "needs a \"shape\", and a \"model\""), ("limp(me, 3);", "limp")] {
+        let said =
+            played("", &format!("fn walker_start(g, me) {{ let o = create(\"thing\", 0, 5, 0); {rule} }}"), 1).err().unwrap();
         assert!(said.contains(says), "{said}");
     }
 }
