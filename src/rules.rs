@@ -2,7 +2,7 @@
 
 use crate::play::{Keys, TICKS_PER_SECOND};
 use crate::saved;
-use crate::sim::{Event, Fade, MOST_SCENE, Over, SCENE, Shapes, Shot, What, World, leap};
+use crate::sim::{Event, Fade, MOST_SCENE, Over, SCENE, Shapes, Shot, What, World, focus, leap};
 use crate::world::{BUILT_IN, Body, DEEPEST_FIELD, Game, Kind, LOOKS, Table, Value, hex, linear, unknown};
 use rhai::{
     AST, ASTNode, CallFnOptions, Dynamic, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Scope, Stmt,
@@ -424,12 +424,16 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let change = move |name: &str, v: Dynamic, seconds: Dynamic| -> Res<()> {
             let which = SCENE.iter().position(|s| *s == name).ok_or_else(|| unknown("look", name, SCENE))?;
             let most = MOST_SCENE[which];
-            let to = if most > 0.0 { [within(name, &v, 0.0, most)?; 3] } else { linear(color(&v)?) };
+            let to = match which {
+                6 => [focus(within(name, &v, 0.0, most)?); 3],
+                _ if most > 0.0 => [within(name, &v, 0.0, most)?; 3],
+                _ => linear(color(&v)?),
+            };
             let ticks = (within("look", &seconds, 0.0, 600.0)? * TICKS_PER_SECOND as f32) as u32;
             let mut w = c.world.borrow_mut();
             let (start, from) = (w.tick, w.show.scene(&c.game, which, w.tick));
-            // 0 is no fog, which is the same as fog that is very far away. So is a focus.
-            let far = |f: [f32; 3]| if matches!(which, 2 | 6) && ticks > 0 && f[0] == 0.0 { [500.0; 3] } else { f };
+            // 0 is no fog, which is the same as fog that is very far away.
+            let far = |f: [f32; 3]| if which == 2 && ticks > 0 && f[0] == 0.0 { [500.0; 3] } else { f };
             w.show.scene[which] = Some(Fade { from: far(from), to: far(to), start, ticks });
             Ok(())
         };

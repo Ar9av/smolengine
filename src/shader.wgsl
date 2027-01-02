@@ -19,7 +19,7 @@ struct Globals {
   sun_far: mat4x4f,   // the second shadow map, for what is further away
   valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there; then how many cells of `cells` are on one unit, and 1 if anything here can mirror
   woods: array<Wood, 4>,
-  film: vec4f,        // exposure, contrast, saturation, and how far away it is sharp, 0 for everywhere
+  film: vec4f,        // exposure, contrast, saturation, and 1 by how far away it is sharp, 0 for everywhere
   tint: vec4f,
   lights: array<Light, 200>,
 }
@@ -1316,7 +1316,7 @@ fn unsharp(uv: vec2f) -> vec2f {
   let deep = textureLoad(depths, vec2i(clamp(uv * size, vec2f(0.0), size - 1.0)), 0).x;
   // 1 by how far away it is. Nothing is near when the focus is very far.
   let near = max((deep - a) / (late.view[3].z - a * late.view[3].w), 0.0);
-  return vec2f(min(abs(near - 1.0 / late.film.w) * min(0.06, 3.0 / late.film.w), 0.018), near);
+  return vec2f(min(abs(near - late.film.w) * min(0.06, 3.0 * late.film.w), 0.018), near);
 }
 
 @fragment fn final_fs(in: Screen) -> @location(0) vec4f {

@@ -234,6 +234,27 @@ fn the_camera_has_film_and_a_focus() {
     };
     let soft = see(r#", "focus": 0.5"#).unwrap();
     assert!(steps(&soft) * 2 < steps(&plain), "{} against {}", steps(&soft), steps(&plain));
+
+    // Rules change it too, and when a focus has faded back to 0 the picture is the same as if there had been none.
+    let after = |rules: &str, ticks: usize| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "look": {{ "camera": [0, 0, 10], "follow": "aim", "style": "real" }}, "game": {{ "step": 0 }},
+                "kinds": {{ "aim": {{ "body": "none" }}, {kinds} }}, "levels": {{ "a": [ {{ "kind": "aim", "at": [0, 0, 0] }}, {things} ] }} }}"#
+        );
+        let game = Rc::new(Game::parse(&json, rules).unwrap_or_else(|e| panic!("{e:?}")));
+        let sim = Sim::new(&game, 1, 0).unwrap();
+        (0..ticks).for_each(|_| sim.step(Keys::default()).unwrap());
+        let mut r = pollster::block_on(Renderer::offscreen(&game)).unwrap();
+        r.draw(&game, &sim.world(), SIZE, &Extra::default());
+        Picture(r.pixels().unwrap())
+    };
+    let rules = r#"fn aim_tick(g, me) { g.step += 1;
+        if g.step == 1 { look("focus", 0.5); look("saturation", 0); }
+        if g.step == 10 { look("focus", 0, 0.2); look("saturation", 1, 0.2); } }"#;
+    let (changed, back, never) = (after(rules, 5), after(rules, 40), after("", 40));
+    let [r, _, b] = changed.at(0.1, 0.5);
+    assert!((r - b).abs() < 12 && steps(&changed) * 2 < steps(&never), "gray and blurred: {r} {b} {}", steps(&changed));
+    assert!(back.0 == never.0, "the same picture as without");
 }
 
 #[test]

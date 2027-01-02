@@ -983,7 +983,7 @@ pub struct Globals {
     /// Then how many of the parts of `cells` are on one unit, and 1 if anything can mirror.
     pub valley: [f32; 4],
     pub woods: [[f32; 12]; WOODS],
-    /// Exposure, contrast, saturation and focus, and then the tint.
+    /// Exposure, contrast, saturation and 1 by the focus, and then the tint.
     pub film: [[f32; 4]; 2],
     /// Last, as web/player.js knows where `look` is.
     pub lights: [[f32; 12]; MOST_LIGHTS],

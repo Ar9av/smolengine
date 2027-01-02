@@ -300,6 +300,11 @@ pub const SCENE: [&str; 8] = ["sky", "sunlight", "fog", "exposure", "contrast", 
 /// The largest number of each. Those with 0 are colors.
 pub const MOST_SCENE: [f32; 8] = [0.0, 0.0, 10000.0, 16.0, 2.0, 2.0, 10000.0, 0.0];
 
+/// A focus as it is kept: 1 by how far away it is, so that 0, which is sharp everywhere, is the same as very far away.
+pub fn focus(far: f32) -> f32 {
+    if far > 0.0 { 1.0 / far.max(0.1) } else { 0.0 }
+}
+
 impl Show {
     /// The shot that a player sees, until the camera is back where the game has it.
     pub fn shot(&self, player: usize, now: u32) -> Option<Shot> {
@@ -317,6 +322,7 @@ impl Show {
             1 => linear(game.look.sunlight),
             2 => [game.look.fog; 3],
             7 => linear(game.look.tint),
+            6 => [focus(game.look.film[3]); 3],
             _ => [game.look.film[which - 3]; 3],
         }
     }
