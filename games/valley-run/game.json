@@ -21,6 +21,9 @@
     "tire": { "shape": "cylinder .44 .32", "color": "#1c1c1e", "rough": 0.9, "body": "none" },
     "soot": { "body": "none", "emits": "dust 1.1", "size": 0 },
     "tree": { "shape": "cylinder .3 5", "body": "fixed", "color": "#3f5c2b", "rough": 1, "parts": [{"shape": "pine 6.4", "at": [0, 0.7, 0], "color": "#3d6139"}] },
+    "fern": { "shape": "fern .8", "color": "#587a34", "body": "none" },
+    "daisy": { "shape": "flower .6", "color": "#e9e3c8", "body": "none" },
+    "bush": { "shape": "bush 1.3", "color": "#55732f", "body": "none" },
     "oak": { "shape": "cylinder .4 4", "body": "fixed", "color": "#6b7a30", "rough": 1, "parts": [{"shape": "oak 6", "at": [0, 1, 0], "color": "#5d7f33"}] },
     "stone": { "shape": "rock 2.2 1.5 1.8", "body": "fixed", "color": "#85827a", "pattern": "grain", "rough": 0.9 },
     "beacon": { "shape": "cylinder 1.3 3.6", "body": "fixed", "color": "#8d8a84", "rough": 0.9, "parts": [
@@ -60,7 +63,8 @@
     { "kind": "gate", "at": [-20, -153] }, { "kind": "wall", "at": [-31, -153] }, { "kind": "wall", "at": [-9, -153] },
     { "kind": "tower", "at": [-38, -153] }, { "kind": "tower", "at": [-2, -153] }, { "kind": "wall", "at": [-38, -160], "turn": 90 }, { "kind": "wall", "at": [-2, -160], "turn": 90 },
     { "kind": "wall", "at": [-38, -173], "turn": 90 }, { "kind": "wall", "at": [-2, -173], "turn": 90 }, { "kind": "goal", "at": [-20, -168] },
-    { "kind": "tree", "scatter": 620, "apart": 6, "size": [0.8, 1.5], "seed": 3 }, { "kind": "oak", "scatter": 170, "apart": 9, "size": [0.8, 1.3], "seed": 5 }, { "kind": "stone", "scatter": 110, "apart": 8, "size": [0.5, 1.4], "seed": 7 }
+    { "kind": "tree", "scatter": 620, "apart": 6, "size": [0.8, 1.5], "seed": 3 }, { "kind": "oak", "scatter": 170, "apart": 9, "size": [0.8, 1.3], "seed": 5 }, { "kind": "fern", "scatter": 500, "apart": 3, "size": [0.7, 1.5], "seed": 9 }, { "kind": "daisy", "scatter": 500, "apart": 2, "size": [0.7, 1.2], "seed": 11 }, { "kind": "bush", "scatter": 160, "apart": 6, "size": [0.6, 1.5], "seed": 13 },
+    { "kind": "stone", "scatter": 110, "apart": 8, "size": [0.5, 1.4], "seed": 7 }
   ] },
   "hud": [
     { "text": "beacons {lit} of 3", "at": "top left", "color": "#ffd890" },

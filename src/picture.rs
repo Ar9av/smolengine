@@ -58,10 +58,12 @@ const SMALL: [f32; 3] = [0.08, 0.03, 0.012];
 /// if it has more triangles than this.
 const GRID: [f32; 3] = [48.0, 20.0, 9.0];
 const FINE: usize = 1500;
-/// Up to here trees have sprigs. In shader.wgsl they have shrunk to nothing a little before.
+/// Up to here crowns have leaves. Further away their pattern has to do.
 const LEAFY: f32 = 95.0;
 /// The number of their pattern, there and in `PATTERNS`.
 pub const LEAVES: f32 = 13.0;
+/// The number of grass among the patterns.
+const TURF: f32 = 7.0;
 /// The size below which nothing is drawn.
 const TINY: f32 = 0.0008;
 /// How much further the second shadow map reaches than the first.
@@ -386,8 +388,9 @@ impl Shapes {
                 }
             }
         }
-        // Hills of the real style have the ground that is painted there too.
-        if s.cards.iter().zip(&s.meshes).any(|(c, m)| *c < m.end) || (game.look.real && s.ground.size[2] > 0) {
+        // In the real style hills and lawns have the ground that is painted there too.
+        let lawn = || s.corners.as_chunks::<16>().0.iter().any(|c| c[11] == TURF);
+        if s.cards.iter().zip(&s.meshes).any(|(c, m)| *c < m.end) || (game.look.real && (s.ground.size[2] > 0 || lawn())) {
             s.leaves = (tree::pictures(), tree::MANY);
         }
         s.masks = Masks::new(&game.masks);

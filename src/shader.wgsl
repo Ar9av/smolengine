@@ -56,6 +56,7 @@ struct Layer { color: vec4f, look: vec4f, range: vec4f, soft: vec4f, moves: vec4
 
 const PI = 3.14159265;
 const LEAVES = 13.0; // their number in PATTERNS of src/world.rs
+const TURF = 7.0; // and that of grass, as in src/picture.rs
 const BARK = 29.0; // and of plants in src/tree.rs, with cards of leaves after it
 
 // ---- Things
@@ -485,6 +486,14 @@ fn lush(color: vec3f, m: vec2f, ridge: f32) -> vec3f {
 }
 fn worn_out(m: vec2f, steep: f32, ridge: f32) -> f32 {
   return max(smoothstep(0.1, 0.22, steep + (m.y - 0.5) * 0.16 + ridge * 0.4), smoothstep(0.66, 0.78, m.y * 0.75 + m.x * 0.3) * 0.8);
+}
+
+// Painted grass: how bright, which way it bends, and how dry. Twice, in two sizes and turned, so that nobody sees it come again.
+fn turfed(p: vec2f, px: vec2f, py: vec2f) -> vec4f {
+  let q = mat2x2f(0.8, 0.6, -0.6, 0.8);
+  let fine = textureSampleGrad(painted, tile_sampler, p / 1.9, 5, px / 1.9, py / 1.9);
+  let wide = textureSampleGrad(painted, tile_sampler, q * p / 7.3, 5, q * px / 7.3, q * py / 7.3);
+  return vec4f(fine.x * (0.4 + 1.2 * wide.x), fine.yz, mix(fine.w, wide.w, 0.4));
 }
 
 // The ground of hills in the real style: lush in hollows and dry on ridges, bare earth where it gets steep or worn, and layers of
@@ -1088,20 +1097,20 @@ fn shown(start: vec3f, way: vec3f, rough: f32, most: f32) -> vec4f {
   }
   if (leaves) { rough = 1.0; }
   if (hills && g.look.x > 0.5) {
-    // Twice, in two sizes and turned, so that nobody sees it come again.
     let p = in.local.xz;
     let px = dpdx(p);
     let py = dpdy(p);
-    let q = vec2f(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) / 7.3;
-    let qx = vec2f(px.x * 0.8 - px.y * 0.6, px.x * 0.6 + px.y * 0.8) / 7.3;
-    let qy = vec2f(py.x * 0.8 - py.y * 0.6, py.x * 0.6 + py.y * 0.8) / 7.3;
-    let fine = textureSampleGrad(painted, tile_sampler, p / 1.9, 5, px / 1.9, py / 1.9);
-    let wide = textureSampleGrad(painted, tile_sampler, q, 5, qx, qy);
+    let turf = turfed(p, px, py);
     let soil = textureSampleGrad(painted, tile_sampler, p / 1.3, 6, px / 1.3, py / 1.3);
-    let turf = vec4f(fine.x * (0.4 + 1.2 * wide.x), fine.yz, mix(fine.w, wide.w, 0.4));
     color = grown(in, in.color.rgb, look.x, 1.0 - plain.y, land.ridge, stone, turf, soil);
-    let bend = mix(fine.yz, soil.yz, worn_out(meadow(in.world.xz), 1.0 - plain.y, land.ridge)) * 2.0 - 1.0;
+    let bend = mix(turf.yz, soil.yz, worn_out(meadow(in.world.xz), 1.0 - plain.y, land.ridge)) * 2.0 - 1.0;
     n = normalize(n + 0.9 * (1.0 - stone) * vec3f(bend.x, 0.0, bend.y));
+  } else if (g.look.x > 0.5 && abs(in.surface.z - TURF) < 0.5 && across.y > max(across.x, across.z)) {
+    // A lawn.
+    let turf = turfed(uv, dpdx(uv), dpdy(uv));
+    let m = meadow(in.world.xz);
+    color = in.color.rgb * mix(vec3f(1.0), vec3f(1.5, 1.2, 0.8), turf.w) * turf.x * 2.0 * mix(vec3f(0.85, 0.95, 0.9), vec3f(1.15, 1.04, 0.85), m.x);
+    n = normalize(n + 0.9 * plain.y * vec3f(turf.y * 2.0 - 1.0, 0.0, turf.z * 2.0 - 1.0));
   } else if (hills || (blades && g.look.x < 0.5)) {
     // Seen from afar, no meadow is one even green.
     let wide = again(in.world.xz, 86.0) * 0.6 + again(in.world.xz, 369.0) * 0.4;
