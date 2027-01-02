@@ -359,6 +359,8 @@ pub struct Thing {
     pub(crate) shot: bool,
     /// It lies there as `limp` left it. Its rules do not move it.
     pub(crate) limp: bool,
+    /// The tick in which it came. Only what is drawn asks for that.
+    pub(crate) made: u32,
     pub(crate) body: Option<RigidBodyHandle>,
     pub(crate) soft: Option<SoftBodyHandle>,
     /// Where something fixed was when the physics engine last heard of it.
@@ -593,6 +595,7 @@ impl World {
             drive: None,
             shot: false,
             limp: false,
+            made: self.tick,
             body: None,
             soft: None,
             told: None,

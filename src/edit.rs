@@ -576,7 +576,7 @@ impl Editor {
     fn set(&mut self, line: &str) -> bool {
         let (line, whole) = line.trim().strip_prefix("kind ").map_or((line.trim(), false), |l| (l.trim(), true));
         let (name, value) = line.split_once(' ').unwrap_or((line, ""));
-        if value.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        if value.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' && whole) {
             self.say("Type a name and a value, like color #ff8800".into());
             return false;
         }
@@ -594,8 +594,20 @@ impl Editor {
             let root = blank(&json, 0)..json.len();
             let all = member(&json, &root, "kinds").and_then(|all| member(&json, &all, &kind.name));
             let field = kind.fields.iter().any(|f| f.0 == name);
-            let Some(to) = all.and_then(|k| if field { member(&json, &k, "fields") } else { Some(k) }) else { continue };
-            json = put(&json, &to, name, &value);
+            // `emits.many` is a value of `emits`, and `parts.0.color` one of the first part.
+            let mut path: Vec<&str> = name.split('.').collect();
+            let last = path.pop().unwrap_or_default();
+            let inside = |at: Span, step: &&str| match step.parse::<usize>() {
+                Ok(n) => parts(&json, &at).into_iter().nth(n).map(|p| p.2),
+                Err(_) => member(&json, &at, step),
+            };
+            let to = all.and_then(|k| if field { member(&json, &k, "fields") } else { path.iter().try_fold(k, inside) });
+            let Some(to) = to.filter(|to| json[to.clone()].starts_with('{')) else {
+                let (name, kind) = (path.join("."), &kind.name);
+                self.say(format!("{name} of {kind} is not {{ ... }}, so it has no {last}"));
+                return false;
+            };
+            json = put(&json, &to, last, &value);
         }
         self.change(json)
     }
@@ -966,8 +978,21 @@ mod tests {
             ("a\"b 5", "Type a name"),
             ("size -5", "size"),
             ("kind body 5", "body"),
+            ("emits.many 5", "Type a name"),
+            ("kind emits.many 5", "emits of hat is not { ... }, so it has no many"),
+            ("kind . 5", "is not { ... }"),
         ] {
             assert!(!set(&mut e, bad) && e.json() == game && e.said.contains(says), "{bad}: {}", e.said);
+        }
+        // Values inside of others, also of the first in a list.
+        for (emits, line, new) in [
+            (r#"{ "many": 9 }"#, "kind emits.many 20", r#"{ "many": 20 }"#),
+            (r#"["fire", { "like": "smoke" }]"#, "kind emits.1.up 3", r#"["fire", { "like": "smoke", "up": 3 }]"#),
+        ] {
+            let with = |emits: &str| game.replace(r#""say": "a" } }"#, &format!(r#""say": "a" }}, "emits": {emits} }}"#));
+            let mut e = editor(&with(emits));
+            e.select(Some(1));
+            assert!(set(&mut e, line) && e.json() == with(new), "{line}: {}", e.said);
         }
         // One more, with the key held, and then all of it at once.
         e.key("Control", true);

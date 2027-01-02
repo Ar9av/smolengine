@@ -687,6 +687,14 @@ impl Reader {
         found
     }
 
+    fn flag(&mut self, at: &str, v: Option<&Json>) -> bool {
+        let Some(v) = v else { return false };
+        v.as_bool().unwrap_or_else(|| {
+            self.say(at, "must be true or false");
+            false
+        })
+    }
+
     /// How something looks, where it does not look as before.
     fn paint(&mut self, at: &str, v: &Json, mut old: Paint) -> Paint {
         old.color = self.color(&format!("{at}.color"), v.get("color")).unwrap_or(old.color);
@@ -1803,8 +1811,60 @@ impl Reader {
             Some(Json::Array(all)) if all.len() <= 4 => all.clone(),
             Some(one) => vec![one.clone()],
         };
-        let read = |one: &Json| puffs::parse(one.as_str().unwrap_or_default());
-        all.iter().filter_map(|one| read(one).map_err(|e| self.say(at, e)).ok()).collect()
+        let mut read = |one: &Json| {
+            if one.is_object() { self.own_emits(at, one) } else { puffs::parse(one.as_str().unwrap_or_default()) }
+        };
+        let all: Vec<_> = all.iter().map(&mut read).collect();
+        all.into_iter().filter_map(|one| one.map_err(|e| self.say(at, e)).ok()).collect()
+    }
+
+    /// One whose numbers the game says. What it leaves out is as in the form that it is like.
+    fn own_emits(&mut self, at: &str, v: &Json) -> Result<Emits, String> {
+        const KNOWN: [&str; 18] = [
+            "like", "many", "life", "size", "up", "side", "falls", "wide", "sways", "glow", "opacity", "color", "look", "ahead",
+            "once", "lands", "spins", "slows",
+        ];
+        self.object(at, Some(v), &KNOWN);
+        let on = |name: &str| format!("{at}.{name}");
+        let like = v.get("like").map_or("smoke", |_| self.text(&on("like"), v.get("like")));
+        if !puffs::FORMS.iter().any(|f| f.name == like) {
+            self.say(&on("like"), unknown("form", like, puffs::FORMS.iter().map(|f| f.name)));
+        }
+        let mut e = puffs::parse(like).or_else(|_| puffs::parse("smoke"))?;
+        let f = &mut e.form;
+        f.many = self.number(&on("many"), v.get("many"), f.many as f32, 1.0, 400.0) as u32;
+        let [up, side, falls] = &mut f.speed;
+        for (name, n, from, to) in [
+            ("life", &mut f.life, 0.05, 60.0),
+            ("up", up, -100.0, 100.0),
+            ("side", side, -100.0, 100.0),
+            ("falls", falls, -100.0, 100.0),
+            ("wide", &mut f.wide, 0.0, 100.0),
+            ("sways", &mut f.sways, 0.0, 100.0),
+            ("glow", &mut f.glow, 0.0, 20.0),
+            ("opacity", &mut f.opacity, 0.0, 1.0),
+            ("spins", &mut e.spins, -20.0, 20.0),
+            ("slows", &mut e.slows, 0.0, 100.0),
+        ] {
+            *n = self.number(&on(name), v.get(name), *n, from, to);
+        }
+        // One value for the whole time, or one for its beginning and one for its end.
+        let two =
+            |v: &'_ Json| v.as_array().filter(|a| a.len() == 2).map_or([v.clone(), v.clone()], |a| [a[0].clone(), a[1].clone()]);
+        if let Some(size) = v.get("size").map(two) {
+            f.grows = size.map(|n| self.number(&on("size"), Some(&n), 1.0, 0.0, 50.0));
+        }
+        if let Some(color) = v.get("color").map(two) {
+            e.colors = color.map(|c| linear(self.color(&on("color"), Some(&c)).unwrap_or(0)));
+        }
+        if let Some(name) = v.get("look").map(|_| self.text(&on("look"), v.get("look"))) {
+            match puffs::LOOKS.iter().find(|l| l.0 == name) {
+                Some(l) => e.look = l.1,
+                None => self.say(&on("look"), unknown("look", name, puffs::LOOKS.iter().map(|l| l.0))),
+            }
+        }
+        [e.ahead, e.once, e.lands] = ["ahead", "once", "lands"].map(|name| self.flag(&on(name), v.get(name)));
+        Ok(e)
     }
 
     fn wheels(&mut self, at: &str, v: &Json, kinds: &[Kind]) -> Option<Wheels> {

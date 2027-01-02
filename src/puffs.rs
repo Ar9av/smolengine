@@ -20,28 +20,64 @@ const APART: f32 = 0.38;
 /// What a thing can give off.
 #[derive(Clone, Copy, Debug)]
 pub struct Emits {
-    pub form: &'static Form,
+    pub form: Form,
     pub size: f32,
-    pub color: [f32; 3],
+    /// At first and at the end.
+    pub colors: [[f32; 3]; 2],
+    pub look: Look,
+    /// Where the thing looks instead of up.
+    pub ahead: bool,
+    /// All at the same time when the thing comes, and never again.
+    pub once: bool,
+    /// It stays on what is below.
+    pub lands: bool,
+    /// How often it goes around the middle each second.
+    pub spins: f32,
+    /// How much the air holds it back: with 1 it gets no further than in its first second without air.
+    pub slows: f32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Form {
     pub name: &'static str,
-    color: u32,
+    pub color: u32,
     /// How many at once, and how many seconds each lasts.
-    many: u32,
-    life: f32,
+    pub many: u32,
+    pub life: f32,
     /// How large at first and at the end.
-    grows: [f32; 2],
+    pub grows: [f32; 2],
     /// Speed up, to the sides, and how fast that changes downward.
-    speed: [f32; 3],
+    pub speed: [f32; 3],
     /// How far from the middle it begins.
-    wide: f32,
+    pub wide: f32,
     /// How far it drifts to and fro.
-    sways: f32,
-    glow: f32,
-    opacity: f32,
+    pub sways: f32,
+    pub glow: f32,
+    pub opacity: f32,
+}
+
+/// What one of them looks like, with its number in shader.wgsl.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Look {
+    Ball = 0,
+    Smoke = 1,
+    Leaf = 2,
+    /// Long in the direction in which it flies.
+    Streak = 3,
+}
+
+pub const LOOKS: [(&str, Look); 4] =
+    [("ball", Look::Ball), ("smoke", Look::Smoke), ("leaf", Look::Leaf), ("streak", Look::Streak)];
+
+impl Emits {
+    fn new(form: Form, size: f32, color: u32) -> Self {
+        let look = match form.name {
+            "leaves" => Look::Leaf,
+            _ if form.grows[1] > 0.3 || form.glow > 0.0 && form.grows[0] > 0.2 => Look::Smoke,
+            _ => Look::Ball,
+        };
+        Self { form, size, colors: [linear(color); 2], look, ahead: false, once: false, lands: false, spins: 0.0, slows: 0.0 }
+    }
 }
 
 pub const FORMS: [Form; 8] = [
@@ -161,7 +197,7 @@ pub fn parse(text: &str) -> Result<Emits, String> {
             None => size = word.parse().ok().filter(|n| (0.05..=50.0).contains(n)).ok_or_else(wrong)?,
         }
     }
-    Ok(Emits { form, size, color: linear(color) })
+    Ok(Emits::new(*form, size, color))
 }
 
 /// Four numbers from 0 to 1 that always belong to the same four.
@@ -184,7 +220,7 @@ struct Puff {
     glow: f32,
     opacity: f32,
     turn: f32,
-    /// 0 is a soft ball, 1 is as lumpy as smoke, 2 is a leaf.
+    /// The number of a `Look`, and below 0 for a drop.
     lumps: f32,
 }
 
@@ -200,7 +236,7 @@ pub fn puffs(game: &Game, w: &World, now: u32, eye: Vec3, wet: bool, beams: &[(V
         // What rules make smaller smokes less, and not at all at 0.
         for (n, e) in game.kinds[t.kind].emits.iter().enumerate() {
             if size > 0.0 && all.len() < MOST_PUFFS {
-                all.extend(rising(t, n as u32, e, size, now));
+                all.extend(rising(w, t, n as u32, e, size, now, eye));
             }
         }
     }
@@ -232,36 +268,61 @@ fn beam(at: Vec3, way: Vec3, l: &[f32; 12], fog: f32) -> impl Iterator<Item = Pu
     })
 }
 
-fn rising(t: &Thing, n: u32, e: &Emits, size: f32, now: u32) -> impl Iterator<Item = Puff> {
-    let (f, size) = (e.form, e.size * size);
-    let (at, vel, id, color) = (Vec3::from(t.at), Vec3::from(t.vel), t.id, e.color);
-    let life = (f.life * 60.0) as u32;
-    (0..f.many).map(move |i| {
+fn rising(w: &World, t: &Thing, n: u32, e: &Emits, size: f32, now: u32, eye: Vec3) -> impl Iterator<Item = Puff> {
+    /// So far below the thing they can land.
+    const DEEP: f32 = 30.0;
+    let (e, f, size) = (*e, e.form, e.size * size);
+    let (at, vel, id, turned) = (Vec3::from(t.at), Vec3::from(t.vel), t.id, t.pose().rotation);
+    let life = ((f.life * 60.0) as u32).max(1);
+    let old = now.saturating_sub(t.made);
+    let deep = if e.lands { w.free(at.into(), (at - Vec3::Y * DEEP).into()) * DEEP } else { f32::INFINITY };
+    (0..if e.once && old >= life { 0 } else { f.many }).map(move |i| {
         // Each begins again and again, at its own time, and every time another way.
-        let time = now + life * 8 + i * life / f.many;
+        let time = if e.once { old } else { now + life * 8 + i * life / f.many };
         let (age, turn) = ((time % life) as f32 / 60.0, time / life);
         let [a, b, c, d] = dice(id * 8 + n, i, turn);
         let part = age / f.life;
-        let around = Vec3::new((a * TAU).cos(), 0.0, (a * TAU).sin());
+        // What bursts fills a ball, and does not fly as its skin.
+        let [rises, out] = if e.once { [1.3 * c, 1.4 * d] } else { [0.7 + 0.6 * c, 0.4 + d] };
+        let (rises, out) = (f.speed[0] * rises, f.speed[1] * out);
+        let way = |age: f32| {
+            let (z, x) = ((a + e.spins * age) * TAU).sin_cos();
+            let goes = if e.slows > 0.0 { (1.0 - (-e.slows * age).exp()) / e.slows } else { age };
+            let (out, up) = (f.wide * b.sqrt() + out * goes, rises * goes);
+            let way = if e.ahead { turned * Vec3::new(x * out, z * out, up) } else { Vec3::new(x * out, up, z * out) };
+            way - Vec3::Y * f.speed[2] * age * age / 2.0
+        };
         // Large smoke rises higher, but not faster than it should.
-        let up = f.speed[0] * (0.7 + 0.6 * c) * age - f.speed[2] * age * age / 2.0;
-        let way = around * (f.wide * b.sqrt() + f.speed[1] * (0.4 + d) * age) + Vec3::Y * up;
+        let (fast, falls) = (if e.ahead { 0.0 } else { rises }, f.speed[2].max(1e-3));
+        let moves = age.min((fast + (fast * fast + 2.0 * falls * deep / size).sqrt()) / falls);
         let sway = Vec3::new((age * 1.9 + c * TAU).sin(), 0.0, (age * 1.3 + d * TAU).sin()) * f.sways;
         // It was given off where the thing was then.
-        let at = at - vel * age + (way + sway) * size;
-        // It comes softly and goes softly.
-        let shows = (part * 8.0).min(1.0) * (1.0 - part).min(0.6) / 0.6;
+        let at = at - vel * age + (way(moves) + sway) * size;
+        // It comes softly and goes softly, unless all of it comes at once.
+        let shows = if e.once { 1.0 } else { (part * 8.0).min(1.0) } * (1.0 - part).min(0.6) / 0.6;
         let half = (f.grows[0] + (f.grows[1] - f.grows[0]) * part) * (0.8 + 0.4 * d) * size;
-        let leaf = f.name == "leaves";
+        let (mut long, mut turn) = ([half; 2], b * TAU + age * (c - 0.5));
+        match e.look {
+            // Leaves turn over as they fall.
+            Look::Leaf => long[1] *= 0.25 + 0.75 * (age * 3.0 + a * TAU).sin().abs(),
+            // As long as the way of a thirtieth of a second. The sides are those of `puff_vs`.
+            Look::Streak => {
+                let to = (eye - at).normalize_or_zero();
+                let right = (Vec3::Y.cross(to) + Vec3::X * 1e-5).normalize();
+                let goes = (way(moves) - way((moves - 1.0 / 30.0).max(0.0))) * size;
+                let [x, y] = [right, to.cross(right)].map(|side| goes.dot(side));
+                (long[0], turn) = (half + x.hypot(y), y.atan2(x));
+            }
+            _ => {}
+        }
         Puff {
             at,
-            // Leaves turn over as they fall.
-            size: [half, if leaf { half * (0.25 + 0.75 * (age * 3.0 + a * TAU).sin().abs()) } else { half }],
-            color,
+            size: long,
+            color: std::array::from_fn(|k| e.colors[0][k] + (e.colors[1][k] - e.colors[0][k]) * part),
             glow: f.glow * (1.0 - 0.7 * part),
             opacity: f.opacity * shows,
-            turn: b * TAU + age * (c - 0.5),
-            lumps: if leaf { 2.0 } else { f32::from(u8::from(f.grows[1] > 0.3 || f.glow > 0.0 && f.grows[0] > 0.2)) },
+            turn,
+            lumps: e.look as u8 as f32,
         }
     })
 }
@@ -645,6 +706,32 @@ mod tests {
     }
 
     #[test]
+    fn own_ones_fly_land_and_end_as_they_say() {
+        let own = |more: &str, tick: u32| {
+            let kinds = format!(
+                r##""floor": {{ "shape": "box 40 1 40", "body": "fixed" }}, "a": {{ "emits": {{ "many": 50, "life": 2, "opacity": 1 {more} }} }}"##
+            );
+            let s = sim("", &kinds, r#"{ "kind": "floor", "at": [0, -3.5, 0] }, { "kind": "a", "at": [0, 0, 0], "turn": 90 }"#);
+            s.step(Keys::default()).unwrap();
+            puffs(&s.shared.game, &s.world(), tick, Vec3::Z * 30.0, false, &[]).0.as_chunks::<16>().0.to_vec()
+        };
+        let ends = |all: &[[f32; 16]], k: usize| {
+            (all.iter().map(|p| p[k]).fold(f32::MAX, f32::min), all.iter().map(|p| p[k]).fold(f32::MIN, f32::max))
+        };
+        let ahead = own(r#", "up": 9, "side": 0, "falls": 0, "ahead": true"#, 600);
+        assert!(ends(&ahead, 0).1 > 8.0 && ends(&ahead, 1).1.abs() < 1.0, "it looks toward +x");
+        let falls = r#", "up": 4, "side": 2, "falls": 12"#;
+        assert!(ends(&own(falls, 600), 1).0 < -6.0 && ends(&own(&format!("{falls}, \"lands\": true"), 600), 1).0 > -3.1);
+        let once = format!("{falls}, \"once\": true");
+        assert_eq!([1, 60, 119, 125].map(|tick| own(&once, tick).len()), [50, 50, 50, 0]);
+        // From white to black, and a streak is long where it flies: up, which is a quarter turn.
+        let colors = own(r##", "color": ["#ffffff", "#000000"]"##, 600);
+        assert!(ends(&colors, 8).0 < 0.1 && ends(&colors, 8).1 > 0.9);
+        let streaks = own(r#", "look": "streak", "up": 20, "side": 0, "falls": 0, "size": [0.1, 0.1]"#, 600);
+        assert!(streaks.iter().filter(|p| p[14] > 0.5 && p[15] < 0.13 && (p[4] - TAU / 4.0).abs() < 0.1).count() > 40);
+    }
+
+    #[test]
     fn grass_grows_beside_the_road_only() {
         let kinds = r#""field": { "shape": "box 40 1 40", "body": "fixed", "grass": 0.5 }, "road": { "shape": "box 4 .2 40", "body": "fixed" }"#;
         let s = sim("", kinds, r#"{ "kind": "field", "at": [0, 0, 0] }, { "kind": "road", "at": [0, 0.5, 0], "turn": 90 }"#);
@@ -692,7 +779,7 @@ mod tests {
                 "{wrong}"
             );
         }
-        assert_eq!(parse("smoke 2 #ffffff").map(|e| (e.size, e.color)), Ok((2.0, [1.0; 3])));
+        assert_eq!(parse("smoke 2 #ffffff").map(|e| (e.size, e.colors)), Ok((2.0, [[1.0; 3]; 2])));
         let said = |kind: &str| {
             let json = format!(
                 r#"{{ "smolengine": 1, "name": "t", "look": {{ "weather": "hail" }}, "kinds": {{ "a": {kind} }}, "levels": {{ "a": [] }} }}"#
@@ -700,6 +787,12 @@ mod tests {
             Game::parse(&json, "").unwrap_err().join("\n")
         };
         let all = said(r#"{ "shape": "sphere 1", "body": "fixed", "grass": 1, "emits": 3 }"#);
+        let wrong = said(r#"{ "emits": { "like": "smok", "many": 900, "sise": 1, "look": "bal" } }"#);
+        for part in
+            ["a.emits.like: unknown form \"smok\", did you mean", "many: must be a number from 1 to 400", "\"sise\"", "\"bal\""]
+        {
+            assert!(wrong.contains(part), "{part}: {wrong}");
+        }
         for part in ["kinds.a.grass: grows on hills, a box or a plane", "kinds.a.emits: \"\" must be one of", "look.weather"] {
             assert!(all.contains(part), "{all}");
         }

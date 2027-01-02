@@ -1060,7 +1060,10 @@ struct Puff {
   let up = select(cross(to, right), vec3f(0.0, 1.0, 0.0), drop);
   let uv = sign(t.at.xz);
   let spin = vec2f(cos(t.turn.x), sin(t.turn.x));
-  let turned = vec2f(uv.x * spin.x - uv.y * spin.y, uv.x * spin.y + uv.y * spin.x) * t.surface.zw;
+  // A streak is long first and turned then, and looks like a ball.
+  let streak = t.turn.y > 2.5;
+  let long = select(uv, uv * t.surface.zw, streak);
+  let turned = vec2f(long.x * spin.x - long.y * spin.y, long.x * spin.y + long.y * spin.x) * select(t.surface.zw, vec2f(1.0), streak);
   let world = t.place.xyz + right * turned.x + up * turned.y;
   var light = g.sky.rgb * 0.5 + g.sunlight.rgb * mix(0.55, 0.9, g.look.x);
   let close = close_by(t.place.xyz);
@@ -1082,7 +1085,7 @@ struct Puff {
   let a = dot(vec3f(g.view[0].z, g.view[1].z, g.view[2].z), w) / dot(w, w);
   let place = g.view * vec4f(world, 1.0);
   return Puff(place, uv, vec4f(color + t.color.rgb * t.color.w, t.surface.x * near), vec4f(air, foggy(-way)),
-    vec4f(t.turn.y, t.turn.x * 7.0, a, g.view[3].z - a * g.view[3].w), vec4f(place.xy, t.surface.z, place.w));
+    vec4f(select(t.turn.y, 0.0, streak), t.turn.x * 7.0, a, g.view[3].z - a * g.view[3].w), vec4f(place.xy, t.surface.z, place.w));
 }
 
 @fragment fn puff_fs(in: Puff) -> @location(0) vec4f {

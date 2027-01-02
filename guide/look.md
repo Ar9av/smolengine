@@ -135,6 +135,16 @@ Rules cannot change a pattern. When ice breaks, put another kind in its place: `
 ## Smoke, fire, grass
 
 - `"emits": "smoke"` in a kind: also `fire`, `sparks`, `dust`, `spray` (a fountain), `mist` (lies still, some 3 units around), `embers` (glow and drift up) and `leaves` (fall some 5 units down, so put them in the crown of a tree). Then a size and a color if you like: `"smoke 2 #333333"`. A list gives several: `"emits": ["fire", "smoke .8", "sparks"]`. Give a fire `light` and orange `color` too. It follows the thing and leaves a trail behind it when it moves. A rule turns it down with `me.size`, and off with `me.size = 0`.
+- Your own: `{ "like": "smoke", "many": 60, "life": 2, "size": [0.2, 1.5], "color": ["#ffd070", "#501808"] }` begins as the form that it is like, and changes what you name. `many` are there at once (up to 400, and 3000 in a picture), each for `life` seconds. `size` and `color` have one value, or one for the beginning and one for the end. `up` and `side` are speeds, `falls` is gravity, `slows` how much air holds it back (0 to 5 or so), `wide` how far from the middle it begins, `sways` how far it drifts, `spins` how often it circles each second, `glow` and `opacity` as in a kind. `look` is `ball`, `smoke`, `leaf` or `streak`, which is long where it flies: for sparks, rain and water.
+- `"ahead": true` sends it where the thing looks instead of up: a jet, a hose, a muzzle. `"lands": true` keeps it on the ground below, up to 30 units down. `"once": true` lets all of it out when the thing comes, and never again:
+
+```json
+"bang": { "body": "none", "emits": [
+  { "like": "fire", "many": 60, "life": 0.9, "up": 5, "side": 6, "slows": 3, "size": [0.5, 1.4], "once": true },
+  { "like": "sparks", "many": 150, "up": 9, "side": 8, "falls": 12, "look": "streak", "once": true, "lands": true }] }
+```
+
+  `let b = create("bang", me.x, me.y, me.z); after(b, 2, "gone");` with `fn bang_gone(g, me) { remove(me); }` clears it away.
 - To let smoke come out of a chimney or dust from a wheel, put a kind there that has only `"body": "none"` and `emits`.
 - `"grass": 0.5` on a `fixed` kind whose shape is `hills`, a `box` or a `plane`: grass half a unit high near the camera, in the color of the ground, moved by wind. In the style `real` it reaches 70 units far, gets thinner on the way, and takes up to about 130000 triangles of the budget. Other boxes, such as roads and floors, stay free of it, and so do steep hills. Nothing touches it.
 - Who swims under a `liquid` sees only its color after some 20 units.
