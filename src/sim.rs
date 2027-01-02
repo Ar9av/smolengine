@@ -442,6 +442,8 @@ pub struct World {
     pub over: Option<Over>,
     /// The values of the game's own fields, in the order they are declared.
     pub game: Vec<Value>,
+    /// What rules saved by name.
+    pub slots: crate::saved::Slots,
     pub things: Things,
     pub show: Show,
     /// Where each of two players points.
@@ -486,6 +488,7 @@ impl World {
             next_level: None,
             over: None,
             game: game.fields.iter().map(|f| f.1.clone()).collect(),
+            slots: BTreeMap::new(),
             things: Things::default(),
             show: Show::default(),
             aim: [None; 2],
@@ -1242,6 +1245,9 @@ impl World {
         if !self.told.is_empty() {
             b.extend(format!("{:?}", self.told).bytes());
         }
+        if !self.slots.is_empty() {
+            b.extend(format!("{:?}", self.slots).bytes());
+        }
         if !self.waits.is_empty() {
             b.extend(format!("{:?}", self.waits).bytes());
         }
@@ -1325,7 +1331,8 @@ pub struct Sim {
 impl Sim {
     /// Begins with values from an earlier game, and tells which do not fit. Only before the first tick.
     pub fn put(&self, saved: &str) -> Vec<String> {
-        crate::saved::put(&self.shared.game, saved, &mut self.shared.world.borrow_mut().game)
+        let w = &mut *self.shared.world.borrow_mut();
+        crate::saved::put(&self.shared.game, saved, &mut w.game, &mut w.slots)
     }
 
     pub fn new(game: &Rc<Game>, seed: u64, level: usize) -> Result<Self, Vec<String>> {

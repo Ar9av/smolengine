@@ -95,7 +95,23 @@ The fields named in `saved` keep their values when the game is closed, lost or s
 
 To go on in the last level, keep its name where it is entered: `g.reached = "hall"; level("hall");`. Then something that is only in the first level goes there: `fn begin_start(g, me) { if g.reached != "" { level(g.reached); } }`.
 
-- Numbers, texts, true or false, and lists can be saved, up to 16 KB. Things cannot.
+For more than one game at a time there are slots. `save("one")` puts the fields that `saved` names into a slot, `load("one")` puts them back, and `slot("one")` is a map of what is in it, or `()`:
+
+```
+// "game": { "coins": 0, "level": "town", "x": 0.0, "z": 0.0, "one": "empty" }, "saved": ["coins", "level", "x", "z"]
+fn player_tick(g, me) {
+  if pressed("save") { g.x = me.x; g.z = me.z; save("one"); }
+  if pressed("load") && load("one") { level(g.level); }
+  let one = slot("one");
+  if one != () { g.one = `${one.level}, ${one.coins} coins`; }
+}
+fn player_start(g, me) { if g.x != 0.0 { me.x = g.x; me.z = g.z; } }
+fn door_touch(g, me, other) { g.x = 0.0; g.level = "cave"; level("cave"); }
+```
+
+- A slot holds those fields and nothing else: where things are and what was broken goes into fields too, as above. `load` is false when there is no such slot, and fields that the slot does not have stay as they are.
+- Up to 8 slots. They are kept together with the saved fields, in 16 KB for all; `save` is false when that is too little.
+- Numbers, texts, true or false, lists and maps can be saved, up to 16 KB. Things cannot.
 - Plays, `find` and links begin with nothing saved, so they give the same result for everybody. To test a later day, a play can have `"saved": { "coins": 40 }`.
 - It stays on the player's own computer: in the browser for each page, or in the folder for programs' data, under the `name` of the game. `smolengine run <folder> --fresh` forgets it.
 - With two players, both have what the host saved, and only the host keeps what they reach.

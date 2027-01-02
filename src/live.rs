@@ -294,7 +294,7 @@ impl Live {
         let ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
         #[cfg(not(target_family = "wasm"))]
         if let Some(door) = self.door.as_ref().filter(|_| self.link.is_none()) {
-            door.offer(saved::text(&self.game, &self.sim.world().game));
+            door.offer(self.now_saved());
             if let Some((link, level, seed, saved)) = door.guest() {
                 self.welcome(link, level, seed, &saved);
             }
@@ -392,8 +392,9 @@ impl Live {
         self.start(self.game.clone(), level, &saved);
     }
 
-    fn now_saved(&self) -> String {
-        saved::text(&self.game, &self.sim.world().game)
+    pub fn now_saved(&self) -> String {
+        let w = self.sim.world();
+        saved::all(&self.game, &w.game, &w.slots)
     }
 
     /// Begins with what was kept from an earlier game.

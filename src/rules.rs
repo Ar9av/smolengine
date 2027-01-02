@@ -1,12 +1,13 @@
 //! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
 
 use crate::play::{Keys, TICKS_PER_SECOND};
+use crate::saved;
 use crate::sim::{Event, Fade, Over, SCENE, Shapes, Shot, What, World, leap};
 use crate::world::{BUILT_IN, Body, DEEPEST_FIELD, Game, Kind, LOOKS, Table, Value, hex, linear, unknown};
 use rhai::{
     AST, ASTNode, CallFnOptions, Dynamic, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Scope, Stmt,
 };
-use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::Cell, cell::RefCell, collections::BTreeMap, collections::HashMap, rc::Rc, sync::Arc};
 
 type Res<T> = Result<T, Box<EvalAltResult>>;
 
@@ -987,6 +988,34 @@ fn engine(s: &Rc<Shared>) -> Engine {
         w.later.push(new);
         Ok(())
     });
+    let c = s.clone();
+    e.register_fn("save", move |name: &str| -> Res<bool> {
+        let w = &mut *c.world.borrow_mut();
+        let fits = saved::save(&c.game, &w.game, &mut w.slots, name)?;
+        c.steps.set(c.steps.get() + w.slots.values().map(String::len).sum::<usize>() as u64 / 8);
+        Ok(fits)
+    });
+    // The fields as they are with what is in a slot. What does not fit the game any more stays as it is.
+    let slot = |c: &Shared, name: &str| {
+        let w = c.world.borrow();
+        let text = w.slots.get(name)?;
+        c.steps.set(c.steps.get() + text.len() as u64 / 8);
+        let mut values = w.game.clone();
+        saved::put(&c.game, text, &mut values, &mut BTreeMap::new());
+        Some(values)
+    };
+    let c = s.clone();
+    e.register_fn("load", move |name: &str| {
+        let Some(values) = slot(&c, name) else { return false };
+        c.world.borrow_mut().game = values;
+        true
+    });
+    let c = s.clone();
+    e.register_fn("slot", move |name: &str| {
+        let Some(values) = slot(&c, name) else { return Dynamic::UNIT };
+        let field = |i: &usize| (c.game.fields[*i].0.as_str().into(), to_script(&values[*i], &c.world.borrow()));
+        c.game.saved.iter().map(field).collect::<rhai::Map>().into()
+    });
     // With `most`, one more of the same. Without, the same one again, which never makes it shorter.
     let wait = move |c: &Shared, m: Me, which: (bool, &str), seconds: Dynamic, most: Option<i64>| -> Res<()> {
         let w = &mut *c.world.borrow_mut();
@@ -1319,7 +1348,7 @@ impl Rules {
             CALLS.iter().any(|c| c.0 == *u)
                 && ![
                     "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around",
-                    "tables", "left", "stacks", "cooldown",
+                    "tables", "left", "stacks", "cooldown", "slot",
                 ]
                 .contains(&u.as_str())
         }) {
@@ -1452,7 +1481,10 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 59] = [
+const CALLS: [(&str, &str, &[Names]); 62] = [
+    ("save", "save(\"one\")", &[Any]),
+    ("load", "load(\"one\")", &[Any]),
+    ("slot", "slot(\"one\")", &[Any]),
     ("ready", "ready(me, \"dash\", 2)", &[Any, Any, Any]),
     ("cooldown", "cooldown(me, \"dash\")", &[Any, Names::Wait("ready")]),
     ("effect", "effect(me, \"slow\", 3) or effect(me, \"poison\", 3, 5)", &[Any, Any, Any, Any]),
@@ -1856,6 +1888,12 @@ impl<'a> Reading<'a> {
                 self.out.push(line(at, format!("{name} takes {} values, not {given}: write {form}", args.len())));
             }
             return;
+        }
+        if matches!(name, "save" | "load" | "slot") && self.game.saved.is_empty() {
+            self.out.push(line(
+                at,
+                format!("{name}() is for the fields that \"saved\" in game.json names, like \"saved\": [\"coins\"]"),
+            ));
         }
         if let ("ready" | "effect", Some(arg)) = (name, call.args.get(1 - receiver)) {
             let text = if let Expr::StringConstant(text, _) = arg { Some(text.to_string()) } else { None };

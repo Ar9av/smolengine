@@ -437,7 +437,7 @@ pub fn host(
     };
     let mut live = Live::open(json, rules, level, noted)?;
     live.load(saved);
-    let saved = Arc::new(Mutex::new(crate::saved::text(&live.game, &live.sim.world().game)));
+    let saved = Arc::new(Mutex::new(live.now_saved()));
     let used = used.borrow().clone();
     let sizes: BTreeMap<String, usize> = used.iter().map(|(path, bytes)| (path.clone(), bytes.len())).collect();
     if json!(sizes).to_string().len() as u64 > LARGEST_LIST / 2

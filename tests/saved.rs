@@ -140,3 +140,76 @@ fn a_game_goes_on_in_the_last_level() {
     l.advance(TICK);
     assert_eq!((name(&l).as_str(), l.mistake.as_str()), ("hall", ""));
 }
+
+/// A slot keeps what it was given, through the end of the program too, and cannot grow without end.
+#[test]
+fn slots_keep_more_than_one_game() {
+    let json = JSON.replace(r#""add": "A""#, r#""add": "A", "save": "S", "load": "L""#);
+    let rules = r#"fn one_tick(g, me) {
+      if pressed("add") { g.coins += 1; g.lives -= 1; g.time += 0.1; }
+      if pressed("save") { print(save("one")); }
+      if pressed("load") { print(load("one")); print(load("two")); }
+      if slot("one") != () { g.name = `has ${slot("one").coins}`; }
+    }"#;
+    let press = |l: &mut Live, key: &str| {
+        for down in [true, false] {
+            l.key(key, down);
+            l.advance(TICK);
+        }
+    };
+    let mut l = Live::new(&json, rules, None).unwrap();
+    l.load("");
+    for key in ["A", "A", "S", "A", "A", "A"] {
+        press(&mut l, key);
+    }
+    assert_eq!(fields(&l), "5|false|-2|has 2|false, false|0.5");
+    let kept = l.saved().unwrap();
+    assert!(kept.ends_with(r#","@one":{"coins":2,"done":false,"name":"","open":[false,false],"time":0.2}}"#), "{kept}");
+    // Another day. What is not saved stays as it is when a slot is loaded.
+    let mut l = Live::new(&json, rules, None).unwrap();
+    l.load(&kept);
+    press(&mut l, "A");
+    assert_eq!(fields(&l), "6|false|2|has 2|false, false|0.6");
+    press(&mut l, "L");
+    assert_eq!(fields(&l), "2|false|2|has 2|false, false|0.2");
+    l.restart();
+    assert!(l.now_saved().contains(r#""@one":{"coins":2,"#));
+    // The same keys give the same world, and a slot counts as a part of it.
+    let hash = |rule: &str| {
+        let s = smolengine::sim::Sim::new(&Rc::new(Game::parse(&json, rule).unwrap()), 1, 0).unwrap();
+        s.step(Default::default()).unwrap();
+        s.world().hash()
+    };
+    assert_eq!(hash(r#"fn one_tick(g, me) { save("a"); }"#), hash(r#"fn one_tick(g, me) { save("a"); }"#));
+    assert_ne!(hash(r#"fn one_tick(g, me) { save("a"); }"#), hash(r#"fn one_tick(g, me) { save("b"); }"#));
+    // From strangers.
+    let long = "x".repeat(41);
+    for (saved, told) in [
+        (r#"{"@one":3}"#.to_string(), 1),
+        (format!(r#"{{"@{long}":{{}}}}"#), 1),
+        (format!("{{{}}}", (0..20).map(|i| format!(r#""@{i}":{{"@x":{{}},"coins":"no"}}"#)).collect::<Vec<_>>().join(",")), 12),
+    ] {
+        let s = smolengine::sim::Sim::new(&Rc::new(Game::parse(&json, rules).unwrap()), 1, 0).unwrap();
+        assert_eq!(s.put(&saved).len(), told, "{saved}");
+    }
+    let says = |rule: &str, says: &str| {
+        let game = Game::parse(&json, &format!("fn one_tick(g, me) {{ {rule} }}")).unwrap();
+        let s = smolengine::sim::Sim::new(&Rc::new(game), 1, 0).map_err(|e| e.join("\n"));
+        let said = s.and_then(|s| s.step(Default::default()).map(|()| s.world().game[3].to_string())).unwrap_or_else(|e| e);
+        assert!(said.contains(says), "`{rule}`: \"{said}\", not \"{says}\"");
+    };
+    says(r#"for i in 0..9 { save(`${i}`); }"#, "already 8 slots: 0, 1, 2");
+    says(r#"save("");"#, "1 to 40 letters");
+    says(r#"save();"#, "write save(\"one\")");
+    // What does not fit is not kept, and what was there stays.
+    says(
+        r#"g.coins = 7; save("0"); let t = "0123456789"; for i in 0..6 { t += t; } g.name = t; for i in 0..198 { g.open.push(false); }
+        let n = 1; while n < 8 && save(`${n}`) { n += 1; } g.coins = 8; let again = save("0");
+        g.name = `${n} ${slot("7") == ()} ${again} ${slot("0").coins} ${slot("6").name.len()}`;"#,
+        "8 false false 7 640",
+    );
+    let bare = json.replace(r#""saved": ["coins", "time", "name", "done", "open"],"#, "");
+    let said = Game::parse(&bare, rules).map(Rc::new).map_err(|e| e.join("\n"));
+    let said = said.and_then(|g| smolengine::sim::Sim::new(&g, 1, 0).map(|_| ()).map_err(|e| e.join("\n"))).unwrap_err();
+    assert!(said.contains("save() is for the fields that \"saved\" in game.json names"), "{said}");
+}
