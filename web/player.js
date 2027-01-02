@@ -76,6 +76,18 @@ function texture(format, wide, high, filter) {
   return t;
 }
 
+/** So many squares, first at their full size, then half as large, down to one pixel. */
+function pile(format, side, count, at) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(side) + 1, format, side, side, count);
+  for (let level = 0, s = side; s; level++, at += s * s * 4 * count, s >>= 1) {
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, 0, s, s, count, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, at, s * s * 4 * count));
+  }
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  return t;
+}
+
 function frame(color, depth) {
   const f = gl.createFramebuffer();
   gl.bindFramebuffer(gl.FRAMEBUFFER, f);
@@ -100,13 +112,7 @@ function prepare() {
   const [corners, cornerCount, indices, indexCount, side, count, color, relief, holds, ...room] = list(engine.shapes());
   // The textures of the game, all of one size: first at full size, then half as large, down to one pixel.
   layers = [gl.SRGB8_ALPHA8, gl.RGBA8].map((format, i) => {
-    const t = gl.createTexture(), sharp = gl.getExtension('EXT_texture_filter_anisotropic');
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(side) + 1, format, side, side, count);
-    for (let level = 0, at = [color, relief][i], s = side; s; level++, at += s * s * 4 * count, s >>= 1) {
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, 0, s, s, count, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, at, s * s * 4 * count));
-    }
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    const t = pile(format, side, count, [color, relief][i]), sharp = gl.getExtension('EXT_texture_filter_anisotropic');
     if (sharp) gl.texParameteri(gl.TEXTURE_2D_ARRAY, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8);
     return t;
   });
@@ -161,7 +167,14 @@ function prepare() {
   buffers.flat = gl.createVertexArray();
   gl.bindVertexArray(buffers.flat);
   gl.bindBuffer(gl.ARRAY_BUFFER, buffers.rects);
-  [0, 1, 2].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 48, place * 16); });
+  [0, 1, 2, 3, 4].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 80, place * 16); });
+  // The letters, and the pictures of the HUD. Nothing else is ever bound where those are.
+  const [inked, rows, ink, each, icons, drawn] = list(engine.flat());
+  letters = texture(gl.R8, inked, rows, gl.LINEAR);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, inked, rows, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, ink, inked * rows));
+  gl.activeTexture(gl.TEXTURE7);
+  pile(gl.RGBA8, each, icons, drawn);
+  gl.activeTexture(gl.TEXTURE0);
   buffers.none = gl.createVertexArray();
   bounces = gl.createTexture();
   bounced = -1;
@@ -177,7 +190,7 @@ function shade(maps, lamps) {
   shadows = [maps, lamps];
 }
 
-let layers, ground, masks, bones, cells, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
+let letters, layers, ground, masks, bones, cells, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
@@ -241,7 +254,7 @@ function draw() {
   }
   fill(gl.UNIFORM_BUFFER, 'globals', globals, globalCount);
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffers.globals);
-  fill(gl.ARRAY_BUFFER, 'rects', rects, rectCount * 12);
+  fill(gl.ARRAY_BUFFER, 'rects', rects, rectCount * 20);
   fill(gl.ARRAY_BUFFER, 'things', things, thingCount);
   put(10, bones.texture);
   if (poseCount) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, bones.wide, poseCount / 4 / bones.wide, gl.RGBA, gl.FLOAT, f32(pose, poseCount));
@@ -388,6 +401,7 @@ function draw() {
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(buffers.flat);
     gl.useProgram(pipes.rect);
+    put(0, letters);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, rectCount);
   }
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, picture.frame);
@@ -470,6 +484,20 @@ function key(name, down) {
   return engine.key(down);
 }
 
+/** How far down a stick or a trigger is that stands for a key. */
+const leant = {};
+function lean(name, part) {
+  if (!name || (leant[name] ?? 0) === part) return;
+  leant[name] = part;
+  give(new TextEncoder().encode(name));
+  engine.lean(part);
+}
+
+/** The keys of each control, which the player can change in a pause. Those of the keyboard come first. */
+let keys = {};
+const learn = () => { engine.controls(); keys = Object.fromEntries(JSON.parse(text())); rehold(); };
+let rehold = () => {};
+
 const WAYS = { left: ['A', 'Left'], right: ['D', 'Right'], up: ['W', 'Up'], down: ['S', 'Down'] };
 
 /** A stick for the four ways, and a button for every other control that has none on the screen. The same for a gamepad. */
@@ -489,18 +517,22 @@ function fingers({ controls, buttons, menus, together, aims, turns }) {
   for (const [a, b] of [['left', 'right'], ['up', 'down']]) {
     for (const way of [a, b]) if (!ways[a] !== !ways[b] && ways[way] !== way && !mine.find(([c]) => c === ways[way])?.[1].includes(WAYS[way][1])) delete ways[way];
   }
-  for (const [control, keys] of mine) {
+  for (const [control, own] of mine) {
     if (Object.values(ways).includes(control) || buttons.includes(control)) continue;
     // A tap on the picture does it.
-    if (aims && !turns && keys.includes('Mouse')) continue;
+    if (aims && !turns && own.includes('Mouse')) continue;
     const b = pad.appendChild(document.createElement('button'));
     b.textContent = control;
-    const press = (down) => (e) => { e.preventDefault(); b.classList.toggle('down', down); key(keys[0], down); };
+    const press = (down) => (e) => { e.preventDefault(); b.classList.toggle('down', down); key(keys[control][0], down); };
     b.addEventListener('pointerdown', press(true));
     for (const end of ['pointerup', 'pointercancel']) b.addEventListener(end, press(false));
   }
-  for (const way in ways) ways[way] = mine.find(([c]) => c === ways[way])[1][0];
-  hold(ways, first, menus);
+  const whose = { ...ways };
+  rehold = () => {
+    for (const way in ways) ways[way] = keys[whose[way]][0];
+    hold(ways, first, menus, keys);
+  };
+  learn();
   const stick = $('stick');
   if (!Object.keys(ways).length) return;
   stick.hidden = false;
@@ -511,6 +543,8 @@ function fingers({ controls, buttons, menus, together, aims, turns }) {
     const [x, y] = up ? [0, 0] : [(e.clientX - box.left) / box.width * 2 - 1, (e.clientY - box.top) / box.height * 2 - 1];
     const on = { left: x < -0.3, right: x > 0.3, up: y < -0.3, down: y > 0.3 };
     for (const [way, name] of Object.entries(ways)) if (on[way] !== now.has(way)) { on[way] ? now.add(way) : now.delete(way); key(name, on[way]); }
+    const far = { left: -x, right: x, up: -y, down: y };
+    for (const [way, name] of Object.entries(ways)) lean(name, Math.max(0, Math.min(1, (far[way] - 0.15) / 0.8)));
     stick.firstElementChild.style.transform = `translate(${Math.max(-1, Math.min(1, x)) * 35}px, ${Math.max(-1, Math.min(1, y)) * 35}px)`;
   };
   stick.addEventListener('pointerdown', (e) => { stick.setPointerCapture(e.pointerId); move(e); });
@@ -557,6 +591,8 @@ function listen({ controls, aims, turns }) {
     // Without it, the mouse would stop at the edge of the screen. Some browsers only give it a moment later, or not at all.
     if (!finger && engine.state() & 16 && !caught()) canvas.requestPointerLock()?.catch?.(() => {});
   };
+  addEventListener('pointermove', (e) => { if (!caught()) engine.slide(e.pointerId, ...place(e)); });
+  canvas.addEventListener('wheel', (e) => { if (engine.wheel(e.deltaY / (e.deltaMode ? 0.33 : 12), ...place(e))) e.preventDefault(); }, { passive: false });
   if (aims) {
     addEventListener('pointermove', (e) => {
       const was = fingers.get(e.pointerId);
@@ -584,22 +620,22 @@ function listen({ controls, aims, turns }) {
 const EASY = [0, 2, 3, 1, 7, 6, 5, 4, 10, 11, 8], STICK = 0.4;
 // Keys with which a game says itself what a button does.
 const PAD = { PadA: 0, PadB: 1, PadX: 2, PadY: 3, PadL1: 4, PadR1: 5, PadL2: 6, PadR2: 7, PadSelect: 8, PadL3: 10, PadR3: 11 };
-let does = {}, held = new Set(), old = new Set(), stale = new Set(), mode;
+let does = {}, moves = {}, held = new Set(), old = new Set(), stale = new Set(), mode, leans = [];
 
 /** Which key each part of a gamepad stands for: the ways, A for what Space does, the right trigger for the mouse, and then the rest. */
-function hold(ways, controls, menus) {
+function hold(ways, controls, menus, now = Object.fromEntries(controls)) {
   const late = ([c]) => menus.includes(c), free = [...EASY];
   // Up may also be what Space does, such as a jump. Then A does it too.
   const other = controls.filter(([, keys]) => keys.includes('Space') || !Object.values(ways).some((k) => keys.includes(k)));
   let rest = [...other.filter((c) => !late(c)), ...other.filter(late)];
-  does = { ...ways };
+  [does, moves] = [{ ...ways }, ways];
   const put = (found, button) => {
     if (!found || !free.includes(button)) return;
-    does[button] = found[1][0];
+    does[button] = now[found[0]][0];
     free.splice(free.indexOf(button), 1);
     rest = rest.filter((c) => c !== found);
   };
-  for (const c of [...rest]) put(c, PAD[c[1].find((k) => k in PAD)]);
+  for (const c of [...rest]) put(c, PAD[now[c[0]].find((k) => k in PAD)]);
   put(rest.find(([, keys]) => keys.includes('Space')), 0);
   put(rest.find(([, keys]) => keys.includes('Mouse')), 7);
   for (const c of [...rest]) put(c, free[0]);
@@ -621,16 +657,37 @@ function gamepad(seconds) {
     if (state & 16 && (turn(right) || turn(down))) engine.steer(turn(right), -turn(down));
   }
   // What is down while a menu opens or closes, or the game ends, means nothing until it goes up.
-  if (mode !== (mode = state & 68)) stale = new Set(now);
+  if (mode !== (mode = state & 196)) stale = new Set(now);
   for (const n of stale) if (!now.has(n)) stale.delete(n);
   const fresh = (n) => now.has(n) && !old.has(n) && !stale.has(n);
   if (fresh('9')) engine.pause();
   if (mode === 4 && fresh('0')) { engine.again(); stale.add('0'); }
-  const keys = mode & 64 ? { up: 'Up', down: 'Down', 0: 'Enter' } : does, want = new Set();
+  // The next button is for a control that the player chose in a pause.
+  const name = mode & 128 && Object.keys(PAD).find((k) => fresh(String(PAD[k])));
+  if (name) { key(name, true); stale = new Set(now); }
+  const keys = mode & 64 ? { up: 'MenuUp', down: 'MenuDown', left: 'MenuLeft', right: 'MenuRight', 0: 'MenuGo' } : does, want = new Set();
   for (const n of now) if (!stale.has(n) && keys[n]) want.add(keys[n]);
   for (const k of held) if (!want.has(k)) key(k, false);
   for (const k of want) if (!held.has(k)) key(k, true);
   [old, held] = [now, want];
+  // A stick or a trigger says how far, which the other buttons cannot.
+  const [x = 0, y = 0] = (!(mode & 64) && pad?.axes) || [], far = { left: -x, right: x, up: -y, down: y };
+  const parts = {};
+  for (const way in moves) parts[moves[way]] = stale.has(way) ? 0 : Math.max(0, far[way] - 0.1) / 0.85;
+  for (const b of ['6', '7']) if (does[b] && !(mode & 64) && !stale.has(b)) parts[does[b]] = Math.max(parts[does[b]] ?? 0, pad?.buttons[b]?.value ?? 0);
+  // What another button presses too is all the way down.
+  for (const n of now) if (!['left', 'right', 'up', 'down', '6', '7'].includes(n)) delete parts[does[n]];
+  for (const b of pad ? ['12', '13', '14', '15'] : []) if (pad.buttons[b]?.pressed) delete parts[moves[{ 12: 'up', 13: 'down', 14: 'left', 15: 'right' }[b]]];
+  for (const k of Object.keys(parts)) lean(k, Math.min(1, parts[k]));
+  for (const k of leans) if (!(k in parts)) lean(k, 0);
+  leans = Object.keys(parts);
+}
+
+/** A rule lets the gamepad shake, or the phone. */
+function shake(much, long) {
+  const pad = navigator.getGamepads?.().find((p) => p?.connected);
+  if (pad) pad.vibrationActuator?.playEffect?.('dual-rumble', { duration: long, strongMagnitude: much, weakMagnitude: much })?.catch?.(() => {});
+  else navigator.vibrate?.(long);
 }
 
 // ---- A second player
@@ -686,7 +743,7 @@ function fail(why) {
   $('note').hidden = false;
 }
 
-let before, seen, shape;
+let before, seen, shape, chose;
 function pass(now) {
   const began = performance.now();
   // Hidden, this runs only when a message comes. Each one lets a tick pass, or both sides could wait for ever.
@@ -694,6 +751,8 @@ function pass(now) {
   if (document.pointerLockElement && !(engine.state() & 16)) document.exitPointerLock();
   const sound = heard(engine.advance(Math.max(least, now - (before ?? now)) / 1000));
   before = now;
+  const [much, long] = list(engine.rumble());
+  if (long) shake(much / 255, long);
   // ponytail: cannot break off one endless tick; that needs a worker that the page can end.
   if (performance.now() - began > 3000) throw new Error('it asks for more than this computer can do.');
   if (wire?.readyState === 1) send();
@@ -707,6 +766,10 @@ function go(now) {
     gamepad((now - (before ?? now)) / 1000);
     const sound = pass(now), state = engine.state();
     $('mute').classList.toggle('off', state & 2);
+    // What the game shows then lies where these are.
+    document.body.classList.toggle('chooses', state & 64);
+    if (chose && !(state & 1)) learn();
+    chose = state & 1;
     play(sound, state & 32);
     const box = `${innerWidth} ${innerHeight} ${devicePixelRatio}`, moment = engine.moment();
     // Fast screens ask for more pictures than there are ticks.
@@ -737,7 +800,15 @@ try {
   prepare();
   // A browser may forbid this, and then nothing stays.
   const shelf = `smolengine ${location.pathname} ${about.name}`;
-  const keep = () => { try { if (engine.saved()) localStorage.setItem(shelf, text()); } catch {} };
+  let own;
+  const keep = () => {
+    try {
+      if (engine.saved()) localStorage.setItem(shelf, text());
+      engine.own_keys();
+      if (own !== (own = text())) localStorage.setItem(`${shelf} keys`, own);
+    } catch {}
+  };
+  try { give(new TextEncoder().encode(localStorage.getItem(`${shelf} keys`) ?? '')); engine.load_keys(); engine.own_keys(); own = text(); } catch {}
   if (about.together) await come();
   else try { const kept = localStorage.getItem(shelf); if (kept) { give(new TextEncoder().encode(kept)); engine.load(); } } catch {}
   setInterval(keep, 500);

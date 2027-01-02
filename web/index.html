@@ -18,6 +18,7 @@
   #pad .down { background: #fff5; }
   #stick { left: max(24px, env(safe-area-inset-left)); width: 130px; height: 130px; border-radius: 50%; background: #0005; border: 1px solid #fff6; }
   #stick i { position: absolute; inset: 40px; border-radius: 50%; background: #fff8; }
+  .chooses #pad, .chooses #stick, .chooses #tools { visibility: hidden; }
   @media (hover: hover) and (pointer: fine) { #pad, #stick { display: none !important; } }
 </style>
 <canvas id="game"></canvas>

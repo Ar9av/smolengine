@@ -17,28 +17,41 @@ pub struct Texture {
     pub size: f32,
 }
 
+#[derive(Clone, Debug)]
 struct Image {
     wide: usize,
     high: usize,
     pixels: Vec<[u8; 4]>,
 }
 
-/// A picture of the HUD, as boxes of one color each: left, top, right and bottom, where the picture is 1 high.
-#[derive(Debug)]
+/// A picture of the HUD.
+#[derive(Clone, Debug)]
 pub struct Icon {
     pub path: String,
+    /// How wide it is where it is 1 high.
     pub wide: f32,
-    pub boxes: Vec<([f32; 4], [f32; 4])>,
+    /// As a square, with colors as strong as they are solid, so that what nobody sees has none.
+    image: Image,
 }
-
-/// More boxes than this make a picture coarser.
-const MOST_BOXES: usize = 600;
 
 impl Icon {
     pub fn new(path: &str, png: &[u8]) -> Result<Self, String> {
-        let image = read(png)?;
-        let all = [64, 48, 32, 24, 16].into_iter().map(|side| image.boxes(path, side));
-        all.reduce(|a, b| if a.boxes.len() <= MOST_BOXES { a } else { b }).ok_or_else(String::new)
+        let mut image = read(png)?;
+        image
+            .pixels
+            .iter_mut()
+            .for_each(|p| [0, 1, 2].iter().for_each(|i| p[*i] = (u16::from(p[*i]) * u16::from(p[3]) / 255) as u8));
+        let wide = image.wide as f32 / image.high as f32;
+        // Small ones get several texels for each pixel, so that these have sharp edges.
+        let large = image.wide.max(image.high);
+        let side = large.next_power_of_two().clamp(64, 256);
+        // Large ones are made larger softly.
+        let soft = large >= 48 && image.wide.min(image.high) < side;
+        Ok(Self {
+            path: path.to_string(),
+            wide,
+            image: if soft { image.soft(side * 2).square(side) } else { image.square(side) },
+        })
     }
 }
 
@@ -234,6 +247,23 @@ fn read(png: &[u8]) -> Result<Image, String> {
 }
 
 impl Image {
+    /// As a larger square without steps: each pixel is between the four around its place.
+    fn soft(&self, side: usize) -> Self {
+        let near = |n: usize, long: usize| {
+            let at = ((n as f32 + 0.5) * long as f32 / side as f32 - 0.5).clamp(0.0, (long - 1) as f32);
+            (at as usize, (at as usize + 1).min(long - 1), at.fract())
+        };
+        let mix = |a: [f32; 4], b: [f32; 4], t: f32| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+        let pixel = |i: usize| {
+            let ((x, right, tx), (y, below, ty)) = (near(i % side, self.wide), near(i / side, self.high));
+            let row = |y: usize| {
+                mix(self.pixels[y * self.wide + x].map(f32::from), self.pixels[y * self.wide + right].map(f32::from), tx)
+            };
+            mix(row(y), row(below), ty).map(|v: f32| v.round() as u8)
+        };
+        Self { wide: side, high: side, pixels: (0..side * side).map(pixel).collect() }
+    }
+
     /// As a square: each pixel is the mean of what it covers.
     /// ponytail: colors are mixed as they are stored, so fine patterns get a little darker far away.
     fn square(&self, side: usize) -> Self {
@@ -249,40 +279,6 @@ impl Image {
             sum.map(|s| ((s + count / 2) / count) as u8)
         };
         Self { wide: side, high: side, pixels: (0..side * side).map(pixel).collect() }
-    }
-
-    /// Up to `side` pixels wide and high. Neighbors whose colors are almost the same become one box.
-    fn boxes(&self, path: &str, side: usize) -> Icon {
-        let long = self.wide.max(self.high).max(side);
-        let [wide, high] = [self.wide, self.high].map(|n| (n * side / long).max(1));
-        let span = |n: usize, of: usize, all: usize| n * all / of..(n + 1) * all / of;
-        let pixel = |i: usize| {
-            let (mut sum, mut count) = ([0_u64; 4], 0);
-            for y in span(i / wide, high, self.high) {
-                for p in &self.pixels[y * self.wide..][span(i % wide, wide, self.wide)] {
-                    // What nobody sees has no color.
-                    let seen = u64::from(p[3]);
-                    sum.iter_mut().zip(&p[..3]).for_each(|(s, v)| *s += u64::from(*v) * seen);
-                    sum[3] += seen;
-                    count += 1;
-                }
-            }
-            let few = |n: u64| ((n * 31 + 127) / 255 * 255 / 31) as u8;
-            let solid = few(sum[3] / count);
-            (solid > 15).then(|| [few(sum[0] / sum[3]), few(sum[1] / sum[3]), few(sum[2] / sum[3]), solid])
-        };
-        let mut left: Vec<Option<[u8; 4]>> = (0..wide * high).map(pixel).collect();
-        let mut boxes = Vec::new();
-        for i in 0..left.len() {
-            let Some(color) = left[i] else { continue };
-            let (x, y) = (i % wide, i / wide);
-            let same = |p: &Option<[u8; 4]>| *p == Some(color);
-            let across = left[i..(y + 1) * wide].iter().take_while(|p| same(p)).count();
-            let down = (y..high).take_while(|y| left[y * wide + x..][..across].iter().all(same)).count();
-            (y..y + down).for_each(|y| left[y * wide + x..][..across].fill(None));
-            boxes.push(([x, y, x + across, y + down].map(|n| n as f32 / high as f32), color.map(|c| f32::from(c) / 255.0)));
-        }
-        Icon { path: path.to_string(), wide: wide as f32 / high as f32, boxes }
     }
 }
 
@@ -339,6 +335,18 @@ impl Layers {
             now.iter_mut().flatten().for_each(|i| *i = i.square(half));
         }
     }
+
+    /// The pictures of the HUD in the same way, without any relief.
+    pub fn icons(all: &[Icon]) -> Self {
+        let most = if all.len() > 32 { 128 } else { 256 };
+        let side = all.iter().map(|i| i.image.wide.min(most)).max().unwrap_or(1);
+        let (mut out, mut now) = (Self { side, count: all.len().max(1), ..Self::default() }, side);
+        while now > 0 {
+            all.iter().for_each(|i| out.color.extend(i.image.square(now).pixels.as_flattened()));
+            now /= 2;
+        }
+        if all.is_empty() { Self { color: vec![0; 4], ..out } } else { out }
+    }
 }
 
 /// The pictures that say where something is on hills, as a graphics card wants them: squares, with four pictures in each.
@@ -392,18 +400,22 @@ mod tests {
 
     /// Half of it is red, a quarter cannot be seen, and the last quarter is as good as white.
     #[test]
-    fn a_picture_of_the_hud_is_a_few_boxes() {
+    fn a_picture_of_the_hud_keeps_its_form_and_what_nobody_sees_has_no_color() {
         let row = |left: [u8; 4], right: [u8; 4]| [&[0][..], &left, &left, &right, &right].concat();
         let (red, white) = ([255, 0, 0, 255], [253, 255, 254, 255]);
-        let rows = [row(red, [9, 9, 9, 0]), row(red, white)].concat();
+        let rows = [row(red, [9, 200, 9, 0]), row(red, white)].concat();
         let icon = Icon::new("a", &png(4, 2, 8, 6, &rows)).unwrap();
-        let all = [([0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 0.0, 1.0]), ([1.0, 0.5, 2.0, 1.0], [1.0; 4])];
-        assert_eq!((icon.wide, &icon.boxes[..]), (2.0, &all[..]));
-        // However wild it is, it stays small.
-        let rows: Vec<u8> =
-            (0..300).flat_map(|y: u32| (0..301).map(move |x| if x == 0 { 0 } else { (x * y * 77 % 251) as u8 })).collect();
-        let boxes = Icon::new("a", &png(300, 300, 8, 0, &rows)).unwrap().boxes.len();
-        assert!((1..=MOST_BOXES).contains(&boxes), "{boxes}");
+        let at = |x: usize, y: usize| icon.image.pixels[y * 64 + x];
+        assert_eq!((icon.wide, icon.image.wide), (2.0, 64));
+        assert_eq!([at(0, 0), at(31, 63), at(32, 31), at(32, 32)], [red, red, [0; 4], white], "sharp edges");
+        // Larger ones come without steps, and however many there are, they are as large as each other.
+        let steps = |x: usize| [if x < 50 { 0 } else { 255 }; 3];
+        let rows: Vec<u8> = (0..100).flat_map(|_| std::iter::once(0).chain((0..100).flat_map(steps))).collect();
+        let soft = Icon::new("b", &png(100, 100, 8, 2, &rows)).unwrap();
+        assert!(soft.image.wide == 128 && soft.image.pixels[..128].iter().any(|p| (1..255).contains(&p[0])));
+        let all = Layers::icons(&[icon, soft]);
+        assert_eq!((all.side, all.count, all.color.len()), (128, 2, 2 * 4 * (128 * 128 * 4 / 3)));
+        assert_eq!(Layers::icons(&[]).color.len(), 4);
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub struct Film {
     pub labels: bool,
     /// Without the ticks.
     pub plain: bool,
+    /// How wide and high each moment is, if not as usual.
+    pub size: Option<[usize; 2]>,
 }
 
 /// Films a play whose report is `r`. Gives a PNG file and the ticks in it.
@@ -31,7 +33,7 @@ pub fn film(game: &Rc<Game>, play: &Play, r: &Report, film: &Film) -> Result<(Ve
     ticks.sort_unstable();
     ticks.dedup();
     let mut renderer = pollster::block_on(Renderer::offscreen(game))?;
-    let (wide, high) = if ticks.len() == 1 { (960, 540) } else { (480, 270) };
+    let [wide, high] = film.size.unwrap_or(if ticks.len() == 1 { [960, 540] } else { [480, 270] });
     let columns = ticks.len().min(if ticks.len() == 4 { 2 } else { 3 });
     let rows = ticks.len().div_ceil(columns);
     let line = columns * wide * 3;
@@ -44,7 +46,9 @@ pub fn film(game: &Rc<Game>, play: &Play, r: &Report, film: &Film) -> Result<(Ve
         let end =
             if w.tick == r.ticks { format!(" - {}", r.result.split(" at ").next().unwrap_or_default()) } else { String::new() };
         let caption = if film.plain { String::new() } else { format!("tick {}{end}", w.tick) };
-        renderer.draw(game, w, (wide as u32, high as u32), &Extra { labels: film.labels, caption, ..Extra::default() });
+        let size = (wide as u32, high as u32);
+        let hands = crate::hud::first(game, w, size);
+        renderer.draw(game, w, size, &Extra { labels: film.labels, caption, hands, ..Extra::default() });
         match renderer.pixels() {
             Err(e) => wrong = Some(e),
             Ok(pixels) => {

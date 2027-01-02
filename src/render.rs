@@ -80,6 +80,8 @@ pub struct Renderer {
     final_pipe: RenderPipeline,
     film_pipe: RenderPipeline,
     rect_pipe: RenderPipeline,
+    /// The letters, and the pictures of the HUD.
+    flat: BindGroup,
     copy_pipe: RenderPipeline,
     shadow_groups: [BindGroup; 3],
     shapes: Shapes,
@@ -132,32 +134,66 @@ fn texture(d: &Device, (width, height): (u32, u32), format: TextureFormat, sampl
 
 /// Puts textures on the graphics card: their colors, and their reliefs.
 fn layers(d: &Device, queue: &Queue, all: &Layers) -> [TextureView; 2] {
-    [(&all.color, TextureFormat::Rgba8UnormSrgb), (&all.relief, TextureFormat::Rgba8Unorm)].map(|(bytes, format)| {
-        let of =
-            |side: usize| Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: all.count.max(1) as u32 };
-        let side = all.side.max(1);
-        let t = d.create_texture(&TextureDescriptor {
-            label: None,
-            size: of(side),
-            mip_level_count: side.ilog2() + 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let mut rest = &bytes[..];
-        for level in 0..t.mip_level_count() {
-            let side = side >> level;
-            let Some((now, after)) = rest.split_at_checked(side * side * 4 * all.count.max(1)) else { break };
-            let row = Some(side as u32);
-            let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: row.map(|r| r * 4), rows_per_image: row };
-            queue.write_texture(TexelCopyTextureInfo { mip_level: level, ..t.as_image_copy() }, now, layout, of(side));
-            rest = after;
-        }
-        t.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
-    })
+    [(&all.color, TextureFormat::Rgba8UnormSrgb), (&all.relief, TextureFormat::Rgba8Unorm)]
+        .map(|(bytes, format)| layer(d, queue, [all.side.max(1), all.count.max(1)], bytes, format))
+}
+
+/// So many squares of this size, first all at their full size, and then half as large, down to one pixel.
+fn layer(d: &Device, queue: &Queue, [side, count]: [usize; 2], bytes: &[u8], format: TextureFormat) -> TextureView {
+    let of = |side: usize| Extent3d { width: side as u32, height: side as u32, depth_or_array_layers: count as u32 };
+    let t = d.create_texture(&TextureDescriptor {
+        label: None,
+        size: of(side),
+        mip_level_count: side.ilog2() + 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut rest = bytes;
+    for level in 0..t.mip_level_count() {
+        let side = side >> level;
+        let Some((now, after)) = rest.split_at_checked(side * side * 4 * count) else { break };
+        let row = Some(side as u32);
+        let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: row.map(|r| r * 4), rows_per_image: row };
+        queue.write_texture(TexelCopyTextureInfo { mip_level: level, ..t.as_image_copy() }, now, layout, of(side));
+        rest = after;
+    }
+    t.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
+}
+
+/// What `rect_fs` needs: the letters, and the pictures of the HUD.
+fn flat(d: &Device, queue: &Queue, pipe: &RenderPipeline, game: &Game) -> BindGroup {
+    let (font, icons) = (game.letters(), Layers::icons(&game.icons));
+    let wide = font.texels.len() / font.high;
+    let letters = texture(
+        d,
+        (wide as u32, font.high as u32),
+        TextureFormat::R8Unorm,
+        1,
+        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+    );
+    let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(wide as u32), rows_per_image: None };
+    queue.write_texture(letters.as_image_copy(), &font.texels, layout, letters.size());
+    let linear = FilterMode::Linear;
+    let soft = SamplerDescriptor {
+        mag_filter: linear,
+        min_filter: linear,
+        mipmap_filter: MipmapFilterMode::Linear,
+        ..Default::default()
+    };
+    let pictures = layer(d, queue, [icons.side, icons.count], &icons.color, TextureFormat::Rgba8Unorm);
+    group(
+        d,
+        pipe,
+        &[
+            (0, BindingResource::TextureView(&letters.create_view(&Default::default()))),
+            (1, BindingResource::Sampler(&d.create_sampler(&soft))),
+            (7, BindingResource::TextureView(&pictures)),
+        ],
+    )
 }
 
 /// Puts the light that bounces on the graphics card.
@@ -344,12 +380,12 @@ impl Renderer {
             attributes: &vertex_attr_array![9 => Uint8x4, 10 => Unorm8x4],
         };
         let rect = VertexBufferLayout {
-            array_stride: 48,
+            array_stride: 80,
             step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4],
+            attributes: &vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4],
         };
         let solid = [Some(corner), Some(thing), Some(hold)];
-        let flat = [Some(rect)];
+        let boxes = [Some(rect)];
         let make = |vs: &str,
                     fs: Option<&str>,
                     format: TextureFormat,
@@ -410,7 +446,7 @@ impl Renderer {
         let blur_pipe = make("screen_vs", Some("blur_fs"), LIGHT, &[], None, None);
         let final_pipe = make("screen_vs", Some("final_fs"), PICTURE, &[], None, None);
         let film_pipe = make("screen_vs", Some("film_fs"), PICTURE, &[], None, None);
-        let rect_pipe = make("rect_vs", Some("rect_fs"), PICTURE, &flat, None, Some(BlendState::ALPHA_BLENDING));
+        let rect_pipe = make("rect_vs", Some("rect_fs"), PICTURE, &boxes, None, Some(BlendState::ALPHA_BLENDING));
         let copy_pipe = make("screen_vs", Some("copy_fs"), screen, &[], None, None);
 
         let globals = buffer(&device, size_of::<Globals>(), BufferUsages::UNIFORM);
@@ -434,6 +470,7 @@ impl Renderer {
         let ground = ground(&device, &queue, &Maps::default());
         let masks = masks(&device, &queue, &Masks::default());
         let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe];
+        let flat = flat(&device, &queue, &rect_pipe, game);
         let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &faces, &ground[0]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
@@ -479,6 +516,7 @@ impl Renderer {
             film_pipe,
             rect_pipe,
             copy_pipe,
+            flat,
             shadow_groups,
         };
         r.load(game);
@@ -501,6 +539,7 @@ impl Renderer {
         self.shapes = Shapes::new(game);
         // They are on the graphics card then, and need no more room here.
         self.layers = layers(&self.device, &self.queue, &std::mem::take(&mut self.shapes.layers));
+        self.flat = flat(&self.device, &self.queue, &self.rect_pipe, game);
         self.canvas = None;
         self.shadow = shadow(&self.device, game);
         // The same level can look different now.
@@ -664,8 +703,8 @@ impl Renderer {
             let size = Extent3d { width: CELLS.0, height: p.cells.len() as u32 / CELLS.0, depth_or_array_layers: 1 };
             self.queue.write_texture(self.cells.as_image_copy(), p.cells.as_flattened(), layout, size);
         }
-        if self.rects.size() < p.rects.len() as u64 * 48 {
-            self.rects = buffer(&self.device, p.rects.len() * 96, BufferUsages::VERTEX);
+        if self.rects.size() < p.rects.len() as u64 * 80 {
+            self.rects = buffer(&self.device, p.rects.len() * 160, BufferUsages::VERTEX);
         }
         self.queue.write_buffer(&self.rects, 0, bytemuck::cast_slice(&p.rects));
 
@@ -763,6 +802,7 @@ impl Renderer {
                 ..Default::default()
             });
             pass.set_pipeline(&self.rect_pipe);
+            pass.set_bind_group(0, &self.flat, &[]);
             pass.set_vertex_buffer(0, self.rects.slice(..));
             pass.draw(0..4, 0..p.rects.len() as u32);
         }

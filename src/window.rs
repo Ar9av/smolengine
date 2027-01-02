@@ -4,8 +4,9 @@ use crate::audio::{Mixer, load};
 use crate::describe::stopped;
 use crate::edit::Editor;
 use crate::live::Live;
+use crate::live::Touch;
 use crate::picture::thing_at;
-use crate::render::{Extra, Renderer, button_at, instance, open};
+use crate::render::{Extra, Renderer, instance, open};
 use crate::sim::{Event, What, World};
 use crate::speaker;
 use crate::world::{Game, plain};
@@ -28,13 +29,13 @@ pub type Texts = (String, String, String);
 /// Gives them, or why they cannot be read.
 pub type Load = Box<dyn Fn() -> Result<Texts, Vec<String>>>;
 
-pub type Keep = Box<dyn Fn(&str)>;
+pub type Keep = Box<dyn Fn(&str, bool)>;
 
 /// Writes game.json.
 pub type Write = Box<dyn Fn(&str) -> Result<(), String>>;
 
 /// Opens the game in a window and returns when it is closed. With `load`, it takes over changed files.
-/// `keep` is given what the player has reached, whenever that changes. With `write`, F2 lets one change the level.
+/// `keep` is given what the player has reached, whenever that changes, and the keys of their own, with a yes. With `write`, F2 lets one change the level.
 pub fn run(live: Live, load: Option<Load>, keep: Option<Keep>, write: Option<Write>) -> Result<(), Vec<String>> {
     let mut app = App::new(live, load, keep, write)?;
     app.load_sounds();
@@ -97,6 +98,8 @@ struct App {
     live: Live,
     load: Option<Load>,
     keep: Option<Keep>,
+    /// The keys that were kept last.
+    keys: String,
     write: Option<Write>,
     /// The level is being changed, and the game stands still.
     editor: Option<Editor>,
@@ -199,6 +202,7 @@ impl App {
         let now = Instant::now();
         Ok(Self {
             left: String::new(),
+            keys: live.own_keys(),
             live,
             load,
             keep,
@@ -354,8 +358,14 @@ impl App {
 
     /// Takes over the files if they changed.
     fn keep(&mut self) {
-        if let (Some(keep), Some(saved)) = (&self.keep, self.live.saved()) {
-            keep(&saved);
+        let Some(keep) = &self.keep else { return };
+        if let Some(saved) = self.live.saved() {
+            keep(&saved, false);
+        }
+        let keys = self.live.own_keys();
+        if keys != self.keys {
+            keep(&keys, true);
+            self.keys = keys;
         }
     }
 
@@ -477,6 +487,7 @@ impl App {
         let shown = self.screen.as_mut().is_some_and(|s| match &self.editor {
             Some(e) => s.draw(&e.game, &e.world, || Extra { labels, edit: Some(e.view()), ..Extra::default() }, new),
             None => {
+                let (hands, pause) = live.hands();
                 let extra = || Extra {
                     labels,
                     alarm: live.alarm(),
@@ -485,7 +496,8 @@ impl App {
                     note: live.note.clone(),
                     player: live.player(),
                     look: live.looked(),
-                    chosen: live.chosen(),
+                    hands,
+                    pause,
                     caption,
                     marked,
                     ..Extra::default()
@@ -551,20 +563,28 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = (position.x as f32, position.y as f32);
                 if let Some(s) = &self.screen {
-                    self.live.point(self.mouse, (s.config.width, s.config.height));
+                    let size = (s.config.width, s.config.height);
+                    self.live.point(self.mouse, size);
+                    self.live.finger(0, Touch::Move, self.mouse, size);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 3.0,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / -12.0,
+                };
+                if let Some(s) = &self.screen {
+                    self.live.wheel(lines, self.mouse, (s.config.width, s.config.height));
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Right, .. } => {
                 self.live.key("MouseRight", state == ElementState::Pressed);
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
-                let down = self.screen.as_ref().filter(|_| state == ElementState::Pressed && !self.caught);
-                let hit = down.and_then(|s| {
-                    let size = (s.config.width, s.config.height);
-                    button_at(&self.live.game, &self.live.sim.world(), size, self.mouse)
-                });
-                self.live.click(0, hit);
-                if hit.is_none() {
+                let what = if state == ElementState::Pressed { Touch::Down } else { Touch::Up };
+                let free = self.screen.as_ref().filter(|_| what == Touch::Up || !self.caught);
+                let size = free.map(|s| (s.config.width, s.config.height));
+                if !size.is_some_and(|size| self.live.finger(0, what, self.mouse, size)) {
                     // What ends a pause does not fire.
                     if state == ElementState::Pressed && self.live.paused {
                         self.live.toggle_pause();

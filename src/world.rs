@@ -157,6 +157,8 @@ pub struct Kind {
     /// Whether its light throws shadows.
     pub shadows: bool,
     pub wheels: Option<Wheels>,
+    /// What stands above its things on the screen: one line or box, and all in it.
+    pub label: Vec<Hud>,
     /// The points that it is made of, if it is soft.
     pub soft: Option<Arc<Soft>>,
     /// The movements of its model.
@@ -318,18 +320,171 @@ pub struct Budget {
     pub script: u64,
 }
 
-/// A line on the screen.
+/// How the lines in a box stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Form {
+    /// No box, but a line.
+    #[default]
+    Line,
+    Row,
+    Column,
+    /// In so many columns, or as many as fit with 0.
+    Grid(usize),
+}
+
+/// How wide or high something on the screen is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Long {
+    /// In dots, of which a letter is 7 high.
+    Dots(f32),
+    /// A part of the box that it is in, or of the screen.
+    Part(f32),
+    /// What the others in its row leave.
+    Rest,
+}
+
+/// How a line of the HUD looks where it does not look as usual.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Style {
+    pub wide: Option<Long>,
+    pub high: Option<Long>,
+    /// How far it is moved from its place, to the right and down.
+    pub shift: [Option<Long>; 2],
+    pub fill: Option<[f32; 4]>,
+    pub border: Option<[f32; 4]>,
+    /// The radius of its corners, the space between its edge and what is in it, and that between the lines in it, all in dots.
+    pub round: Option<f32>,
+    pub pad: Option<f32>,
+    pub gap: Option<f32>,
+    /// How much cannot be seen.
+    pub clear: f32,
+    /// How high its large letters are, in dots.
+    pub letters: Option<f32>,
+    /// 0 is at the left, 1 at the right.
+    pub align: Option<f32>,
+    /// It grows for a moment when its text or its bar changes.
+    pub pops: bool,
+    /// So many seconds after such a change it is gone.
+    pub fades: f32,
+}
+
+/// What a line of the HUD lets a player change: a field of the game, and which values it can get.
 #[derive(Clone, Debug)]
+pub struct Sets {
+    pub field: usize,
+    pub how: How,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum How {
+    /// From here to there, in such steps.
+    Slide([f64; 3]),
+    Switch,
+    /// One of these, or its number if the field holds one.
+    Choice(Vec<String>),
+    /// The number of a line of the list in this field.
+    Pick(usize),
+}
+
+impl Sets {
+    /// How many values there are to choose from.
+    pub fn many(&self, values: &[Value]) -> u32 {
+        match &self.how {
+            How::Slide([from, to, step]) => ((to - from) / step + 1e-6) as u32 + 1,
+            How::Switch => 2,
+            How::Choice(all) => all.len() as u32,
+            How::Pick(list) => {
+                if let Value::List(all) = &values[*list] {
+                    all.len() as u32
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    /// Which of them the field has now, or the closest one.
+    pub fn now(&self, values: &[Value]) -> u32 {
+        let number = match &values[self.field] {
+            Value::Bool(b) => f64::from(u8::from(*b)),
+            Value::Int(n) => *n as f64,
+            Value::Float(n) => *n,
+            Value::Text(t) => {
+                if let How::Choice(all) = &self.how {
+                    all.iter().position(|c| c == t).unwrap_or(0) as f64
+                } else {
+                    0.0
+                }
+            }
+            _ => 0.0,
+        };
+        let n = if let How::Slide([from, _, step]) = self.how { ((number - from) / step).round() } else { number };
+        (n.max(0.0) as u32).min(self.many(values).saturating_sub(1))
+    }
+
+    /// The value with this number. None: there is none, because it comes from another computer, or the list got shorter.
+    pub fn value(&self, n: u32, values: &[Value]) -> Option<Value> {
+        let old = &values[self.field];
+        (n < self.many(values)).then(|| match &self.how {
+            How::Slide([from, _, step]) => {
+                // So that it is 0.3, and not 0.30000000000000004.
+                let v = ((from + step * f64::from(n)) * 1e6).round() / 1e6;
+                if v.fract() == 0.0 { Value::Int(v as i64).like(old) } else { Value::Float(v) }
+            }
+            How::Switch => Value::Bool(n == 1),
+            How::Choice(all) if matches!(old, Value::Text(_)) => Value::Text(all[n as usize].clone()),
+            How::Choice(_) | How::Pick(_) => Value::Int(n.into()).like(old),
+        })
+    }
+}
+
+/// A picture on the screen.
+#[derive(Clone, Debug)]
+pub enum Shown {
+    /// Its place in `Game::icons`.
+    One(usize),
+    /// A text with { } that gives its name in `Game::pictures`.
+    Named(String),
+}
+
+/// How everything on the screen looks that does not say it itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Theme {
+    /// Letters for games that look real.
+    pub smooth: bool,
+    pub color: u32,
+    /// Of what has the light, sliders and switches.
+    pub light: Option<[f32; 4]>,
+    pub fill: Option<[f32; 4]>,
+    pub border: Option<[f32; 4]>,
+    pub round: Option<f32>,
+}
+
+/// A line on the screen, or a box with others in it.
+#[derive(Clone, Debug, Default)]
 pub struct Hud {
     pub text: String,
     pub at: String,
+    pub form: Form,
+    /// Where the lines in it are in the same list.
+    pub inside: Vec<usize>,
+    /// It is in another one.
+    pub within: bool,
+    pub style: Style,
+    pub sets: Option<Sets>,
+    /// Of the list in `each` only the value with the number in this field.
+    pub only: Option<usize>,
+    /// Above a thing that is further away from what the camera looks at, it is not there.
+    pub far: f32,
+    /// It is only there while this field is not 0, false or empty.
+    pub when: Option<usize>,
     /// A game field drawn as a bar, and the value at which it is full.
     pub bar: Option<(usize, f32)>,
     /// A control that a click on this presses.
     pub button: Option<usize>,
     pub color: u32,
     /// A picture before the text, and how high it is in dots.
-    pub picture: Option<(Arc<Icon>, f32)>,
+    pub picture: Option<(Shown, f32)>,
     /// The game field with a list that has one line for each of its values.
     pub each: Option<usize>,
     /// The menu that must be open.
@@ -380,9 +535,14 @@ pub struct Game {
     /// For each level what grows on hills that are too wide to hold all of it.
     pub sown: Vec<Vec<Sown>>,
     pub first: usize,
+    /// Also the lines in boxes, each after its box.
     pub hud: Vec<Hud>,
     /// The names of the menus that lines of the HUD are in.
     pub menus: Vec<String>,
+    /// The pictures on the screen, and the names of some of them.
+    pub icons: Vec<Icon>,
+    pub pictures: BTreeMap<String, usize>,
+    pub theme: Theme,
     /// The words when the game is won, and when it is lost.
     pub end: [String; 2],
     /// What `check` says about the levels.
@@ -393,6 +553,27 @@ pub struct Game {
     pub rules: String,
     /// Whether the rules ask where a player points.
     pub aims: bool,
+}
+
+/// Whether a control can have this key.
+pub fn is_key(name: &str) -> bool {
+    let single = name.len() == 1 && name.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    single || NAMED_KEYS.contains(&name)
+}
+
+/// What is known while the lines of the HUD are read.
+#[derive(Default)]
+struct Screen<'a> {
+    fields: &'a [(String, Value)],
+    controls: &'a [(String, Vec<String>)],
+    all: Vec<Hud>,
+    menus: Vec<String>,
+    icons: Vec<Icon>,
+    pictures: BTreeMap<String, usize>,
+    /// These stand above a thing, where nobody presses anything.
+    label: bool,
+    /// Of texts that do not say it.
+    color: u32,
 }
 
 /// What every thing has, on top of its declared fields.
@@ -489,6 +670,30 @@ impl Game {
     pub fn maps(&self) -> bool {
         let mut fields = self.kinds.iter().flat_map(|k| &k.fields).chain(&self.fields);
         !self.tables.is_empty() || fields.any(|f| matches!(f.1, Value::Map(_)))
+    }
+
+    pub fn letters(&self) -> &'static crate::text::Letters {
+        crate::text::letters(self.theme.smooth)
+    }
+
+    /// Which line of the HUD sets this field, and which of its values this text is. For a list, the lines count from 0.
+    pub fn setting(&self, name: &str, to: &str) -> Result<(usize, u32), String> {
+        let names = || self.hud.iter().filter_map(|h| h.sets.as_ref()).map(|s| self.fields[s.field].0.as_str());
+        let found =
+            self.hud.iter().enumerate().find_map(|(i, h)| Some((i, h.sets.as_ref().filter(|s| self.fields[s.field].0 == name)?)));
+        let Some((line, sets)) = found else {
+            return Err(unknown("slider, switch, choice or \"pick\"", name, names()));
+        };
+        let n = match &sets.how {
+            How::Slide([from, to_, step]) => {
+                let v = to.parse::<f64>().ok().filter(|v| (*from..=*to_).contains(v));
+                v.map(|v| ((v - from) / step).round() as u32).ok_or(format!("a number from {from} to {to_}"))
+            }
+            How::Switch => ["false", "true"].iter().position(|t| *t == to).map(|n| n as u32).ok_or("true or false".to_string()),
+            How::Choice(all) => all.iter().position(|t| t == to).map(|n| n as u32).ok_or(format!("one of {}", all.join(", "))),
+            How::Pick(_) => to.parse().map_err(|_| "the number of a line of the list, from 0".to_string()),
+        };
+        n.map(|n| (line, n)).map_err(|needs| format!("{name} needs {needs}, not \"{to}\""))
     }
 
     /// Whether a control has this key.
@@ -1266,7 +1471,9 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 17] = [
+        const KNOWN: [&str; 19] = [
+            "pictures",
+            "theme",
             "materials",
             "smolengine",
             "name",
@@ -1315,6 +1522,15 @@ impl Reader {
                 }
             }
             controls.push((action.to_string(), keys));
+        }
+        // Two of them are pressed at once then. A game can want that, so it is only said.
+        let named = || controls.iter().enumerate().flat_map(|(i, c)| c.1.iter().map(move |k| (i, k)));
+        for (i, key) in named() {
+            if let Some((first, _)) = named().find(|(j, k)| *j < i && *k == key) {
+                let pad = if key.starts_with("Pad") { ": a gamepad then uses another button for the second one" } else { "" };
+                let (a, b): (&(String, _), &(String, _)) = (&controls[first], &controls[i]);
+                self.notes.push(format!("controls: {} and {} have the same key {key}{pad}", a.0, b.0));
+            }
         }
 
         let fields = self.fields("game", get("game"), &["won", "lost"]);
@@ -1485,83 +1701,27 @@ impl Reader {
             self.say("levels", "a game needs at least one level");
         }
 
-        let (mut hud, mut menus, mut icons) = (Vec::new(), Vec::new(), Vec::<Arc<Icon>>::new());
+        let theme = self.theme(get("theme"), look.real);
+        let mut screen = Screen { fields: &fields, controls: &controls, color: theme.color, ..Screen::default() };
+        for (name, v) in self.object("pictures", get("pictures"), &[]) {
+            let at = format!("pictures.{name}");
+            self.short(&at, name);
+            if let Some(i) = self.icon(&at, v, load, &mut screen) {
+                screen.pictures.insert(name.to_string(), i);
+            }
+        }
         for (i, v) in self.list("hud", get("hud")).iter().enumerate() {
-            let at = format!("hud[{i}]");
-            self.object(&at, Some(v), &["text", "at", "bar", "of", "button", "color", "picture", "size", "each", "menu"]);
-            let bar = v.get("bar").and_then(|b| {
-                let name = self.text(&format!("{at}.bar"), Some(b));
-                let found = fields.iter().position(|f| f.0 == name && matches!(f.1, Value::Int(_) | Value::Float(_)));
-                if found.is_none() {
-                    self.say(
-                        &format!("{at}.bar"),
-                        unknown("game field with a number", name, fields.iter().map(|f| f.0.as_str())),
-                    );
-                }
-                Some((found?, self.number(&format!("{at}.of"), v.get("of"), 1.0, 0.001, 1e9)))
-            });
-            let button = v.get("button").and_then(|b| {
-                let name = self.text(&format!("{at}.button"), Some(b));
-                let found = controls.iter().position(|c| c.0 == name);
-                if found.is_none() {
-                    self.say(&format!("{at}.button"), unknown("control", name, controls.iter().map(|c| c.0.as_str())));
-                }
-                found
-            });
-            if bar.is_some() && button.is_some() {
-                self.say(&at, "cannot be a bar and a button at once: make two lines");
-            }
-            let each = v.get("each").and_then(|e| {
-                let name = self.text(&format!("{at}.each"), Some(e));
-                let lists = || fields.iter().filter(|f| matches!(f.1, Value::List(_))).map(|f| f.0.as_str());
-                if !lists().any(|l| l == name) {
-                    self.say(&format!("{at}.each"), unknown("game field with a list", name, lists()));
-                }
-                fields.iter().position(|f| f.0 == name)
-            });
-            if each.is_some() && button.is_some() {
-                self.say(&at, "cannot be a list and a button at once: a button presses one control");
-            }
-            let menu = v.get("menu").map(|m| {
-                let name = self.text(&format!("{at}.menu"), Some(m));
-                self.short(&format!("{at}.menu"), name);
-                if name.is_empty() || v.get("at").is_some() {
-                    self.say(&at, "needs the name of a menu, and then no \"at\": a menu is in the middle");
-                }
-                menus.iter().position(|m| m == name).unwrap_or_else(|| {
-                    menus.push(name.to_string());
-                    menus.len() - 1
-                })
-            });
-            let picture = v.get("picture").and_then(|p| {
-                let size = self.number(&format!("{at}.size"), v.get("size"), 10.0, 4.0, 200.0);
-                let at = format!("{at}.picture");
-                let path = self.text(&at, Some(p));
-                let known = icons.iter().find(|i| i.path == path).cloned();
-                if known.is_none() && icons.len() == MOST_ICONS {
-                    self.say(&at, format!("the HUD can have up to {MOST_ICONS} different pictures"));
-                    return None;
-                }
-                let icon = known.or_else(|| {
-                    let new = Icon::new(path, &self.file(&at, path, load)?);
-                    new.map_err(|e| self.say(&at, format!("{path}: {e}"))).ok().map(Arc::new)
-                })?;
-                icons.push(icon.clone());
-                icons.dedup_by(|a, b| a.path == b.path);
-                Some((icon, size))
-            });
-            let text = match v.get("text") {
-                None if bar.is_some() || picture.is_some() => "",
-                Some(t) if picture.is_some() && t == "" => "",
-                text => self.text(&format!("{at}.text"), text),
-            };
-            // What stands for a value of the list is no field.
-            self.shown(&format!("{at}.text"), &if each.is_some() { text.replace("{each}", "") } else { text.into() }, &fields);
-            let color = self.color(&format!("{at}.color"), v.get("color")).unwrap_or(0xffffff);
-            self.one_of(&format!("{at}.at"), "place", v.get("at"), &ANCHORS);
-            let usual = if menu.is_some() { "menu" } else { "top left" };
-            let at = v.get("at").and_then(Json::as_str).unwrap_or(usual).to_string();
-            hud.push(Hud { text: text.to_string(), at, bar, button, color, picture, each, menu });
+            self.line(&format!("hud[{i}]"), v, load, &mut screen, None, 0);
+        }
+        let Screen { all: hud, menus, .. } = screen;
+        // Above things, the names in { } are first those of their own fields.
+        let (mut icons, pictures) = (screen.icons, screen.pictures);
+        for (i, (name, v)) in members.iter().enumerate().filter_map(|(i, m)| Some((i, (m.0, m.1.get("label")?)))) {
+            let all: Fields = kinds[i].fields.iter().chain(&fields).cloned().collect();
+            let pictures = pictures.clone();
+            let mut above = Screen { fields: &all, icons, pictures, label: true, color: theme.color, ..Screen::default() };
+            self.line(&format!("kinds.{name}.label"), v, load, &mut above, None, 0);
+            (kinds[i].label, icons) = (above.all, above.icons);
         }
         self.object("end", get("end"), &["won", "lost"]);
         let end = [("won", "You won"), ("lost", "You lost")].map(|(key, usual)| {
@@ -1592,6 +1752,9 @@ impl Reader {
             first,
             hud,
             menus,
+            icons,
+            pictures,
+            theme,
             end,
             notes: std::mem::take(&mut self.notes),
             pages: self.pages,
@@ -1600,8 +1763,317 @@ impl Reader {
         }
     }
 
+    /// A color like "#102030", or "#10203080", which one can see through.
+    fn shade(&mut self, at: &str, v: Option<&Json>) -> Option<[f32; 4]> {
+        let text = v?.as_str().unwrap_or_default();
+        let (color, clear) = text.split_at_checked(7).unwrap_or((text, ""));
+        let solid = if clear.is_empty() { Some(255) } else { u8::from_str_radix(clear, 16).ok().filter(|_| clear.len() == 2) };
+        let found = hex(color).zip(solid).map(|(c, s)| [c >> 16, c >> 8, c, s.into()].map(|n| (n & 255) as f32 / 255.0));
+        if found.is_none() {
+            self.say(at, "must be a color like \"#ff8a3d\", or with two more digits for how solid it is, like \"#ff8a3d80\"");
+        }
+        found
+    }
+
+    /// How wide or high something is on the screen, or how far it is moved.
+    fn long(&mut self, at: &str, v: Option<&Json>, from: f32) -> Option<Long> {
+        let v = v?;
+        let part = v.as_str().and_then(|t| t.strip_suffix('%')?.parse::<f32>().ok()).map(|n| n / 100.0);
+        let found = match v.as_f64() {
+            Some(n) => Some(Long::Dots(n as f32)).filter(|_| (from * 2000.0..=2000.0).contains(&(n as f32))),
+            None if v == "rest" && from >= 0.0 => Some(Long::Rest),
+            None => part.filter(|p| (from..=1.0).contains(p)).map(Long::Part),
+        };
+        if found.is_none() {
+            let rest = if from < 0.0 { "" } else { ", or \"rest\" for what the others in its row leave" };
+            self.say(at, format!("must be a number of dots, where a letter is 7 high, or a part like \"40%\"{rest}"));
+        }
+        found
+    }
+
+    fn theme(&mut self, v: Option<&Json>, real: bool) -> Theme {
+        self.object("theme", v, &["font", "color", "light", "fill", "border", "round"]);
+        let get = |key: &str| v.and_then(|v| v.get(key));
+        self.one_of("theme.font", "font", get("font"), &["smooth", "dots"]);
+        Theme {
+            smooth: get("font").map_or(real, |f| f == "smooth"),
+            color: self.color("theme.color", get("color")).unwrap_or(0xffffff),
+            light: self.shade("theme.light", get("light")),
+            fill: self.shade("theme.fill", get("fill")),
+            border: self.shade("theme.border", get("border")),
+            round: get("round").map(|r| self.number("theme.round", Some(r), 4.0, 0.0, 100.0)),
+        }
+    }
+
+    /// A picture for the screen. Each is read only once.
+    fn icon(&mut self, at: &str, v: &Json, load: Load, screen: &mut Screen) -> Option<usize> {
+        let path = self.text(at, Some(v));
+        if let Some(known) = screen.icons.iter().position(|i| i.path == path) {
+            return Some(known);
+        }
+        if screen.icons.len() == MOST_ICONS {
+            self.say(at, format!("the HUD can have up to {MOST_ICONS} different pictures"));
+            return None;
+        }
+        let new = Icon::new(path, &self.file(at, path, load)?).map_err(|e| self.say(at, format!("{path}: {e}"))).ok()?;
+        screen.icons.push(new);
+        Some(screen.icons.len() - 1)
+    }
+
+    /// A line of the HUD, or a box with all that is in it. `menu` is that of the box around it.
+    fn line(&mut self, at: &str, v: &Json, load: Load, screen: &mut Screen, menu: Option<usize>, deep: usize) {
+        const KNOWN: [&str; 34] = [
+            "text", "at", "bar", "of", "button", "color", "picture", "size", "each", "menu", "row", "column", "grid", "columns",
+            "wide", "high", "move", "fill", "border", "round", "pad", "gap", "opacity", "letters", "align", "pops", "fades",
+            "slider", "switch", "choice", "pick", "only", "when", "far",
+        ];
+        const MORE: [&str; 4] = ["from", "to", "step", "among"];
+        if screen.all.len() >= MOST_LINES {
+            self.say(at, format!("the HUD can have up to {MOST_LINES} lines and boxes"));
+            return;
+        }
+        let known: Vec<&str> = KNOWN.into_iter().chain(MORE).filter(|k| *k != "far" || (screen.label && deep == 0)).collect();
+        self.object(at, Some(v), &known);
+        let fields = screen.fields;
+        let say = |key: &str| format!("{at}.{key}");
+        let mut field = |key: &str, what: &str, fits: fn(&Value) -> bool| {
+            let name = self.text(&say(key), Some(v.get(key)?));
+            let fits = || fields.iter().filter(|f| fits(&f.1)).map(|f| f.0.as_str());
+            if !fits().any(|f| f == name) {
+                // What exists but holds something else is still the closest name.
+                self.say(&say(key), unknown(&format!("game field with {what}"), name, fits()));
+                return None;
+            }
+            fields.iter().position(|f| f.0 == name)
+        };
+        let number = |v: &Value| matches!(v, Value::Int(_) | Value::Float(_));
+        let bar = field("bar", "a number", number);
+        let each = field("each", "a list", |v| matches!(v, Value::List(_)));
+        let slider = field("slider", "a number", number);
+        let switch = field("switch", "true or false", |v| matches!(v, Value::Bool(_)));
+        let choice = field("choice", "text or a number", |v| matches!(v, Value::Int(_) | Value::Float(_) | Value::Text(_)));
+        let pick = field("pick", "a number", number);
+        let only = field("only", "a number", number);
+        let when = v.get("when").and_then(|w| {
+            let name = self.text(&say("when"), Some(w));
+            let found = fields.iter().position(|f| f.0 == name);
+            if found.is_none() {
+                self.say(&say("when"), unknown("game field", name, fields.iter().map(|f| f.0.as_str())));
+            }
+            found
+        });
+        let bar = bar.map(|b| (b, self.number(&say("of"), v.get("of"), 1.0, 0.001, 1e9)));
+        let button = v.get("button").and_then(|b| {
+            let name = self.text(&say("button"), Some(b));
+            let found = screen.controls.iter().position(|c| c.0 == name);
+            if found.is_none() {
+                self.say(&say("button"), unknown("control", name, screen.controls.iter().map(|c| c.0.as_str())));
+            }
+            found
+        });
+        let does = ["bar", "button", "slider", "switch", "choice"].map(|k| (k, v.get(k).is_some()));
+        let does: Vec<&str> = does.into_iter().filter(|d| d.1).map(|d| d.0).collect();
+        if let [a, b, ..] = does[..] {
+            self.say(at, format!("cannot be a {a} and a {b} at once: make two lines"));
+        }
+        let plain = each.is_some() && v.get("pick").is_none() && v.get("only").is_none();
+        if plain && button.is_some() {
+            self.say(
+                at,
+                "cannot be a list and a button at once: a button presses one control. With \"pick\": \"<a game field with a \
+                 number>\" the rules can read which line it was",
+            );
+        }
+        if each.is_none() && (v.get("pick").is_some() || v.get("only").is_some()) {
+            self.say(at, "\"pick\" and \"only\" need \"each\" with the name of a list");
+        }
+        if each.is_some() && !does.iter().all(|d| ["button", "bar"].contains(d)) {
+            self.say(at, "a list can have buttons, but no sliders, switches and choices, as each belongs to one field");
+        }
+        if screen.label && (button.is_some() || !does.iter().all(|d| *d == "bar") || pick.is_some() || v.get("menu").is_some()) {
+            self.say(at, "stands above a thing, where nobody can press it: only texts, pictures, bars and boxes");
+        }
+        let how = if let Some(field) = slider {
+            let (from, to) =
+                (self.number(&say("from"), v.get("from"), 0.0, -1e6, 1e6), self.number(&say("to"), v.get("to"), 1.0, -1e6, 1e6));
+            let usual = if to - from > 1.0 { 1.0 } else { 0.1 };
+            let step = self.number(&say("step"), v.get("step"), usual, 0.001, 1e6);
+            if from >= to || (to - from) / step > 1000.0 {
+                self.say(at, "a slider needs \"from\" below \"to\", and a \"step\" that is at least a thousandth of the way");
+            }
+            // As they are written, and not as the closest of the fewer numbers that `f32` has.
+            let whole = |n: f32| (f64::from(n) * 1e4).round() / 1e4;
+            Some((field, How::Slide([whole(from), whole(to.max(from)), whole(step).max(0.001)])))
+        } else if let Some(field) = switch {
+            Some((field, How::Switch))
+        } else if let Some(field) = choice {
+            let all: Vec<String> =
+                self.list(&say("among"), v.get("among")).iter().map(|t| self.text(&say("among"), Some(t)).to_string()).collect();
+            if !(2..=100).contains(&all.len()) {
+                self.say(at, "a choice needs \"among\": [\"easy\", \"hard\"], with 2 to 100 texts");
+            }
+            if let Value::Text(t) = &fields[field].1
+                && !all.contains(t)
+            {
+                self.say(
+                    &say("choice"),
+                    unknown(&format!("choice in the field {}", fields[field].0), t, all.iter().map(String::as_str)),
+                );
+            }
+            Some((field, How::Choice(all)))
+        } else {
+            pick.zip(each).map(|(field, list)| (field, How::Pick(list)))
+        };
+        for k in MORE.into_iter().filter(|k| v.get(k).is_some()) {
+            let (needs, there) = if k == "among" { ("choice", choice.is_some()) } else { ("slider", slider.is_some()) };
+            if !there && v.get(needs).is_none() {
+                self.say(&say(k), format!("is only for a \"{needs}\""));
+            }
+        }
+        let menu = match v.get("menu") {
+            Some(_) if deep > 0 => {
+                self.say(at, "the \"menu\" belongs to the box around it");
+                menu
+            }
+            Some(m) => {
+                let name = self.text(&say("menu"), Some(m));
+                self.short(&say("menu"), name);
+                let boxed = ["row", "column", "grid"].iter().any(|k| v.get(k).is_some());
+                if name.is_empty() || (v.get("at").is_some() && !boxed) {
+                    self.say(at, "needs the name of a menu, and then no \"at\": a menu is in the middle, and only boxes can stand elsewhere");
+                }
+                Some(screen.menus.iter().position(|m| m == name).unwrap_or_else(|| {
+                    screen.menus.push(name.to_string());
+                    screen.menus.len() - 1
+                }))
+            }
+            None => menu,
+        };
+        let picture = v.get("picture").and_then(|p| {
+            let size = self.number(&say("size"), v.get("size"), 10.0, 4.0, 200.0);
+            let at = say("picture");
+            let path = self.text(&at, Some(p));
+            if path.contains('{') {
+                if screen.pictures.is_empty() {
+                    self.say(
+                        &at,
+                        "gives the name of a picture, so name some: \"pictures\": { \"rope\": \"assets/rope.png\" } in game.json",
+                    );
+                }
+                self.names(&at, path, fields, each.is_some() || deep > 0);
+                return Some((Shown::Named(path.to_string()), size));
+            }
+            let known = screen.pictures.get(path).copied();
+            Some((Shown::One(known.or_else(|| self.icon(&at, p, load, screen))?), size))
+        });
+        let forms = ["row", "column", "grid"].map(|k| v.get(k).map(|all| (k, all)));
+        let text = match v.get("text") {
+            None if bar.is_some()
+                || picture.is_some()
+                || slider.is_some()
+                || choice.is_some()
+                || forms.iter().any(Option::is_some) =>
+            {
+                ""
+            }
+            Some(t) if picture.is_some() && t == "" => "",
+            text => self.text(&say("text"), text),
+        };
+        self.short(&say("text"), text);
+        self.names(&say("text"), text, fields, each.is_some() || deep > 0);
+        let color = self.color(&say("color"), v.get("color")).unwrap_or(screen.color);
+        self.one_of(&say("at"), "place", v.get("at"), &ANCHORS);
+        if deep > 0 && v.get("at").is_some() {
+            self.say(&say("at"), "is for what stands on the screen: in a box, lines stand one after the other");
+        }
+        self.one_of(&say("align"), "side", v.get("align"), &["left", "center", "right"]);
+        let usual = if menu.is_some() { "menu" } else { "top left" };
+        let shift = self.list(&say("move"), v.get("move"));
+        if v.get("move").is_some() && shift.len() != 2 {
+            self.say(&say("move"), "must be [right, down], in dots or parts of the screen, like [10, \"-5%\"]");
+        }
+        let shift = [0, 1].map(|i| self.long(&say("move"), shift.get(i), -1.0));
+        let mut some = |key: &str, from: f32, to: f32| v.get(key).map(|n| self.number(&say(key), Some(n), 0.0, from, to));
+        let (round, pad, gap) = (some("round", 0.0, 100.0), some("pad", 0.0, 200.0), some("gap", 0.0, 200.0));
+        let (letters, opacity, fades) = (some("letters", 4.0, 100.0), some("opacity", 0.0, 1.0), some("fades", 0.1, 600.0));
+        let style = Style {
+            wide: self.long(&say("wide"), v.get("wide"), 0.0),
+            high: self.long(&say("high"), v.get("high"), 0.0),
+            shift,
+            fill: self.shade(&say("fill"), v.get("fill")),
+            border: self.shade(&say("border"), v.get("border")),
+            round,
+            pad,
+            gap,
+            clear: 1.0 - opacity.unwrap_or(1.0),
+            letters,
+            align: v.get("align").map(|a| {
+                if a == "left" {
+                    0.0
+                } else if a == "right" {
+                    1.0
+                } else {
+                    0.5
+                }
+            }),
+            pops: self.flag(&say("pops"), v.get("pops")),
+            fades: fades.unwrap_or(0.0),
+        };
+        let form = match forms.iter().position(Option::is_some) {
+            None => Form::Line,
+            Some(0) => Form::Row,
+            Some(1) => Form::Column,
+            Some(_) => Form::Grid(self.number(&say("columns"), v.get("columns"), 0.0, 0.0, 50.0) as usize),
+        };
+        let place = screen.all.len();
+        screen.all.push(Hud {
+            text: text.to_string(),
+            at: v.get("at").and_then(Json::as_str).unwrap_or(usual).to_string(),
+            form,
+            inside: Vec::new(),
+            within: deep > 0,
+            style,
+            sets: how.map(|(field, how)| Sets { field, how }),
+            only,
+            far: self.number(&say("far"), v.get("far"), 20.0, 1.0, 1000.0),
+            when,
+            bar,
+            button,
+            color,
+            picture,
+            each,
+            menu,
+        });
+        let mut forms = forms.into_iter().flatten();
+        let Some((kind, all)) = forms.next() else { return };
+        if forms.next().is_some() {
+            self.say(at, "can be one of \"row\", \"column\" and \"grid\"");
+        }
+        if !does.iter().all(|d| *d == "button") || v.get("picture").is_some() || !text.is_empty() {
+            self.say(at, format!("a {kind} holds lines: put its text, picture or what one can press into one of them"));
+        }
+        if deep == DEEPEST_BOX {
+            self.say(at, format!("boxes can be {DEEPEST_BOX} deep"));
+            return;
+        }
+        for (i, v) in self.list(&say(kind), Some(all)).iter().enumerate() {
+            let next = screen.all.len();
+            self.line(&format!("{at}.{kind}[{i}]"), v, load, screen, menu, deep + 1);
+            if screen.all.len() > next {
+                screen.all[place].inside.push(next);
+            }
+        }
+    }
+
+    /// The names in { } of a text, which are those of fields, or `each` and what is in it.
+    fn names(&mut self, at: &str, text: &str, fields: &[(String, Value)], each: bool) {
+        let of_each = |n: &str| each && (n == "each" || n.starts_with("each."));
+        let rest = holes(text).filter(|n| of_each(n)).fold(text.to_string(), |t, n| t.replace(&format!("{{{n}}}"), ""));
+        self.shown(at, &rest, fields);
+    }
+
     /// A text for the screen, with the names of game fields in { }.
-    fn shown(&mut self, at: &str, text: &str, fields: &Fields) {
+    fn shown(&mut self, at: &str, text: &str, fields: &[(String, Value)]) {
         if text.matches('{').count() != text.matches('}').count() {
             self.say(at, "a { needs a } after the name, like {score}");
         }
@@ -1612,7 +2084,7 @@ impl Reader {
             }
         }
         if let Some(c) = text.chars().find(|c| !crate::text::can_show(*c)) {
-            self.say(at, format!("'{c}' cannot be drawn: use plain English letters, digits and signs"));
+            self.say(at, format!("'{c}' cannot be drawn: use Latin letters, digits and plain signs"));
         }
     }
 
@@ -1706,11 +2178,11 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 40] = [
-            "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
-            "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid",
-            "clips", "heights", "layers",
+        const KNOWN: [&str; 41] = [
+            "label", "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc",
+            "metal", "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass",
+            "fields", "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes",
+            "solid", "clips", "heights", "layers",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1988,6 +2460,7 @@ impl Reader {
                 }),
             },
             wheels: None,
+            label: Vec::new(),
             shape,
             solid,
             model,
@@ -2560,10 +3033,13 @@ fn holes(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Different pictures in the HUD of a game.
-const MOST_ICONS: usize = 32;
+const MOST_ICONS: usize = 100;
+/// Lines and boxes of the HUD, and how deep boxes can be in each other.
+const MOST_LINES: usize = 2000;
+const DEEPEST_BOX: usize = 8;
 
 /// A HUD text with its `{names}` filled in.
-pub fn fill(text: &str, fields: &Fields, values: &[Value]) -> String {
+pub fn fill(text: &str, fields: &[(String, Value)], values: &[Value]) -> String {
     // Once through the text, so that a value with {names} in it stays as it is.
     let (mut out, mut rest) = (String::new(), text);
     while let Some((before, after)) = rest.split_once('{') {

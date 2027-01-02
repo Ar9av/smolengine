@@ -519,7 +519,7 @@ fn a_caption_does_not_cover_the_text_of_the_game() {
     let white = |p: &Picture| p.0.chunks(4).filter(|c| c[..3] == [255, 255, 255]).count();
     let caption = Extra { caption: "      ".into(), ..Extra::default() };
     let (Some(with), Some(without)) = (look(&g, &caption), look(&g, &Extra::default())) else { return };
-    assert!(white(&without) > 100 && white(&with) == white(&without), "{} {}", white(&with), white(&without));
+    assert!(white(&without) > 60 && white(&with) == white(&without), "{} {}", white(&with), white(&without));
 }
 
 #[test]

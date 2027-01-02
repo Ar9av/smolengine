@@ -229,11 +229,11 @@ A `.glb` with movements (bones, or parts that move) stands, walks, runs and jump
 
 ## Text on the screen: `hud`
 
-`{ "text": "{score} / {need}", "at": "top left", "color": "#ffd890" }` with the names of `game` fields in `{ }`. Each stands in its own dark box; an empty text has none. Places: `top left`, `top`, `top right`, `left`, `center`, `right`, `bottom left`, `bottom`, `bottom right`. Texts in the same place go below each other. Long texts are not wrapped: one of the six moments is about 45 letters wide. Plain English letters, digits and signs only.
+`{ "text": "{score} / {need}", "at": "top left", "color": "#ffd890" }` with the names of `game` fields in `{ }`. Each stands in its own dark box; an empty text has none. Places: `top left`, `top`, `top right`, `left`, `center`, `right`, `bottom left`, `bottom`, `bottom right`. Texts in the same place go below each other, and long ones are wrapped. Letters are those of English and of the languages around it (é ü ñ ß ø). `"when": "open"` shows a line only while the `game` field `open` is not false, 0 or empty.
 
 - A bar: `{ "text": "health", "bar": "health", "of": 5, "at": "top right" }` is full when the `game` field `health` is 5, and red when little is left.
 - A button: `{ "text": "Jump", "button": "jump", "at": "bottom right" }`. A click on it holds the control `jump`, so rules, plays and `find` treat it like the key. Phones get a stick and buttons by themselves.
-- A picture: `{ "text": "{hearts}", "picture": "assets/heart.png", "size": 14, "at": "top left" }` stands before the text, or alone. `size` is its height, 10 if you leave it out, where a letter is 7. Corners can be see-through. Draw it small, like 16 x 16: it is drawn with up to 64 x 64 pixels, and coarser, down to 16 x 16, when it has many colors, so photos look like mosaics. Up to 32 different ones.
+- A picture: `{ "text": "{hearts}", "picture": "assets/heart.png", "size": 14, "at": "top left" }` stands before the text, or alone. `size` is its height, 10 if you leave it out, where a letter is 7. Corners can be see-through. Small ones, like 16 x 16, stay sharp, and larger ones are drawn with up to 256 x 256 pixels. Up to 100 different ones.
 - A list: `{ "text": "- {each}", "each": "bag", "at": "right" }` has one line for each value of the `game` field `bag`, up to 20.
 - A menu: lines with `"menu": "shop"` instead of `at` stand in a panel in the middle, but only while it is open. `menu("shop", true)` opens it and stops the game, `menu("shop")` lets the game go on behind it, `menu("")` closes it, and `menu()` is the name of the open one or `""`.
 
@@ -248,7 +248,31 @@ if pressed("leave") { menu(""); }
 ```
 
   While it stops the game, arrows or W and S choose, Enter or Space presses, and so do the mouse, a finger and a gamepad. In a play, `tap buy` does. Each press of one of its buttons lets one tick pass, in which your rules see it; then the game waits again until a rule closes the menu. `tick()` counts on meanwhile, but `after`, `glide` and movements wait. A new level closes it. Every button needs its control in `controls`.
+- Settings: `{ "text": "Music", "slider": "music", "from": 0, "to": 1, "step": 0.1 }`, `{ "text": "Subtitles", "switch": "subtitles" }` and `{ "text": "Level", "choice": "level", "among": ["easy", "hard"] }` let the player change a `game` field: with the mouse, a finger, keys or a gamepad. Rules only read it. In a play `set music 0.5` does it. In a menu no tick passes by that.
 - The end: `win("You kept {wood} logs")` and `lose("why")` show a panel at the top with a title, that text, and how to play again, and in a game for two also when the other one has left. It covers the upper third of the middle, so bring the winner below that first. `"end": { "won": "Good morning", "lost": "Too cold" }` in game.json changes the titles. Do not build your own end screen.
+
+### Boxes
+
+`row`, `column` and `grid` (with `"columns": 4`) hold lines, and other boxes, up to 8 deep. A box stands at a place like a line, or is a menu:
+
+```json
+"pictures": { "rope": "assets/rope.png", "key": "assets/key.png" },
+"hud": [{ "menu": "bag", "wide": "80%", "high": "80%", "column": [
+  { "text": "Bag", "letters": 13 },
+  { "high": "rest", "gap": 10, "row": [
+    { "wide": "50%", "high": "rest", "column": [
+      { "each": "bag", "pick": "chosen", "row": [{ "picture": "{each.icon}", "size": 18 }, { "text": "{each.name}", "wide": "rest" }, { "text": "x{each.count}" }] }] },
+    { "each": "bag", "only": "chosen", "wide": "rest", "pad": 10, "fill": "#ffffff10", "column": [{ "text": "{each.name}", "letters": 10 }, { "text": "{each.text}" }] }] },
+  { "row": [{ "text": "Use", "button": "apply", "wide": "rest" }, { "text": "Close", "button": "close", "wide": "rest" }] }] }]
+```
+
+- `wide` and `high` are dots (a letter is 7 high, and the shorter side of the screen at least 270), a part of the box around it like `"40%"`, or `"rest"`. Without them a thing is as large as what is in it. `"move": [10, "-5%"]` shifts it right and down. Look at it on a phone too: `play … --film a.png --size 400x800`.
+- `fill`, `border` (`"#rrggbb"`, or with two more digits for how much covers what is behind), `round`, `pad` (space inside), `gap` (between the lines), `opacity`, `letters` (their height) and `"align": "center"` work on lines and on boxes.
+- `"each": "bag"` makes one of it for each value of a list, and `{each.name}` is a part of a value that is a map. With `"pick": "chosen"` the player chooses one, and the `game` field `chosen` says which, counted from 0: `g.bag[g.chosen]`. `"only": "chosen"` shows just that one.
+- A list that is too long for its box scrolls, by wheel, finger, keys and gamepad.
+- `"pops": true` lets a line grow for a moment when its text or bar changes, and `"fades": 2` hides it 2 seconds after that.
+- `"theme": { "font": "smooth", "color": "#ffffff", "light": "#e8843c", "fill": "#101820d0", "border": "#ffffff30", "round": 6 }` in game.json is the look of all of them. `light` is for what is chosen. The font is `smooth` with `"style": "real"`, and `dots` without.
+- Above a thing: `"label": { "text": "{name}", "bar": "life", "of": 50, "far": 20 }` in a kind, with the fields of that thing, or a box. It is seen up to `far` away, 40 at once, and not while a menu stops the game.
 
 ## Limits
 

@@ -2,13 +2,14 @@
 
 use crate::aim::{Aim, STEEPEST, ahead};
 use crate::audio::{Voice, heard};
+use crate::hud::{self, Hands, Hit, Line, Scene, Spot};
 use crate::link::Next;
-use crate::picture::{choices, pointed};
-use crate::play::{Keys, TICKS_PER_SECOND};
+use crate::picture::pointed;
+use crate::play::{FULL, Keys, TICKS_PER_SECOND};
 use crate::saved;
 use crate::sim::{Event, Sim};
-use crate::world::{Game, View, unknown};
-use std::collections::BTreeSet;
+use crate::world::{Form, Game, How, Hud, Long, Style, View, is_key, unknown};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// After a pause longer than this, such as a moved window, the game goes on instead of catching up.
@@ -16,6 +17,48 @@ const LONGEST_PAUSE: f64 = 0.1;
 
 /// The finger of who chooses in a menu with keys.
 const KEYS: i32 = i32::MIN;
+/// So many seconds after a key went down in a menu, it goes on by itself, and then again and again.
+const AGAIN: [f64; 2] = [0.35, 0.07];
+/// A finger that moves so many dots scrolls, and does not press anything any more.
+const STILL: f32 = 5.0;
+/// Keys that somebody chose have no more letters than this.
+const MOST_KEYS: usize = 20_000;
+
+/// What a finger, or the mouse, does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Touch {
+    Down,
+    Move,
+    Up,
+}
+
+/// A finger on something that it moves.
+enum Drag {
+    Slide(usize),
+    /// A box with how far it was scrolled and can be, where the finger came down, and what it presses if it stays there.
+    Scroll {
+        which: usize,
+        start: f32,
+        most: f32,
+        from: f32,
+        hit: Option<Hit>,
+    },
+}
+
+/// What is on the screen in a pause.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    First,
+    Keys,
+    /// The next key is for this control.
+    Listens(usize),
+}
+
+/// The buttons of a pause, after one for each control.
+const GO_ON: usize = usize::MAX;
+const CHANGE: usize = usize::MAX - 1;
+const BACK: usize = usize::MAX - 2;
+const AS_BEFORE: usize = usize::MAX - 3;
 
 /// Ticks after the end before Enter starts again, so that a key of the game that was still down does not do it.
 const REST: u32 = 30;
@@ -49,8 +92,21 @@ pub struct Live {
     pub note: String,
     /// Which finger is on the button of which control. The mouse is a finger too.
     clicked: Vec<(i32, usize)>,
-    /// The control that was last chosen in a menu with keys.
-    choice: Option<usize>,
+    /// What has the light in a menu, and how far lists are scrolled. The second one is for a pause.
+    hands: [Hands; 2],
+    page: Page,
+    /// What was slid, switched or chosen on the screen since the last tick, as in `Keys`.
+    sets: Vec<(usize, u32)>,
+    /// How far down the sticks and triggers are that stand for these keys.
+    leans: BTreeMap<String, u8>,
+    drag: Option<(i32, Drag)>,
+    /// A key that goes on by itself in a menu, and in how many seconds.
+    again: Option<(String, f64)>,
+    /// How large the picture was the last time.
+    size: (u32, u32),
+    /// The controls with the keys that count now, and those that the player gave them.
+    pub controls: Vec<(String, Vec<String>)>,
+    own: BTreeMap<String, Vec<String>>,
     /// Where the pointer is, in a picture of this size.
     pointer: Option<((f32, f32), (u32, u32))>,
     /// Which way the player looks, for a camera that turns, since this tick at which the level began.
@@ -92,6 +148,8 @@ impl Live {
         Ok(Self {
             sim: Sim::new(&game, 1, level)?,
             seed: 1,
+            controls: game.controls.clone(),
+            own: BTreeMap::new(),
             game,
             mistake: String::new(),
             wrong_files: false,
@@ -103,7 +161,13 @@ impl Live {
             after: 0,
             note: String::new(),
             clicked: Vec::new(),
-            choice: None,
+            hands: Default::default(),
+            page: Page::First,
+            sets: Vec::new(),
+            leans: BTreeMap::new(),
+            drag: None,
+            again: None,
+            size: (1280, 720),
             pointer: None,
             look: None,
             paused: false,
@@ -123,7 +187,7 @@ impl Live {
 
     fn held(&self) -> Vec<String> {
         let down = |keys: &[String]| keys.iter().any(|k| self.down.contains(k));
-        let all = self.game.controls.iter().enumerate();
+        let all = self.controls.iter().enumerate();
         all.filter(|(i, c)| down(&c.1) || self.clicked.iter().any(|c| c.1 == *i)).map(|(_, c)| c.0.clone()).collect()
     }
 
@@ -137,16 +201,349 @@ impl Live {
         self.note_presses(&before);
     }
 
-    /// The control whose button has the light, when the game waits for a choice in a menu.
-    pub fn chosen(&self) -> Option<usize> {
+    /// Whether the game waits for a choice in a menu.
+    pub fn waits(&self) -> bool {
         let w = self.sim.world();
-        let all = w.menu.filter(|m| m.1 && w.over.is_none()).map(|_| choices(&self.game, &w))?;
-        self.choice.filter(|c| all.contains(c)).or(all.first().copied())
+        w.over.is_none() && w.menu.is_some_and(|m| m.1)
+    }
+
+    /// Whether keys choose something on the screen now, and whether the next one is for a control.
+    pub fn chooses(&self) -> [bool; 2] {
+        [self.waits() || self.paused, self.paused && matches!(self.page, Page::Listens(_))]
+    }
+
+    /// Where everything is on the screen that one can press: in the game, or in its pause.
+    fn on_screen<R>(&self, f: impl FnOnce(&Scene, &[Line]) -> R) -> R {
+        let (w, pause) = (self.sim.world(), self.pause_lines());
+        let mut scene = Scene::new(&self.game, &w);
+        if self.paused {
+            scene = Scene { all: &pause, menu: Some(0), stirred: None, ..scene };
+        }
+        f(&scene, &hud::places(&scene, self.size, false, &self.hands[usize::from(self.paused)]))
+    }
+
+    /// What has the light, when there is something to choose.
+    pub fn chosen(&self) -> Option<Spot> {
+        if !self.chooses()[0] {
+            return None;
+        }
+        let light = self.hands[usize::from(self.paused)].light;
+        self.on_screen(|scene, all| {
+            let all = hud::reached(all);
+            light.filter(|l| all.iter().any(|a| a.0 == *l)).or(hud::begins(scene, &all))
+        })
+    }
+
+    /// For the picture: what has the light and is scrolled in the game, and the same in a pause with what is there.
+    #[allow(clippy::type_complexity)]
+    pub fn hands(&self) -> (Hands, Option<(Vec<Hud>, Hands)>) {
+        let light = self.chosen();
+        let with = |i: usize, light| Hands { light, ..self.hands[i].clone() };
+        if self.paused { (with(0, None), Some((self.pause_lines(), with(1, light)))) } else { (with(0, light), None) }
+    }
+
+    /// What one sees in a pause: how to go on, or the keys of all controls.
+    fn pause_lines(&self) -> Vec<Hud> {
+        if !self.paused {
+            return Vec::new();
+        }
+        let style = Style { align: Some(0.5), ..Style::default() };
+        let line = |text: &str, button: Option<usize>| Hud {
+            text: text.to_string(),
+            at: "menu".into(),
+            within: true,
+            menu: Some(0),
+            button,
+            color: self.game.theme.color,
+            style,
+            ..Hud::default()
+        };
+        let title = |text: &str| Hud { style: Style { letters: Some(13.0), ..style }, ..line(text, None) };
+        let space = Style { gap: Some(7.0), ..style };
+        let changes = self.controls.iter().any(|c| !c.1.is_empty());
+        let mut all = vec![Hud { form: Form::Column, within: false, style: space, ..line("", None) }];
+        if self.page == Page::First {
+            all.extend([title("Paused"), line("Press any key of the game to go on", None), line("Go on", Some(GO_ON))]);
+            all.extend(changes.then(|| line("Change keys", Some(CHANGE))));
+            all[0].inside = (1..all.len()).collect();
+            return all;
+        }
+        let wide = |wide, align| Style { wide, align: Some(align), ..Style::default() };
+        all[0].style.wide = Some(Long::Dots(220.0));
+        all.extend([title("Keys"), line("Choose a control, and then press its new key", None)]);
+        all.push(Hud { form: Form::Column, style: Style { high: Some(Long::Rest), gap: Some(3.0), ..style }, ..line("", None) });
+        for (i, (name, keys)) in self.controls.iter().enumerate().filter(|c| !c.1.1.is_empty()) {
+            let at = all.len();
+            all[3].inside.push(at);
+            all.push(Hud { form: Form::Row, inside: vec![at + 1, at + 2], ..line("", Some(i)) });
+            let now = if self.page == Page::Listens(i) { "press a key".into() } else { keys.join(", ") };
+            all.push(Hud { style: wide(Some(Long::Rest), 0.0), ..line(name, None) });
+            all.push(Hud { style: wide(None, 1.0), ..line(&now, None) });
+        }
+        let at = all.len();
+        all.push(Hud { form: Form::Row, inside: vec![at + 1, at + 2], ..line("", None) });
+        all.extend([line("Back", Some(BACK)), line("As before", Some(AS_BEFORE))]);
+        all[0].inside = vec![1, 2, 3, at];
+        all
+    }
+
+    fn press_in_pause(&mut self, button: Option<usize>) {
+        match button {
+            Some(GO_ON) => self.toggle_pause(),
+            Some(CHANGE) => self.page = Page::Keys,
+            Some(BACK) => self.page = Page::First,
+            Some(AS_BEFORE) => {
+                self.own.clear();
+                self.rebind();
+            }
+            Some(i) => self.page = if self.page == Page::Listens(i) { Page::Keys } else { Page::Listens(i) },
+            None => {}
+        }
+        if matches!(button, Some(CHANGE | BACK)) {
+            self.hands[1] = Hands::default();
+        }
+    }
+
+    /// Gives a control a new key. Whatever had it gets the old one, so that nothing is left without any.
+    fn bind(&mut self, which: usize, key: &str) {
+        let pad = |k: &str| k.starts_with("Pad");
+        let same = |k: &String| pad(k) == pad(key);
+        let old = self.controls[which].1.iter().find(|k| same(k)).cloned();
+        let others = (0..self.controls.len()).filter(|i| *i != which && self.controls[*i].1.iter().any(|k| k == key));
+        for i in others.collect::<Vec<_>>() {
+            let (name, mut keys) = self.controls[i].clone();
+            keys.retain(|k| k != key);
+            if !keys.iter().any(same) {
+                keys.extend(old.clone());
+            }
+            self.own.insert(name, keys);
+        }
+        let (name, mut keys) = self.controls[which].clone();
+        keys.retain(|k| !same(k));
+        keys.insert(if pad(key) { keys.len() } else { 0 }, key.to_string());
+        self.own.insert(name, keys);
+        self.rebind();
+    }
+
+    fn rebind(&mut self) {
+        let own = |c: &(String, Vec<String>)| (c.0.clone(), self.own.get(&c.0).unwrap_or(&c.1).clone());
+        self.controls = self.game.controls.iter().map(own).collect();
+        self.down.clear();
+    }
+
+    /// The keys that the player gave to controls, to be kept apart from what the game saves: no other computer needs them.
+    pub fn own_keys(&self) -> String {
+        serde_json::to_string(&self.own).unwrap_or_default()
+    }
+
+    pub fn load_keys(&mut self, text: &str) {
+        let all = serde_json::from_str::<BTreeMap<String, Vec<String>>>(if text.len() > MOST_KEYS { "" } else { text });
+        self.own = all.unwrap_or_default();
+        self.own.retain(|_, keys| keys.len() < 30 && keys.iter().all(|k| is_key(k)));
+        self.rebind();
+    }
+
+    fn uses(&self, key: &str) -> bool {
+        self.controls.iter().any(|c| c.1.iter().any(|k| k == key))
+    }
+
+    /// How far a stick or a trigger is down that stands for this key, from 0 to 1. Whether the key is down comes with `key`.
+    pub fn lean(&mut self, key: &str, part: f32) {
+        let n = (part.clamp(0.0, 1.0) * f32::from(FULL)).round() as u8;
+        if n == 0 {
+            self.leans.remove(key)
+        } else {
+            self.leans.insert(key.to_string(), n)
+        };
+    }
+
+    /// The controls that are only a part of the way down. A stick says more than the key that it stands for.
+    fn amounts(&self) -> Vec<(String, u8)> {
+        if self.leans.is_empty() {
+            return Vec::new();
+        }
+        let of = |k: &String| self.leans.get(k).copied().or_else(|| self.down.contains(k).then_some(FULL));
+        let clicked = |i: usize| self.clicked.iter().any(|c| c.1 == i);
+        let all = self.controls.iter().enumerate().filter(|(i, _)| !clicked(*i));
+        let all = all.filter_map(|(_, (name, keys))| Some((name.clone(), keys.iter().filter_map(of).max()?)));
+        all.filter(|a| a.1 < FULL).collect()
+    }
+
+    /// Which value a line has, or will have with the next tick, and how many there are.
+    fn value(&self, line: usize) -> Option<(u32, u32)> {
+        let (w, sets) = (self.sim.world(), self.game.hud.get(line)?.sets.as_ref()?);
+        let many = sets.many(&w.game);
+        let due = self.sets.iter().find(|s| s.0 == line).map(|s| s.1);
+        (many > 0).then(|| (due.unwrap_or_else(|| sets.now(&w.game)), many))
+    }
+
+    fn put(&mut self, line: usize, value: u32) {
+        self.sets.retain(|s| s.0 != line);
+        self.sets.push((line, value));
+    }
+
+    /// Something on the screen is pressed, by a key or by a finger.
+    fn press(&mut self, finger: i32, hit: &Hit) {
+        self.hands[usize::from(self.paused)].light = Some(hit.spot);
+        if self.paused {
+            return self.press_in_pause(hit.button);
+        }
+        let how = self.game.hud.get(hit.spot.0).and_then(|h| h.sets.as_ref()).map(|s| &s.how);
+        if let (Some(how), Some((now, many))) = (how, self.value(hit.spot.0)) {
+            let value = match how {
+                How::Slide(_) if finger == KEYS || hit.along < -0.1 => now,
+                How::Slide(_) => (hit.along.clamp(0.0, 1.0) * (many - 1) as f32).round() as u32,
+                // Before its middle, a finger goes back.
+                How::Choice(_) if finger != KEYS && (0.0..0.4).contains(&hit.along) => (now + many - 1) % many,
+                How::Switch | How::Choice(_) => (now + 1) % many,
+                How::Pick(_) => hit.spot.1,
+            };
+            self.put(hit.spot.0, value);
+        }
+        self.click(finger, hit.button);
+    }
+
+    /// A key that chooses in a menu. False when it does nothing there.
+    fn choose(&mut self, name: &str) -> bool {
+        let Some(now) = self.chosen() else { return false };
+        let way = match name {
+            "Up" | "W" => [0.0, -1.0],
+            "Down" | "S" => [0.0, 1.0],
+            "Left" | "A" => [-1.0, 0.0],
+            "Right" | "D" => [1.0, 0.0],
+            "Enter" | "Space" => {
+                // Held down, these do nothing more.
+                if self.again.as_ref().is_some_and(|a| a.0 == name) {
+                    return false;
+                }
+                let button = self.on_screen(|s, _| s.all[now.0].button);
+                self.press(KEYS, &Hit { spot: now, button, along: 1.0 });
+                return true;
+            }
+            "Escape" if self.paused => {
+                self.press_in_pause(Some(BACK));
+                return true;
+            }
+            _ => return false,
+        };
+        let how = self.game.hud.get(now.0).filter(|_| !self.paused).and_then(|h| h.sets.as_ref()).map(|s| s.how.clone());
+        if let (true, Some(how @ (How::Slide(_) | How::Switch | How::Choice(_))), Some((n, many))) =
+            (way[1] == 0.0, how, self.value(now.0))
+        {
+            let last = many - 1;
+            let to = match how {
+                How::Choice(_) => (n + if way[0] > 0.0 { 1 } else { last }) % many,
+                _ if way[0] > 0.0 => (n + 1).min(last),
+                _ => n.saturating_sub(1),
+            };
+            self.put(now.0, to);
+            return true;
+        }
+        let mut hands = self.hands[usize::from(self.paused)].clone();
+        let to = self.on_screen(|_, all| {
+            let to = hud::next(&hud::reached(all), now, way)?;
+            hud::reveal(all, to, &mut hands);
+            Some(to)
+        });
+        let Some(to) = to else { return way[1] != 0.0 };
+        self.hands[usize::from(self.paused)] = Hands { light: Some(to), ..hands };
+        // Whoever goes through a list with keys sees each one at once.
+        let list = self.game.hud.get(to.0).filter(|h| !self.paused && h.button.is_none()).and_then(|h| h.sets.as_ref());
+        if list.is_some_and(|s| matches!(s.how, How::Pick(_))) {
+            self.put(to.0, to.1);
+        }
+        true
+    }
+
+    /// A finger, or the mouse, does something at a pixel. True when that was for what is on the screen, and not for the game.
+    pub fn finger(&mut self, finger: i32, what: Touch, at: (f32, f32), size: (u32, u32)) -> bool {
+        self.size = size;
+        let paused = usize::from(self.paused);
+        match what {
+            Touch::Down => {
+                self.moment += 1;
+                self.drag.take_if(|d| d.0 == finger);
+                let (hit, box_) = self.on_screen(|scene, all| (hud::at(scene, all, size, at), hud::scrolls(all, at)));
+                if let Some((which, most)) = box_ {
+                    let start = self.hands[paused].scroll.get(&which).copied().unwrap_or(0.0).min(most);
+                    self.drag = Some((finger, Drag::Scroll { which, start, most, from: at.1, hit }));
+                    return true;
+                }
+                let Some(hit) = hit else {
+                    return self.paused && self.page != Page::First;
+                };
+                let how = self.game.hud.get(hit.spot.0).filter(|_| !self.paused).and_then(|h| h.sets.as_ref());
+                if how.is_some_and(|s| matches!(s.how, How::Slide(_))) && hit.along > -0.1 {
+                    self.drag = Some((finger, Drag::Slide(hit.spot.0)));
+                }
+                self.press(finger, &hit);
+                true
+            }
+            Touch::Move => {
+                let still = STILL * (size.0.min(size.1) as f32 / 270.0);
+                let chooses = self.chooses()[0];
+                match &mut self.drag {
+                    Some((f, Drag::Slide(line))) if *f == finger => {
+                        let line = *line;
+                        let along = self.on_screen(|scene, all| hud::along(scene, all, size, line, at.0));
+                        if let (Some(along), Some((_, many))) = (along, self.value(line)) {
+                            self.put(line, (along.clamp(0.0, 1.0) * (many - 1) as f32).round() as u32);
+                        }
+                    }
+                    Some((f, Drag::Scroll { which, start, most, from, hit })) if *f == finger => {
+                        if (at.1 - *from).abs() > still {
+                            *hit = None;
+                        }
+                        let to = (*start + *from - at.1).clamp(0.0, *most);
+                        if hit.is_none() {
+                            self.hands[paused].scroll.insert(*which, to);
+                        }
+                    }
+                    _ if chooses => {
+                        let hit = self.on_screen(|scene, all| hud::at(scene, all, size, at)).map(|h| h.spot);
+                        let light = &mut self.hands[paused].light;
+                        if hit.is_none() || *light == hit {
+                            return false;
+                        }
+                        *light = hit;
+                    }
+                    _ => return false,
+                }
+                self.moment += 1;
+                true
+            }
+            Touch::Up => {
+                let pressed = match self.drag.take_if(|d| d.0 == finger) {
+                    Some((_, Drag::Scroll { hit, .. })) => hit,
+                    _ => None,
+                };
+                if let Some(hit) = &pressed {
+                    self.press(finger, hit);
+                }
+                if self.clicked.iter().any(|c| c.0 == finger) {
+                    self.click(finger, None);
+                }
+                self.moment += 1;
+                pressed.is_some()
+            }
+        }
+    }
+
+    /// A wheel turned at a pixel, by so many lines. True when something scrolled there.
+    pub fn wheel(&mut self, lines: f32, at: (f32, f32), size: (u32, u32)) -> bool {
+        self.size = size;
+        let Some((which, most)) = self.on_screen(|_, all| hud::scrolls(all, at)).filter(|_| lines.is_finite()) else {
+            return false;
+        };
+        let now = self.hands[usize::from(self.paused)].scroll.entry(which).or_default();
+        *now = (now.min(most) + lines * 12.0 * size.0.min(size.1) as f32 / 270.0).clamp(0.0, most);
+        self.moment += 1;
+        true
     }
 
     /// The pointer is at a pixel now.
     pub fn point(&mut self, at: (f32, f32), size: (u32, u32)) {
-        self.pointer = Some((at, size));
+        (self.pointer, self.size) = (Some((at, size)), size);
     }
 
     /// Whether the mouse turns the player now, so that it needs no pointer and no edge of the screen.
@@ -256,6 +653,7 @@ impl Live {
     /// Stops the time until a key goes down. Two computers cannot, because the other one plays on.
     pub fn pause(&mut self) {
         self.paused = self.link.is_none() && self.sim.world().over.is_none() && self.mistake.is_empty();
+        (self.page, self.hands[1]) = (Page::First, Hands::default());
         self.moment += 1;
     }
 
@@ -300,25 +698,38 @@ impl Live {
 
     /// A key went down or up. Names are those of `controls` in game.json. True when it means something here.
     /// Every game has three keys more, unless it uses them itself: P or Escape, M, and Enter after the end.
+    /// A gamepad says MenuUp, MenuDown, MenuLeft, MenuRight and MenuGo while there is something to choose.
     pub fn key(&mut self, name: &str, down: bool) -> bool {
         self.moment += 1;
+        let menu = name.strip_prefix("Menu");
+        let name = menu.map_or(name, |n| if n == "Go" { "Enter" } else { n });
+        self.again.take_if(|a| a.0 == name);
         if !down && self.clicked.iter().any(|c| c.0 == KEYS) {
             self.click(KEYS, None);
         }
-        if let Some(now) = self.chosen().filter(|_| down && !self.paused) {
-            let all = choices(&self.game, &self.sim.world());
-            let (at, many) = (all.iter().position(|c| *c == now).unwrap_or(0), all.len());
-            match name {
-                "Up" | "W" => self.choice = Some(all[(at + many - 1) % many]),
-                "Down" | "S" => self.choice = Some(all[(at + 1) % many]),
-                "Enter" | "Space" => self.click(KEYS, Some(now)),
-                _ => {}
+        if let (Page::Listens(which), true, true) = (self.page, down, self.paused) {
+            if name == "Escape" {
+                self.page = Page::Keys;
+            } else if is_key(name) {
+                self.bind(which, name);
+                self.page = Page::Keys;
             }
-            if ["Up", "W", "Down", "S", "Enter", "Space"].contains(&name) {
+            return true;
+        }
+        let opens = name == "Enter" && !self.uses("Enter");
+        if down && (if self.paused { self.page != Page::First || menu.is_some() || opens } else { self.waits() }) {
+            if self.choose(name) {
+                self.again = Some((name.to_string(), AGAIN[0]));
+                return true;
+            }
+            if self.paused && self.page != Page::First {
                 return true;
             }
         }
-        let used = self.game.uses(name);
+        if menu.is_some() {
+            return false;
+        }
+        let used = self.uses(name);
         if !used {
             match name {
                 "P" | "Escape" | "M" | "Enter" if !down => {}
@@ -344,6 +755,8 @@ impl Live {
     pub fn let_go(&mut self) {
         self.down.clear();
         self.clicked.clear();
+        self.leans.clear();
+        (self.drag, self.again) = (None, None);
     }
 
     /// Lets time pass, and gives what happened in it.
@@ -359,6 +772,17 @@ impl Live {
                 self.welcome(link, level, seed, &saved);
             }
         }
+        if let Some((name, left)) = &mut self.again {
+            *left -= seconds;
+            if *left <= 0.0 {
+                *left = AGAIN[1];
+                let name = name.clone();
+                self.moment += 1;
+                if !self.choose(&name) {
+                    self.again = None;
+                }
+            }
+        }
         if self.paused {
             return Vec::new();
         }
@@ -371,13 +795,14 @@ impl Live {
             if self.link.is_some() {
                 let (mut held, pressed) = (self.held(), self.pressed.clone());
                 held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
-                let (aim, mut taken) = (self.aim(), false);
+                let (aim, amounts, sets, mut taken) = (self.aim(), self.amounts(), self.sets.clone(), false);
                 let went = self.tick(|| {
                     taken = true;
-                    Keys { held, pressed, aim }
+                    Keys { held, pressed, aim, amounts, sets }
                 });
                 if taken {
                     self.pressed.clear();
+                    self.sets.clear();
                 }
                 if !went {
                     // The keys of the other computer are still on their way. Try again with the next picture.
@@ -391,7 +816,8 @@ impl Live {
                 let mut held = self.held();
                 let pressed = std::mem::take(&mut self.pressed);
                 held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
-                if let Err(e) = self.sim.step(Keys { held, pressed, aim: self.aim() }) {
+                let sets = std::mem::take(&mut self.sets);
+                if let Err(e) = self.sim.step(Keys { held, pressed, aim: self.aim(), amounts: self.amounts(), sets }) {
                     (self.mistake, self.broken) = (e, true);
                 }
             }
@@ -488,7 +914,10 @@ impl Live {
             }
             Err(e) => self.mistake = e.join("\n"),
         }
+        self.rebind();
         self.pressed.clear();
+        self.sets.clear();
+        (self.hands, self.drag, self.again) = (Default::default(), None, None);
         self.note.clear();
         self.moment += 1;
         (self.paused, self.after) = (false, 0);
@@ -656,9 +1085,10 @@ mod tests {
             l.key(key, false);
             l.advance(TICK);
         };
-        let texts = |l: &Live| crate::picture::lines(&l.game, &l.sim.world()).into_iter().map(|l| l.1).collect::<Vec<_>>();
+        let texts = |l: &Live| crate::hud::lines(&l.game, &l.sim.world()).into_iter().map(|l| l.1).collect::<Vec<_>>();
+        let lit = |l: &Live| l.chosen().and_then(|s| l.game.hud[s.0].button);
         l.advance(TICK);
-        assert_eq!((texts(&l), l.chosen()), (vec!["rope!".to_string()], None));
+        assert_eq!((texts(&l), lit(&l)), (vec!["rope!".to_string()], None));
         let hash = l.sim.world().hash();
         tap(&mut l, "E");
         assert_eq!(texts(&l), ["rope!", "Shop", "Buy", "Leave"]);
@@ -674,12 +1104,12 @@ mod tests {
             [("Enter", 0, 1), ("Down", 1, 1), ("S", 0, 1), ("Up", 1, 1), ("W", 0, 1), ("Space", 0, 2), ("B", 0, 3)]
         {
             tap(&mut l, key);
-            assert_eq!((l.chosen(), texts(&l).len() - 4), (Some(light), bag), "{key}");
+            assert_eq!((lit(&l), texts(&l).len() - 4), (Some(light), bag), "{key}");
         }
         assert_eq!(texts(&l)[1], "shop!");
         l.click(0, Some(1));
         l.advance(TICK);
-        assert_eq!((l.chosen(), texts(&l).len()), (None, 4), "a finger closes it");
+        assert_eq!((lit(&l), texts(&l).len()), (None, 4), "a finger closes it");
         l.advance(TICK * 5.0);
         assert_eq!(numbers(&l).2, "1", "what was due comes");
         for (bad, says) in [("menu(\"shpo\");", "did you mean \"shop\""), ("menu(\"other\", true);", "no line with a \"button\"")]
@@ -690,6 +1120,178 @@ mod tests {
             });
             let said = said.unwrap_or_else(|e| e.join("\n"));
             assert!(said.contains(says), "{said}");
+        }
+    }
+
+    const MENU: &str = r#"{ "smolengine": 1, "name": "T", "controls": { "open": "E", "done": "Q", "walk": ["D", "Right", "PadX"], "jump": ["Space", "PadA"] },
+        "game": { "ticks": 0, "loud": 0.5, "on": false, "hard": "no", "which": 1, "walked": 0.0, "all": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+        "kinds": { "one": { "body": "none" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] },
+        "hud": [{ "menu": "set", "wide": 200, "column": [{ "text": "Loud", "slider": "loud" }, { "text": "On", "switch": "on" },
+            { "text": "Hard", "choice": "hard", "among": ["no", "a bit", "yes"] },
+            { "high": 60, "column": [{ "text": "n{each}", "each": "all", "pick": "which" }] }, { "text": "Done", "button": "done" }] }] }"#;
+    const MENUS: &str = r#"fn one_tick(g, me) { g.ticks += 1; g.walked += amount("walk"); if pressed("open") { menu("set", true); } if pressed("done") { menu(""); } }"#;
+    const SIZE: (u32, u32) = (1280, 720);
+
+    fn values(l: &Live) -> [String; 5] {
+        let w = l.sim.world();
+        ["ticks", "loud", "on", "hard", "which"].map(|n| w.game[l.game.fields.iter().position(|f| f.0 == n).unwrap()].to_string())
+    }
+
+    /// The middle of a line, by its place in the HUD and in its list.
+    fn middle(l: &Live, spot: Spot) -> (f32, f32) {
+        let [x, y, w, h] = l.on_screen(|_, all| all.iter().find(|l| l.spot == spot).unwrap().at);
+        (x + w / 2.0, y + h / 2.0)
+    }
+
+    #[test]
+    fn a_menu_is_for_fingers_and_for_keys() {
+        let mut l = Live::new(MENU, MENUS, None).unwrap();
+        let tap = |l: &mut Live, key: &str| {
+            l.key(key, true);
+            l.key(key, false);
+            l.advance(TICK);
+        };
+        tap(&mut l, "E");
+        assert_eq!((values(&l), l.chosen()), (["1", "0.5", "false", "no", "1"].map(String::from), Some((1, 0))));
+        // With keys: along the slider, and down to the others. Nothing of it lets the game go on.
+        for (key, now) in [
+            ("Right", "0.6 false no 1"),
+            ("D", "0.7 false no 1"),
+            ("Left", "0.6 false no 1"),
+            ("Down", "0.6 false no 1"),
+            ("Enter", "0.6 true no 1"),
+            ("Down", "0.6 true no 1"),
+            ("Left", "0.6 true yes 1"),
+            ("Enter", "0.6 true no 1"),
+            ("S", "0.6 true no 0"),
+            ("Down", "0.6 true no 1"),
+        ] {
+            tap(&mut l, key);
+            assert_eq!(values(&l).join(" "), format!("1 {now}"), "{key}");
+        }
+        // Held down it goes on by itself, and the list follows.
+        l.key("Down", true);
+        (0..70).for_each(|_| drop(l.advance(TICK)));
+        l.key("Down", false);
+        let now = values(&l)[4].parse::<u32>().unwrap();
+        let (at, list) = l.on_screen(|_, all| {
+            (all.iter().find(|l| l.spot == (5, now)).unwrap().at, all.iter().find(|l| l.spot.0 == 4).unwrap().at)
+        });
+        assert!(now >= 7 && at[1] >= list[1] - 0.5 && at[1] < list[1] + list[3], "{at:?} {list:?}");
+
+        // With a finger: the slider, back in the choice, and a list that moves without choosing anything.
+        let (x, y) = middle(&l, (1, 0));
+        assert!(l.finger(1, Touch::Down, (x + 100.0, y), SIZE));
+        assert!(l.finger(1, Touch::Move, (x + 5000.0, 0.0), SIZE));
+        l.advance(TICK);
+        l.finger(1, Touch::Up, (0.0, 0.0), SIZE);
+        assert_eq!(values(&l)[1], "1");
+        assert!(!l.finger(1, Touch::Move, (x, y), SIZE) || l.drag.is_none());
+        l.hands[0].scroll.clear();
+        let (x, y) = middle(&l, (5, 1));
+        let before = values(&l)[4].clone();
+        l.finger(1, Touch::Down, (x, y), SIZE);
+        l.finger(1, Touch::Move, (x, y - 60.0), SIZE);
+        l.finger(1, Touch::Up, (x, y - 60.0), SIZE);
+        l.advance(TICK);
+        assert_eq!((values(&l)[4].clone(), middle(&l, (5, 1)).1), (before, y - 60.0));
+        assert!(l.wheel(-100.0, (x, y), SIZE) && !l.wheel(1.0, (1.0, 1.0), SIZE));
+        assert_eq!(middle(&l, (5, 1)).1, y);
+        l.finger(1, Touch::Down, (x, y), SIZE);
+        l.finger(1, Touch::Up, (x, y + 2.0), SIZE);
+        l.advance(TICK);
+        assert_eq!((values(&l)[4].as_str(), values(&l)[0].as_str()), ("1", "1"));
+        // A button lets the game go on, and what is not on the screen cannot be set.
+        let at = middle(&l, (6, 0));
+        l.finger(2, Touch::Down, at, SIZE);
+        l.advance(TICK);
+        l.put(2, 0);
+        l.advance(TICK);
+        assert_eq!((values(&l)[2].as_str(), values(&l)[0].as_str(), l.chosen()), ("true", "3", None));
+        // A play does the same with words.
+        let play = crate::run::Play::parse(
+            "a",
+            r#"{ "input": "tap open 1; set loud 0.9; set on true; set hard a bit 5; set which 3 6", "ticks": 9,
+            "expect": ["loud == 0.9 && on && hard == \"a bit\" && which == 3 && ticks == 2"] }"#,
+        )
+        .unwrap();
+        let r = crate::run::play(&l.game, &play).unwrap();
+        assert!(r.failures.is_empty(), "{:?}", r.failures);
+        for (bad, says) in [
+            ("set loud 3", "a number from 0 to 1"),
+            ("set lound 1", "did you mean \"loud\""),
+            ("set hard maybe", "one of no, a bit, yes"),
+        ] {
+            let e = crate::play::Inputs::of(&l.game, bad).unwrap_err().join("\n");
+            assert!(e.contains(says), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_stick_says_how_far() {
+        let mut l = Live::new(MENU, MENUS, None).unwrap();
+        let walked = |l: &mut Live| {
+            l.advance(TICK);
+            let w = l.sim.world();
+            w.game[l.game.fields.iter().position(|f| f.0 == "walked").unwrap()].to_string()
+        };
+        l.lean("D", 0.2);
+        assert_eq!(walked(&mut l), "0.2");
+        l.key("D", true);
+        assert_eq!(walked(&mut l), "0.4", "a stick says more than the key it presses");
+        l.key("Right", true);
+        assert_eq!(walked(&mut l), "1.4", "but another key for the same is all the way down");
+        l.lean("D", 0.0);
+        l.key("Right", false);
+        assert_eq!(walked(&mut l), "2.4");
+    }
+
+    #[test]
+    fn a_player_can_change_the_keys_in_a_pause() {
+        let mut l = Live::new(MENU, MENUS, None).unwrap();
+        let press = |l: &mut Live, text: &str| {
+            let spot = l.on_screen(|s, all| {
+                let i = all.iter().position(|l| l.text == text).unwrap_or_else(|| panic!("{text}"));
+                all[..=i].iter().rev().find(|l| s.all[l.spot.0].pressed()).unwrap().spot
+            });
+            let at = middle(l, spot);
+            assert!(l.finger(0, Touch::Down, at, SIZE));
+            l.finger(0, Touch::Up, at, SIZE);
+        };
+        l.pause();
+        press(&mut l, "Change keys");
+        // What does not choose anything here does not go on either.
+        assert!(l.key("E", true) && l.paused && l.finger(0, Touch::Down, (2.0, 2.0), SIZE));
+        press(&mut l, "jump");
+        assert_eq!(l.chooses(), [true, true]);
+        l.key("F7", true);
+        l.key("D", true);
+        l.key("D", false);
+        let keys = |l: &Live| l.controls.iter().map(|c| format!("{} {}", c.0, c.1.join("+"))).collect::<Vec<_>>().join(", ");
+        assert_eq!(keys(&l), "done Q, jump D+PadA, open E, walk Right+PadX", "the other one has a second key");
+        press(&mut l, "jump");
+        l.key("PadX", true);
+        press(&mut l, "done");
+        l.key("E", true);
+        assert_eq!(keys(&l), "done E, jump D+PadX, open Q, walk Right+PadA", "they change places");
+        press(&mut l, "jump");
+        l.key("Escape", true);
+        assert!(!l.chooses()[1] && l.paused);
+        l.key("Escape", true);
+        press(&mut l, "Go on");
+        assert!(!l.paused);
+        l.key("Q", true);
+        l.advance(TICK);
+        assert_eq!(l.chosen(), Some((1, 0)), "Q opens it now");
+        // They stay for the next time, also after a new start, and a file with anything else in it does no harm.
+        let kept = l.own_keys();
+        let mut other = Live::new(MENU, MENUS, None).unwrap();
+        other.load_keys(&kept);
+        other.restart();
+        assert_eq!(keys(&other), keys(&l));
+        for bad in ["", "[", r#"{ "jump": ["Nope"], "fly": ["X"] }"#] {
+            other.load_keys(bad);
+            assert_eq!(keys(&other), "done Q, jump Space+PadA, open E, walk D+Right+PadX", "{bad}");
         }
     }
 

@@ -1,9 +1,9 @@
 //! The world in words, for an agent that cannot see it or does not want to pay for a picture.
 
-use crate::picture::lines;
+use crate::hud::lines;
 use crate::play::TICKS_PER_SECOND;
 use crate::sim::{Over, Thing, World};
-use crate::world::{Body, Game, Value};
+use crate::world::{Body, Game, How, Shown, Value};
 
 /// Things listed one by one for each kind. The rest are only counted.
 const LISTED: usize = 12;
@@ -23,8 +23,21 @@ pub fn describe(game: &Game, w: &World) -> String {
     for (h, text) in lines(game, w) {
         let bar = h.bar.map_or(String::new(), |(field, of)| format!(" (a bar: {} of {of})", w.game[field]));
         let button = h.button.map_or(String::new(), |b| format!(" (a button for {})", game.controls[b].0));
-        let picture = h.picture.as_ref().map_or(String::new(), |p| format!(" (with {})", p.0.path));
-        out += &format!("on screen, {}: {text}{bar}{button}{picture}\n", h.at);
+        let picture = h.picture.as_ref().map_or(String::new(), |p| match &p.0 {
+            Shown::One(i) => format!(" (with {})", game.icons[*i].path),
+            Shown::Named(name) => format!(" (with the picture {name})"),
+        });
+        let sets = h.sets.as_ref().map_or(String::new(), |s| {
+            let (name, now) = (&game.fields[s.field].0, &w.game[s.field]);
+            match &s.how {
+                How::Slide([from, to, _]) => format!(" (a slider: {name} is {now}, from {from} to {to})"),
+                How::Switch => format!(" (a switch: {name} is {now})"),
+                How::Choice(all) => format!(" (a choice: {name} is {now}, of {})", all.join(", ")),
+                How::Pick(_) => format!(" (sets {name}, which is {now})"),
+            }
+        });
+        let at = h.menu.map_or(h.at.as_str(), |_| "menu");
+        out += &format!("on screen, {at}: {text}{bar}{sets}{button}{picture}\n");
     }
     // Positions are easier to use from where the player is.
     let hero = w.player(game);
