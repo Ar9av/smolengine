@@ -4,15 +4,15 @@ use crate::broken::{self, Breaks};
 use crate::figure::{self, Bones, Clip, Figure, Fit, Move, Path, Set};
 use crate::forces;
 use crate::land::{self, Does, Land, Line, Stroke, Way};
+use crate::links::Ways;
 use crate::mesh::{self, Mesh};
+use crate::mind::Mind;
 use crate::play::TICKS_PER_SECOND;
 use crate::puffs::{self, Emits, Weather};
 use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, MOST_SCENE, Rng, SCENE};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown, Spot};
-use crate::links::Ways;
-use crate::mind::Mind;
 use crate::stance::{self, Low, Stance, When};
 use crate::texture::{self, Grey, Icon, Texture};
 use crate::timeline::{self, Timeline};
@@ -1479,7 +1479,8 @@ impl Reader {
             }
             let clip = self.clips.get(&key).cloned().flatten();
             let over = ["only", "adds", "loop", "turns"].iter().any(|key| get(key).is_some());
-            let layered = more.filter(|_| over).map(|m| self.layer(&at, m, Figure::rig_of(bones, fit), moves.first(), clip.clone()));
+            let layered =
+                more.filter(|_| over).map(|m| self.layer(&at, m, Figure::rig_of(bones, fit), moves.first(), clip.clone()));
             let Some((clip, layer)) = layered.unwrap_or(clip.map(|c| (c, None))) else { continue };
             if over && !own {
                 self.say(&at, format!("goes over the others, so it is for act() and needs a name of its own, not {name}, which a figure shows by itself"));
@@ -2661,11 +2662,56 @@ impl Reader {
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
         const KNOWN: [&str; 50] = [
-            "timelines", "senses", "thinks", "links", "door", "avoids",
-            "label", "stances", "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size",
-            "opacity", "arc", "metal", "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels",
-            "emits", "grass", "fields", "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges",
-            "worn", "passes", "solid", "clips", "heights", "layers", "breaks", "shaped",
+            "timelines",
+            "senses",
+            "thinks",
+            "links",
+            "door",
+            "avoids",
+            "label",
+            "stances",
+            "shape",
+            "parts",
+            "model",
+            "moves",
+            "carries",
+            "color",
+            "glow",
+            "light",
+            "bright",
+            "size",
+            "opacity",
+            "arc",
+            "metal",
+            "rough",
+            "pattern",
+            "texture",
+            "body",
+            "bounce",
+            "friction",
+            "mass",
+            "liquid",
+            "wheels",
+            "emits",
+            "grass",
+            "fields",
+            "shadows",
+            "pins",
+            "stiff",
+            "gravity",
+            "flow",
+            "beam",
+            "roads",
+            "rivers",
+            "ridges",
+            "worn",
+            "passes",
+            "solid",
+            "clips",
+            "heights",
+            "layers",
+            "breaks",
+            "shaped",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);

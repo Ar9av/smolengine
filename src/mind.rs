@@ -99,7 +99,9 @@ impl Mind {
 impl Reader {
     /// The fields that come with a mind. Everything else of it can name other kinds, so it is read later.
     pub(crate) fn mind_fields(&mut self, at: &str, v: &Json, fields: &mut Fields) {
-        let knows = || [Value::Thing(None), Value::Text(String::new())].into_iter().chain([0.0, 0.0, 0.0, NOWHERE, 0.0].map(Value::Float));
+        let knows = || {
+            [Value::Thing(None), Value::Text(String::new())].into_iter().chain([0.0, 0.0, 0.0, NOWHERE, 0.0].map(Value::Float))
+        };
         let state = || [Value::Text(String::new()), Value::Float(0.0)].into_iter();
         let all = [("senses", &KNOWS[..], knows().collect::<Vec<_>>()), ("thinks", &STATE[..], state().collect())];
         for (key, names, values) in all.into_iter().filter(|a| v.get(a.0).is_some()) {
@@ -135,7 +137,8 @@ impl Reader {
             if kinds[i].body == Body::Soft {
                 self.say(&at, "something soft has no senses");
             }
-            let mut number = |key: &str, usual: f32, from: f32, to: f32| self.number(&format!("{at}.{key}"), v.get(key), usual, from, to);
+            let mut number =
+                |key: &str, usual: f32, from: f32, to: f32| self.number(&format!("{at}.{key}"), v.get(key), usual, from, to);
             mind.senses = Some(Senses {
                 sight: number("sight", 15.0, 0.0, 1000.0),
                 angle: number("angle", 120.0, 1.0, 360.0),
@@ -194,7 +197,10 @@ impl Reader {
             let long = long.map(|s| (s * TICKS_PER_SECOND as f32).round() as u32);
             let inside = get("thinks").map(|t| ("thinks", t)).or(get("steps").map(|s| ("steps", s)));
             if get("thinks").is_some() && get("steps").is_some() || get("do").is_none() && inside.is_none() {
-                self.say(&at, "needs \"do\", the name of its rule, and can have one of \"thinks\" and \"steps\", a list inside it");
+                self.say(
+                    &at,
+                    "needs \"do\", the name of its rule, and can have one of \"thinks\" and \"steps\", a list inside it",
+                );
             }
             let me = nodes.len();
             // A list of steps always has one to do, and a name too.
@@ -267,7 +273,8 @@ impl World {
         let (kind, of) = (self.things[i].kind, self.things[other].kind);
         let shares = game.kinds[kind].mind.as_ref().and_then(|m| m.senses.as_ref()).map_or(0.0, |s| s.shares);
         if shares > 0.0 {
-            let friend = |n: &usize| *n != i && *n != other && self.things[*n].alive && Self::minds(game, self.things[*n].kind, of);
+            let friend =
+                |n: &usize| *n != i && *n != other && self.things[*n].alive && Self::minds(game, self.things[*n].kind, of);
             let all: Vec<usize> = self.things.awake().filter(|n| friend(n) && self.distance(i, *n) <= shares).collect();
             all.into_iter().for_each(|n| self.learn(game, n, other, "told"));
         }
@@ -311,7 +318,10 @@ impl World {
         let same = new.is_some() && old.as_ref().is_some_and(|o| Some(o.which) == new && !(step(o) && over(o)));
         let said = new.filter(|_| !same).map(|n| {
             let path = mind.path(n);
-            let why: Vec<String> = path.iter().map(|n| n.when.as_ref().map_or_else(|| n.name.clone(), |w| format!("{} ({})", n.name, w.1))).collect();
+            let why: Vec<String> = path
+                .iter()
+                .map(|n| n.when.as_ref().map_or_else(|| n.name.clone(), |w| format!("{} ({})", n.name, w.1)))
+                .collect();
             (mind.nodes[n].name.clone(), why.join(", in it "))
         });
         let since = if same { old.as_ref().map_or(now, |o| o.since) } else { now };

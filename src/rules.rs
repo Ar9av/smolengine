@@ -988,14 +988,18 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let Some(which) = figure.moves.iter().position(|known| known.name == name) else {
             return Err(no_move(k, name).into());
         };
-        let (much, layer) = (how.as_bool().map_or_else(|_| within("act", &how, -2.0, 2.0), |stay| Ok(f32::from(u8::from(stay))))?, figure.layer(which));
+        let (much, layer) = (
+            how.as_bool().map_or_else(|_| within("act", &how, -2.0, 2.0), |stay| Ok(f32::from(u8::from(stay))))?,
+            figure.layer(which),
+        );
         match layer {
             // Who leans says so on every tick.
             Some(_) if !c.world.borrow_mut().begin_layer(&c.game, m.0, which, much) => return Ok(()),
             Some(_) => {}
             None if how.is_bool() => c.world.borrow_mut().begin(&c.game, m.0, which, much > 0.0),
             None => {
-                let says = "how much of it is seen is for movements that go over the others, with \"only\", \"adds\" or \"turns\"";
+                let says =
+                    "how much of it is seen is for movements that go over the others, with \"only\", \"adds\" or \"turns\"";
                 return Err(format!("act(me, \"{name}\", true) lets it stay as it ends: {says}").into());
             }
         }
@@ -1157,7 +1161,8 @@ fn engine(s: &Rc<Shared>) -> Engine {
         }
         let strength = within("limp", &what, 0.0, 1.0)?;
         let name = more.map(|m| m.clone().into_immutable_string()).transpose();
-        let name = name.map_err(|_| "write limp(me, 0.5, \"cower\") with the name of a movement, or limp(me, \"left arm\", false)")?;
+        let name =
+            name.map_err(|_| "write limp(me, 0.5, \"cower\") with the name of a movement, or limp(me, \"left arm\", false)")?;
         let moves = kind.figure.iter().flat_map(|f| &f.moves);
         let which = name.map_or(Some(0), |name| moves.clone().position(|m| m.name == name.as_str()));
         let which = which.ok_or_else(|| no_move(kind, more.map(|m| m.to_string()).unwrap_or_default().as_str()))?;
@@ -1436,7 +1441,8 @@ fn engine(s: &Rc<Shared>) -> Engine {
         tell(&c, to, rule, Some(with))
     });
     // Kinds that somebody has senses for.
-    let senses: Vec<usize> = (0..s.game.kinds.len()).filter(|of| (0..s.game.kinds.len()).any(|k| World::minds(&s.game, k, *of))).collect();
+    let senses: Vec<usize> =
+        (0..s.game.kinds.len()).filter(|of| (0..s.game.kinds.len()).any(|k| World::minds(&s.game, k, *of))).collect();
     // Most kinds have no ears.
     let hears: Vec<bool> = s.game.kind_names().map(|k| s.game.rules.contains(&format!("{k}_hear"))).collect();
     let c = s.clone();
@@ -1837,8 +1843,7 @@ pub(crate) fn changes(name: &str) -> bool {
     CALLS.iter().any(|c| c.0 == name)
         && ![
             "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
-            "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint", "overlaps", "blow",
-            "playing",
+            "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint", "overlaps", "blow", "playing",
         ]
         .contains(&name)
 }
@@ -1983,7 +1988,11 @@ const CALLS: [(&str, &str, &[Names]); 83] = [
     ("done", "done(me)", &[Any]),
     ("every", "every(0.5)", &[Any]),
     ("after", "after(me, 2, \"explode\")", &[Any, Any, Names::Rule("(g, me)")]),
-    ("timeline", "timeline(me, \"open\"), timeline(\"intro\") or timeline(me, \"open\", -1)", &[Names::Timeline, Names::Timeline, Any]),
+    (
+        "timeline",
+        "timeline(me, \"open\"), timeline(\"intro\") or timeline(me, \"open\", -1)",
+        &[Names::Timeline, Names::Timeline, Any],
+    ),
     ("playing", "playing(me, \"open\") or playing(\"intro\")", &[Names::Timeline, Names::Timeline]),
     ("skip", "skip(me, \"open\") or skip(\"intro\")", &[Names::Timeline, Names::Timeline]),
     ("tell", "tell(other, \"hurt\", 5)", &[Any, Names::Rule("(g, me, value)"), Any]),

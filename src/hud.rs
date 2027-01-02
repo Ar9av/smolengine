@@ -609,7 +609,8 @@ impl<'a> Space<'_, 'a> {
             places = self.arrange(&l, inner, true);
             let full = full(&places);
             // A list that nobody scrolled shows what is chosen in it, whoever chose that.
-            let chosen = || l.inside.iter().zip(&places).find(|i| self.chosen(i.0)).map(|i| i.1[1] + i.1[3] - inner[1] - inner[3]);
+            let chosen =
+                || l.inside.iter().zip(&places).find(|i| self.chosen(i.0)).map(|i| i.1[1] + i.1[3] - inner[1] - inner[3]);
             let down = self.hands.down(l.spot.0).or_else(chosen).unwrap_or(0.0).clamp(0.0, (full - inner[3]).max(0.0));
             l.scroll = Some([full, inner[3], down]);
             places.iter_mut().for_each(|a| a[1] -= down);

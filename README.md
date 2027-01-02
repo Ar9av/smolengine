@@ -4,9 +4,9 @@
 
 ![Six small games: a candle in a cellar, a biplane, a car on a desert road, falling towers, a marble in a garden, and two friends on their way home](docs/games.png)
 
-Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agents to build games with. A whole game is a few thousand letters, so it fits into its own link. No account, no upload, nothing to install for who plays.
+Smolengine (*smol + engine*) is a tiny 3D game engine in Rust, made for AI agents to build games with. A whole game is a few thousand letters, so it fits into its own link. No account, no upload, nothing to install for who plays. **Try some at [smolengine.com](https://smolengine.com).**
 
-> **Status: early.** You can write, check, film, play, share and export games. In a browser every game runs with WebGL 2, on phones too, though the large world of valley-run was not tried on one. The window is tested on a Mac only. Sound comes out in browsers and on a Mac; for Windows and Linux it is written, but nobody has heard it there yet. No public player page exists yet: until then, `share` needs a page that you put on the web yourself, which takes the three lines below.
+> **Status: early.** You can write, check, film, play, share and export games. In a browser every game runs with WebGL 2, on phones too, though the large world of valley-run was not tried on one. The window is tested on a Mac only. Sound comes out in browsers and on a Mac; for Windows and Linux it is written, but nobody has heard it there yet.
 
 ## The idea
 
@@ -57,7 +57,13 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 ## Give a game to people
 
-**As a link.** The first two lines build the player once. The third makes a folder of 1.9 MB for any web host, and that page plays every game:
+**As a link.** It opens in the player at [smolengine.com/play](https://smolengine.com/play/):
+
+```
+smolengine share games/last-light
+```
+
+Or put the player on a page of your own. The first two lines build it once, the third makes a folder of 1.9 MB for any web host, and that page plays every game:
 
 ```
 rustup target add wasm32-unknown-unknown

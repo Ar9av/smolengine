@@ -39,7 +39,9 @@ fn seen(sim: &Sim) -> (Vec<[f32; 3]>, u64) {
 /// The same after some ticks, when it walks at a speed and a rule runs at tick 20.
 fn after(speed: f32, rule: &str, ticks: u32) -> (Vec<[f32; 3]>, u64) {
     let (rule, more) = rule.split_once("fn ").map_or((rule, String::new()), |(a, b)| (a, format!("fn {b}")));
-    let rules = format!("fn walker_tick(g, me) {{ me.vz = {speed:?}; if tick() == 20 {{ g.n += 0; {rule} }} }} {more} fn walker_shot(g, me) {{ g.n += 1; }} fn walker_hail(g, me) {{ g.n += 10; }}");
+    let rules = format!(
+        "fn walker_tick(g, me) {{ me.vz = {speed:?}; if tick() == 20 {{ g.n += 0; {rule} }} }} {more} fn walker_shot(g, me) {{ g.n += 1; }} fn walker_hail(g, me) {{ g.n += 10; }}"
+    );
     let sim = open(MOVES, &rules).unwrap();
     (0..ticks).for_each(|_| sim.step(Keys::default()).unwrap());
     seen(&sim)
@@ -65,7 +67,11 @@ fn layers_go_over_each_other() {
     assert!(three.0[HEAD][0] < walks.0[HEAD][0] - 0.15 && three.0[HAND_R][1] > walks.0[HAND_R][1] + 0.5);
     assert!(apart(&three, &walks, FOOT_L) < 0.02, "{}", apart(&three, &walks, FOOT_L));
     // What lasts ends with nothing of it, and then all is as before.
-    let ended = after(1.2, r#"act(me, "lean"); act(me, "breathe"); after(me, 1, "ends"); fn walker_ends(g, me) { act(me, "lean", 0); act(me, "breathe", 0); }"#, 140);
+    let ended = after(
+        1.2,
+        r#"act(me, "lean"); act(me, "breathe"); after(me, 1, "ends"); fn walker_ends(g, me) { act(me, "lean", 0); act(me, "breathe", 0); }"#,
+        140,
+    );
     assert!((0..16).all(|b| apart(&ended, &after(1.2, "", 140), b) < 1e-4));
     // Recoil is short, over a whole movement too, and its moment counts.
     let waves = after(0.0, r#"act(me, "wave");"#, 24);
@@ -124,7 +130,11 @@ fn who_falls_with_strength_comes_closer_to_a_movement() {
 
 #[test]
 fn who_gets_up_does_it_without_a_jump() {
-    let sim = open(r#""wave": "Wave""#, "fn walker_tick(g, me) { if tick() == 10 { limp(me); } if tick() == 200 { limp(me, false); } }").unwrap();
+    let sim = open(
+        r#""wave": "Wave""#,
+        "fn walker_tick(g, me) { if tick() == 10 { limp(me); } if tick() == 200 { limp(me, false); } }",
+    )
+    .unwrap();
     (0..200).for_each(|_| sim.step(Keys::default()).unwrap());
     // Where the bones are in the world.
     let now = || {
@@ -135,7 +145,8 @@ fn who_gets_up_does_it_without_a_jump() {
     for tick in 0..60 {
         sim.step(Keys::default()).unwrap();
         let new = now();
-        let far = new.iter().zip(&last).map(|(a, b)| (0..3).map(|n| (a[n] - b[n]).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max);
+        let far =
+            new.iter().zip(&last).map(|(a, b)| (0..3).map(|n| (a[n] - b[n]).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max);
         assert!(far < 0.12, "something moves {far} in tick {tick}");
         if tick > 30 {
             knee = knee.min(new[HIPS][1]);
@@ -167,7 +178,10 @@ fn mistakes_in_layers_are_found() {
         ("", r#"limp(me, 7)"#, "limp"),
         ("", r#"limp(me, 0.5, "fold")"#, "unknown movement \"fold\""),
     ] {
-        let said = open(moves, &format!("fn walker_tick(g, me) {{ {rule}; }}")).and_then(|s| s.step(Keys::default())).err().unwrap_or_default();
+        let said = open(moves, &format!("fn walker_tick(g, me) {{ {rule}; }}"))
+            .and_then(|s| s.step(Keys::default()))
+            .err()
+            .unwrap_or_default();
         assert!(said.contains(says), "{moves} {rule}: {said}");
     }
 }

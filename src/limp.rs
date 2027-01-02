@@ -211,7 +211,9 @@ impl World {
             for ((joint, p), q) in l.joints.iter().zip(parts().iter().skip(1)).zip(all.into_iter().skip(1)) {
                 let Some(joint) = self.physics.0.impulse_joints.get_mut(*joint, strength > 0.0) else { continue };
                 let q = if q.w < 0.0 { -q } else { q };
-                for (axis, (part, limits)) in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ].into_iter().zip([q.x, q.y, q.z].into_iter().zip(p.turns)) {
+                for (axis, (part, limits)) in
+                    [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ].into_iter().zip([q.x, q.y, q.z].into_iter().zip(p.turns))
+                {
                     if limits != [0.0; 2] {
                         let to = (libm::asinf(part.clamp(-1.0, 1.0)) * 2.0).clamp(limits[0], limits[1]);
                         joint.data.set_motor(axis, to, 0.0, 12000.0 * strength * strength, 200.0 * strength);
@@ -310,7 +312,8 @@ impl World {
 
     /// For the hash of the world: where all parts are, and how fast.
     pub(crate) fn limbs(&self) -> impl Iterator<Item = [f32; 10]> {
-        let drive = self.limps.iter().filter_map(|l| l.drive).map(|(n, much)| [n as f32, much, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let drive =
+            self.limps.iter().filter_map(|l| l.drive).map(|(n, much)| [n as f32, much, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         let all = self.limps.iter().flat_map(|l| &l.bodies).filter_map(|b| self.physics.0.bodies.get(*b));
         all.map(|b| {
             let ([x, y, z], [a, c, d, w], v) = (b.translation().to_array(), b.rotation().to_array(), b.linvel());

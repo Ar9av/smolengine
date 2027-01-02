@@ -486,7 +486,11 @@ fn a_place_goes_with_what_its_things_are_doing() {
     let is = || {
         let w = sim.world();
         let all: Vec<_> = w.things.iter().filter(|t| t.alive && t.at[0] == 500.0 && game.kinds[t.kind].name != "hero").collect();
-        (all.len(), all.iter().map(|t| format!("{:?}", t.fields)).collect::<String>(), all.iter().map(|t| t.at[1]).fold(0.0, f32::max))
+        (
+            all.len(),
+            all.iter().map(|t| format!("{:?}", t.fields)).collect::<String>(),
+            all.iter().map(|t| t.at[1]).fold(0.0, f32::max),
+        )
     };
     go("", 90);
     let (many, doing, high) = is();

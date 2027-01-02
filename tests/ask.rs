@@ -248,6 +248,8 @@ fn a_link_holds_the_whole_game() {
     assert!(good, "{said}");
     let link = said.lines().find_map(|l| l.strip_prefix("https://example.com/#1")).unwrap();
     assert!(link.len() < 3000 && link.ends_with('e') && !link.contains(['+', '/', '=']), "{said}");
+    let (said, good) = run(&["share", "games/last-light"]);
+    assert!(good && said.contains("https://smolengine.com/play/#1"), "{said}");
     let (said, good) = run(&["share", "games/last-light", "--at", "example.com"]);
     assert!(!good && said.contains("--at needs"), "{said}");
     for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/games")).unwrap() {

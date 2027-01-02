@@ -1105,7 +1105,14 @@ impl Figure {
     }
 
     /// The same for one that is limp, as `World::lies` says.
-    pub fn pose_limp(&self, m: &Motion, after: u32, ground: Option<Ground>, lies: Option<(Vec<Mat4>, f32, f32)>, out: &mut Vec<f32>) {
+    pub fn pose_limp(
+        &self,
+        m: &Motion,
+        after: u32,
+        ground: Option<Ground>,
+        lies: Option<(Vec<Mat4>, f32, f32)>,
+        out: &mut Vec<f32>,
+    ) {
         let at = self.joints(m, after, ground, lies, &mut Vec::new());
         out.extend(self.rows(&at, m.bare).iter().flatten().flat_map(|r| r.to_array()));
     }

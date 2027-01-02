@@ -554,7 +554,8 @@ function play([starts, now, room], quiet) {
     if (least) { least.stop(); voices = voices.filter((v) => v !== least); }
   }
   const on = new Map(now.map((v) => [`${v.of} ${v.which}`, v]));
-  for (const [key, v] of on) if (!loops.has(key)) loops.set(key, begin(v, true));
+  // One that is silent knows nothing of walls yet, and waits.
+  for (const [key, v] of on) if (v.loud && !loops.has(key)) loops.set(key, begin(v, true));
   for (const [key, s] of loops) {
     const v = on.get(key), soft = key.startsWith('0 ') ? 0.25 : 0.02;
     s.parts.forEach((g, i) => g.gain.setTargetAtTime(v ? v.parts[i] : 0, t, soft));

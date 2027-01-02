@@ -150,7 +150,8 @@ fn a_timeline_is_a_part_of_the_world() {
 
 #[test]
 fn a_rule_can_skip_and_a_play_can_ask() {
-    let s = open(OPEN, SCENE, &RULES.replace("if pressed(\"jump\")", "if tick() == 9 { skip(\"scene\"); } if pressed(\"jump\")")).unwrap();
+    let s = open(OPEN, SCENE, &RULES.replace("if pressed(\"jump\")", "if tick() == 9 { skip(\"scene\"); } if pressed(\"jump\")"))
+        .unwrap();
     let asks = s.rules.question(r#"playing("scene")"#).unwrap();
     run(&s, "", 9);
     assert!(s.rules.is_true(&asks).unwrap());
@@ -194,15 +195,30 @@ fn mistakes_in_timelines_are_found() {
         (OPEN, "", r#"fn hero_tick(g, me) { timeline(me, "open"); }"#, "unknown timeline of hero \"open\""),
         (OPEN, "", r#"fn door_tick(g, me) { timeline(me, "open", 0.0 / 0.0); }"#, "not finite"),
         (OPEN, "", r#"fn door_tick(g, me) { timeline(me, "open", 1000); }"#, "from -100 to 100"),
-        (OPEN, "", r#"fn hero_tick(g, me) { for i in 0..50 { timeline(create("door", tick() * 3, 9, i * 3), "open", 0); } }"#, "1000 timelines are under way"),
+        (
+            OPEN,
+            "",
+            r#"fn hero_tick(g, me) { for i in 0..50 { timeline(create("door", tick() * 3, 9, i * 3), "open", 0); } }"#,
+            "1000 timelines are under way",
+        ),
         // One that puts itself off again and again within the scene that is skipped, and one that begins itself.
-        ("", r#""a": { "door.call": [[0, "b"], [3600, "b"]] }"#, r#"fn door_start(g, me) { timeline("a"); skip("a"); } fn door_b(g, me) { after(me, 0.02, "b"); }"#, "more than 1000 rules"),
+        (
+            "",
+            r#""a": { "door.call": [[0, "b"], [3600, "b"]] }"#,
+            r#"fn door_start(g, me) { timeline("a"); skip("a"); } fn door_b(g, me) { after(me, 0.02, "b"); }"#,
+            "more than 1000 rules",
+        ),
     ] {
         let s = open(of_door, of_game, rules).and_then(|s| (0..1100).try_for_each(|_| s.step(Keys::default())));
         assert!(s.as_ref().is_err_and(|e| e.contains(says)), "{of_door}{of_game}{rules}: {s:?}");
     }
     // This one is fine: each time begins in the next tick.
-    let s = open("", r#""a": { "door.call": [0, "b"] }"#, r#"fn door_start(g, me) { timeline("a"); } fn door_b(g, me) { g.n += 1; timeline("a"); }"#).unwrap();
+    let s = open(
+        "",
+        r#""a": { "door.call": [0, "b"] }"#,
+        r#"fn door_start(g, me) { timeline("a"); } fn door_b(g, me) { g.n += 1; timeline("a"); }"#,
+    )
+    .unwrap();
     run(&s, "", 50);
     assert!(field(&s, "n").parse::<u32>().unwrap() > 20, "{}", field(&s, "n"));
 }

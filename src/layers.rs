@@ -78,7 +78,8 @@ impl Rig {
 
     /// What `region` knows, for messages.
     fn parts(&self) -> Vec<&str> {
-        let usual = ["left arm", "right arm", "arms", "legs", "head", "chest", "waist", "upper body", "right forearm", "left forearm"];
+        let usual =
+            ["left arm", "right arm", "arms", "legs", "head", "chest", "waist", "upper body", "right forearm", "left forearm"];
         let bones = self.joints.iter().skip(1).take(60).map(|j| j.called.as_str()).filter(|n| !n.is_empty());
         usual.into_iter().filter(|n| !self.region(n).is_empty()).chain(bones).collect()
     }
@@ -327,7 +328,10 @@ impl Reader {
             };
             let three = |v: &Json| -> Option<Vec3> {
                 let n: Vec<f32> = v.as_array()?.iter().map(|n| n.as_f64().map_or(f32::NAN, |n| n as f32)).collect();
-                <[f32; 3]>::try_from(n).ok().filter(|n| n.iter().all(|n| n.abs() <= 180.0)).map(|n| Vec3::from(n) * 1.0_f32.to_radians())
+                <[f32; 3]>::try_from(n)
+                    .ok()
+                    .filter(|n| n.iter().all(|n| n.abs() <= 180.0))
+                    .map(|n| Vec3::from(n) * 1.0_f32.to_radians())
             };
             let (mut keys, mut good) = (Vec::<(f32, Vec3)>::new(), true);
             if let Some(stays) = three(v) {
@@ -352,7 +356,10 @@ impl Reader {
             tracks.push((joint, keys));
         }
         if tracks.is_empty() {
-            self.say(&format!("{at}.turns"), format!("needs a part of the body, like \"chest\", and up to {MOST_TURNED} of them"));
+            self.say(
+                &format!("{at}.turns"),
+                format!("needs a part of the body, like \"chest\", and up to {MOST_TURNED} of them"),
+            );
             return None;
         }
         let count = (long * FRAMES_PER_SECOND).ceil() as usize + 1;

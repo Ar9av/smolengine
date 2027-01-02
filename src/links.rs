@@ -65,7 +65,10 @@ impl Reader {
             let [from, to] = ["from", "to"].map(|key| self.position(&format!("{at}.{key}"), v.get(key)));
             let far = Vector::from(from).distance(to.into());
             if !(0.3..=100.0).contains(&far) {
-                self.say(&at, format!("\"from\" and \"to\" are {far:.1} apart, and must be from 0.3 to 100: both are seen from the thing"));
+                self.say(
+                    &at,
+                    format!("\"from\" and \"to\" are {far:.1} apart, and must be from 0.3 to 100: both are seen from the thing"),
+                );
             }
             if by == Some(By::Edge) && to[1] <= from[1] {
                 self.say(&at, "a climb leads up: \"to\" must be higher than \"from\"");
@@ -148,7 +151,9 @@ impl World {
         let t = &self.things[i];
         let ahead = (Vector::from(next) - Vector::from(t.at)).with_y(0.0);
         let ahead = ahead.normalize_or_zero() * ahead.length().min(0.6);
-        let Some((door, ..)) = self.sweep(game, shapes, i, ahead.into(), None).filter(|hit| self.is_door(game, hit.0)) else { return false };
+        let Some((door, ..)) = self.sweep(game, shapes, i, ahead.into(), None).filter(|hit| self.is_door(game, hit.0)) else {
+            return false;
+        };
         if way.knocked.is_none_or(|k| self.tick >= k + KNOCKS) {
             way.knocked = Some(self.tick);
             self.told.push((self.things[door].id, "knock".into(), Some(Value::Thing(Some(t.id)))));
@@ -188,7 +193,8 @@ impl World {
         let base = Vector::from(self.things[on].at);
         let name = WAYS.iter().find(|w| w.1 == over.by).map_or("", |w| w.0);
         let act = game.kinds[self.things[i].kind].figure.as_ref().and_then(|f| f.moves.iter().position(|m| m.name == name));
-        let climb = Climb::over(self.things[on].id, [from - base, to - base], turn, self.tick, (long / DT) as u32, (over.by, high));
+        let climb =
+            Climb::over(self.things[on].id, [from - base, to - base], turn, self.tick, (long / DT) as u32, (over.by, high));
         let t = &mut self.things[i];
         (t.turn, t.climb) = (turn, Some(climb));
         (t.glide, t.stood, t.grounded) = (None, None, false);
@@ -254,11 +260,18 @@ impl World {
                     let way = [me.vel[0] * cos + me.vel[1] * sin, me.vel[1] * cos - me.vel[0] * sin].map(|n| n * part);
                     let off = |to: [f32; 2]| libm::hypotf(way[0] - to[0], way[1] - to[1]) / speed;
                     let went = if t.motion.went == [0.0; 2] { me.vel } else { t.motion.went };
-                    let mut cost = off(me.vel) + 0.5 * off(went) + if turn > 0.0 { 0.1 } else { 0.0 } + if part == 0.0 { 0.8 } else { 0.0 };
+                    let mut cost =
+                        off(me.vel) + 0.5 * off(went) + if turn > 0.0 { 0.1 } else { 0.0 } + if part == 0.0 { 0.8 } else { 0.0 };
                     for (_, other) in &near {
                         // Both give way, and who came later gives more, so that two in a narrow door do not wait for each other.
                         let moves = other.vel != [0.0; 2] && game.kinds[self.things[other.i].kind].ways.avoids;
-                        let share = if !moves { 1.0 } else if other.i < me.i { 0.7 } else { 0.4 };
+                        let share = if !moves {
+                            1.0
+                        } else if other.i < me.i {
+                            0.7
+                        } else {
+                            0.4
+                        };
                         let by = [0, 1].map(|n| (way[n] - (1.0 - share) * me.vel[n]) / share - other.vel[n]);
                         let soon = meet([0, 1].map(|n| other.at[n] - me.at[n]), by, (me.wide + other.wide) * 1.05);
                         cost += soon.map_or(0.0, |s| 2.0 * (1.0 - s / AHEAD).max(0.0));

@@ -174,7 +174,10 @@ impl World {
                 (Some(a), Some(b)) => Vector::from(a).distance(b.into()) < 1.0,
                 (a, b) => a == b,
             })
-            .filter(|w| self.tick < w.made.saturating_add(again) && self.tick < w.made + if w.found { AGAIN + far } else { MUCH_LATER } + self.things[i].id % 8);
+            .filter(|w| {
+                self.tick < w.made.saturating_add(again)
+                    && self.tick < w.made + if w.found { AGAIN + far } else { MUCH_LATER } + self.things[i].id % 8
+            });
         // When many look for a way at once, some wait for the next tick.
         if self.searched.0 != self.tick {
             self.searched = (self.tick, 0);
@@ -244,7 +247,11 @@ impl World {
         // What it costs to get to a place, from where, and its ground.
         let mut best: BTreeMap<Cell, (i32, Cell, Spot)> = BTreeMap::from([(start, (0, start, ground))]);
         let (mut nearest, mut found) = ((guess(start), start), false);
-        let links = if game.kinds[t.kind].body == Body::Character { self.links(game).into_iter().take(MOST_ASKED).collect() } else { Vec::new() };
+        let links = if game.kinds[t.kind].body == Body::Character {
+            self.links(game).into_iter().take(MOST_ASKED).collect()
+        } else {
+            Vec::new()
+        };
         let cell_of = |p: [f32; 3]| [p[0] - t.at[0], p[2] - t.at[2]].map(|n| (n / cell).round().clamp(-1e4, 1e4) as i32);
         let links: Vec<_> = links.into_iter().map(|l| (cell_of(l.from), cell_of(l.to), l)).collect();
         // The link by which one gets to a place, if that is the best way to it.
@@ -311,7 +318,8 @@ impl World {
                 now += 1;
                 continue;
             }
-            let end = (now + 1..cells.len().min(now + 24)).find(|n| by.contains_key(&cells[*n])).unwrap_or(cells.len().min(now + 24));
+            let end =
+                (now + 1..cells.len().min(now + 24)).find(|n| by.contains_key(&cells[*n])).unwrap_or(cells.len().min(now + 24));
             let far = (now + 1..end).rev().find(|n| *n == now + 1 || g.straight(here, cells[*n]));
             now = far.unwrap_or(now + 1);
             let [x, z] = g.middle(cells[now]);

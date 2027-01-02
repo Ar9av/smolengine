@@ -359,7 +359,8 @@ impl World {
                             } else if kind.body == Body::Character {
                                 // It walks, and somebody can stand in its way: then it does not jump to where it should be.
                                 let last = track.around((run.at - run.speed).clamp(0.0, game.timelines[run.which].long), start);
-                                let last = if let (To::Mix(a), To::Mix(b), part) = &last { a[0] + (b[0] - a[0]) * part } else { now[0] };
+                                let last =
+                                    if let (To::Mix(a), To::Mix(b), part) = &last { a[0] + (b[0] - a[0]) * part } else { now[0] };
                                 let most = (to - last as f32).abs() / DT * 1.5 + 0.5;
                                 t.vel[n] = ((to - t.at[n]) / DT).clamp(-most, most);
                             } else {
@@ -635,7 +636,9 @@ impl Known<'_> {
             (None, None) if name == "shot" => return Ok((None, Part::Shot)),
             (None, None) if name == "sound" => return Ok((None, Part::Sound)),
             (None, None) => {
-                return Err("write \"shot\", \"sound\" or a name with a dot, like \"game.score\", \"look.fog\" or \"door.y\"".into());
+                return Err(
+                    "write \"shot\", \"sound\" or a name with a dot, like \"game.score\", \"look.fog\" or \"door.y\"".into()
+                );
             }
             (None, Some(("game", field))) => return Ok((None, Part::Game(pick("game field", field, &names(self.fields))?))),
             (None, Some(("look", look))) => return Ok((None, Part::Scene(pick("look", look, &SCENE)?))),
@@ -691,7 +694,8 @@ impl Known<'_> {
             }
             Part::Shot if v.is_null() => return Ok(To::Free),
             Part::Shot => {
-                let n: Vec<f64> = v.as_array().into_iter().flatten().filter_map(Json::as_f64).filter(|n| n.abs() <= 1e6).collect();
+                let n: Vec<f64> =
+                    v.as_array().into_iter().flatten().filter_map(Json::as_f64).filter(|n| n.abs() <= 1e6).collect();
                 let n = <[f64; 6]>::try_from(n).ok().filter(|n| (0..3).any(|i| (n[i] - n[i + 3]).abs() >= 0.1));
                 let says = "needs where the camera is and what it looks at, [x, y, z, tx, ty, tz], or null for the player";
                 return Ok(To::Mix(n.ok_or(says)?));
@@ -740,7 +744,9 @@ fn curve(v: &Json) -> Result<Curve, String> {
         points.push(if fits { [t, way] } else { [99.0; 2] });
     }
     if points.len() > 32 || points.iter().any(|p| p[0] > 1.0) || points.last() != Some(&[1.0, 1.0]) {
-        return Err("a curve is a name like \"spring\", or up to 32 points [time, part of the way], like [[0.5, 1.2], [1, 1]]".into());
+        return Err(
+            "a curve is a name like \"spring\", or up to 32 points [time, part of the way], like [[0.5, 1.2], [1, 1]]".into()
+        );
     }
     Ok(Curve::Own(points))
 }
@@ -831,7 +837,14 @@ impl Reader {
             let (mut all, mut last) = (Vec::new(), -1.0);
             for (i, key) in keys.iter().enumerate() {
                 let at = format!("{at}[{i}]");
-                match self.key(&at, kind, if of == Part::At { Part::Axis(n) } else { of }, key, (of == Part::At).then_some(n), known) {
+                match self.key(
+                    &at,
+                    kind,
+                    if of == Part::At { Part::Axis(n) } else { of },
+                    key,
+                    (of == Part::At).then_some(n),
+                    known,
+                ) {
                     Ok(key) if key.at > last => {
                         last = key.at;
                         all.push(key);
@@ -848,7 +861,15 @@ impl Reader {
     }
 
     /// `n`: which part of the value this is about.
-    fn key(&mut self, at: &str, kind: Option<usize>, of: Part, key: &Json, n: Option<usize>, known: &Known) -> Result<Key, String> {
+    fn key(
+        &mut self,
+        at: &str,
+        kind: Option<usize>,
+        of: Part,
+        key: &Json,
+        n: Option<usize>,
+        known: &Known,
+    ) -> Result<Key, String> {
         let v = key.get(1).filter(|_| key.get(3).is_none()).ok_or("must be [seconds, value] or [seconds, value, curve]")?;
         let v = n.map_or(Some(v), |n| v.get(n)).ok_or("needs [x, y, z]")?;
         let time = key[0].as_f64().filter(|t| (0.0..=f64::from(LONGEST)).contains(t));

@@ -42,7 +42,8 @@ const SENSES: &str = r#""senses": { "of": "hero", "sight": 20, "forgets": 1 }"#;
 
 #[test]
 fn a_guard_sees_hears_feels_and_forgets() {
-    let walks = "fn hero_tick(g, me) { if tick() == 60 { me.x = 8; } if tick() == 120 { me.x = 0; } if tick() == 240 { noise(me, 12); } }
+    let walks =
+        "fn hero_tick(g, me) { if tick() == 60 { me.x = 8; } if tick() == 120 { me.x = 0; } if tick() == 240 { noise(me, 12); } }
         fn guard_notice(g, me, other) { g.log += `${other.kind} ${me.knows_by};`; }";
     let s = Sim::new(&game(SENSES, "", "", walks).unwrap(), 1, 0).unwrap();
     run(&s, 59);

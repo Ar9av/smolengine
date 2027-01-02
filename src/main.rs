@@ -101,8 +101,8 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
   smolengine export <folder> <where>      a program to give to people, for the system this runs on
   smolengine export <folder> <where> --web
                                           a folder for any web host, which plays the game in a browser
-  smolengine share <folder> --at https://example.com/play/
-                                          a link that holds the whole game; at that address is such a folder, of any game
+  smolengine share <folder>               a link that holds the whole game and opens at smolengine.com
+      --at https://example.com/play/      or at such a folder of your own, of any game
 
   smolengine mcp                          the same for agents, as MCP tools: guide, check and play
 
@@ -396,6 +396,9 @@ fn replay(folder: &str, files: &pack::Files) -> Result<(), Vec<String>> {
     let game = Rc::new(Game::open(&text("game.json"), &text("game.rhai"), &load)?);
     check_game(&game, &read(folder)?.plays).map(|_| ())
 }
+
+/// A page with the player, for links to games that say nothing else.
+const PLAYER: &str = "https://smolengine.com/play/";
 
 /// Says a link that holds the whole game.
 fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
@@ -780,9 +783,10 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             _ => Err(vec!["write: smolengine join <address>, or smolengine join <address> \"hold right 2s\"".into()]),
         },
         Some("share") => match &args[1..] {
+            [folder] => share(folder, PLAYER, out).map(|()| true),
             [folder, flag, at] if flag == "--at" => share(folder, at, out).map(|()| true),
             _ => Err(vec![
-                "write: smolengine share <folder> --at <address of a page from `smolengine export <folder> <where> --web`>"
+                "write: smolengine share <folder>, or with --at <address of a page from `smolengine export <folder> <where> --web`>"
                     .into(),
             ]),
         },

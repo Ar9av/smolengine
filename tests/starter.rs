@@ -137,7 +137,8 @@ fn the_rules_in_the_other_guides_are_right() {
                 let guard = guide.split("\"guard\": { ..., \"senses\"").nth(1).unwrap().split("```").next().unwrap();
                 let begin = json.find("\"guard\": {").unwrap();
                 let end = begin + json[begin..].find('\n').unwrap();
-                let guard = format!("\"guard\": {{ \"shape\": \"box 1 1 1\", \"body\": \"moving\", \"senses\"{},", guard.trim_end());
+                let guard =
+                    format!("\"guard\": {{ \"shape\": \"box 1 1 1\", \"body\": \"moving\", \"senses\"{},", guard.trim_end());
                 json.replacen(&json[begin..end], &guard.replace("\"hero\"", "\"player\""), 1)
             } else {
                 json.clone()
