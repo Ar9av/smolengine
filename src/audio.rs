@@ -224,11 +224,8 @@ pub fn heard(
         };
         voice(*which, of.unwrap_or(0), at, *how)
     });
-    let [mut starts, mut loops] = [starts.collect::<Vec<_>>(), loops.collect()].map(|all| {
-        let mut order: Vec<usize> = (0..all.len()).collect();
-        crate::sim::least_first(&mut order, &|i| -all[i].0.loud());
-        order.into_iter().map(|i| all[i]).collect::<Vec<_>>()
-    });
+    let [mut starts, mut loops] = [starts.collect::<Vec<_>>(), loops.collect()];
+    [&mut starts, &mut loops].into_iter().for_each(|all| crate::sort::sort_by(all, |a, b| b.0.loud().total_cmp(&a.0.loud())));
     // The same one twice at once would only be louder.
     let mut known = BTreeSet::new();
     starts.retain(|v| known.insert(v.0.sound));

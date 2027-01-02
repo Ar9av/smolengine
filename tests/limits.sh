@@ -42,9 +42,12 @@ limit "one tick of 500 things, microseconds" "$(awk '/ user / {print int($3 * 10
 "$work/smolengine" play tests/drawn up > "$work/drawn"
 "$work/smolengine" play tests/broken all > "$work/broken"
 "$work/smolengine" play tests/valley there-and-back > "$work/valley"
-mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" "$work/math" "$work/stones" "$work/wild" "$work/cloth" "$work/moth" "$work/forest" "$work/wide" "$work/powers" "$work/roads" "$work/drawn" "$work/broken" "$work/valley" | tr '\n' ' ')
+"$work/smolengine" play tests/scene all > "$work/scene"
+"$work/smolengine" play tests/fighters all > "$work/fighters"
+"$work/smolengine" play tests/patrol all > "$work/patrol"
+mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" "$work/math" "$work/stones" "$work/wild" "$work/cloth" "$work/moth" "$work/forest" "$work/wide" "$work/powers" "$work/roads" "$work/drawn" "$work/broken" "$work/valley" "$work/scene" "$work/fighters" "$work/patrol" | tr '\n' ' ')
 cp web/player.js "$work/player.mjs" && node --check "$work/player.mjs" || { echo "FAILED  web/player.js has a mistake"; exit 1; }
 node tests/pad.mjs || { echo "FAILED  a gamepad in the browser"; failed=1; }
-theirs=$(node tests/web.mjs tests/busy long games/starter win tests/math all tests/stones fall tests/wild all tests/cloth all games/moth-watch win tests/forest all tests/wide corner tests/powers all tests/roads all tests/drawn up tests/broken all tests/valley there-and-back)
-if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end fourteen plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
+theirs=$(node tests/web.mjs tests/busy long games/starter win tests/math all tests/stones fall tests/wild all tests/cloth all games/moth-watch win tests/forest all tests/wide corner tests/powers all tests/roads all tests/drawn up tests/broken all tests/valley there-and-back tests/scene all tests/fighters all tests/patrol all)
+if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end seventeen plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
 exit $failed

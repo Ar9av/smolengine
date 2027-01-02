@@ -595,7 +595,7 @@ impl Land {
 
     /// Lays roads, rivers and ridges on the hills, or says why that is too much.
     pub fn lay(&mut self, mut all: Vec<Line>) -> Result<(), String> {
-        all.sort_by_key(|l| l.way as u8);
+        crate::sort::sort_by(&mut all, |a, b| (a.way as u8).cmp(&(b.way as u8)));
         let (cell, mut pieces) = (self.cell()[0].max(self.cell()[1]), 0);
         for line in all {
             let mut points = line.points();

@@ -1,5 +1,6 @@
 //! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
 
+use crate::figure::layers::SLACK;
 use crate::play::{Keys, TICKS_PER_SECOND};
 use crate::saved;
 use crate::sim::{Event, Fade, MOST_SCENE, Over, SCENE, Shapes, Shot, What, World, focus, leap};
@@ -115,6 +116,24 @@ impl Shared {
         }
     }
 
+    /// Lets a sound begin, from a thing or from nowhere. One that goes on is changed.
+    pub(crate) fn sound(&self, i: Option<usize>, which: usize, how: [f32; 2]) -> Result<(), String> {
+        let sound = &self.game.sounds[which];
+        let (from, new) = {
+            let w = &mut *self.world.borrow_mut();
+            let t = i.map(|i| &w.things[i]);
+            let new = !sound.loops || w.show.loops.insert((t.map(|t| t.id), which), how).is_none();
+            (t.map(|t| (t.kind, t.at)), new)
+        };
+        if self.world.borrow().show.loops.len() > MOST_LOOPS {
+            return Err(format!("more than {MOST_LOOPS} loops are on: end some with hush(me, \"{}\")", sound.name));
+        }
+        if new {
+            self.log(What::Sound(which, from, how));
+        }
+        Ok(())
+    }
+
     /// Finds a kind to look through all its things. Looking counts as script steps, or a loop around it could run for minutes.
     fn search(&self, name: &str) -> Res<usize> {
         let kind = self.kind(name)?;
@@ -153,7 +172,7 @@ impl Shared {
     fn near_first(&self, m: Me, mut all: Vec<usize>, what: &str, smaller: &str) -> Res<rhai::Array> {
         self.steps.set(self.steps.get() + all.len() as u64 / 8);
         let w = self.world.borrow();
-        crate::sim::least_first(&mut all, &|i| w.distance(m.0, i));
+        crate::sort::sort_by(&mut all, |a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
         let many = all.len();
         Self::list(all, &format!("{what} finds {many} things: use a smaller {smaller}"))
     }
@@ -886,19 +905,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let (which, [high, loud]) = (named(c, name)?, how);
         // An engine that runs a little too fast is no mistake.
         let how = [(number(&high)? as f32).clamp(0.1, 8.0), (number(&loud)? as f32).clamp(0.0, 4.0)];
-        let (from, new) = {
-            let w = &mut *c.world.borrow_mut();
-            let t = m.map(|m| &w.things[m.0]);
-            let new = !c.game.sounds[which].loops || w.show.loops.insert((t.map(|t| t.id), which), how).is_none();
-            (t.map(|t| (t.kind, t.at)), new)
-        };
-        if c.world.borrow().show.loops.len() > MOST_LOOPS {
-            return Err(format!("more than {MOST_LOOPS} loops are on: end some with hush(me, \"{name}\")").into());
-        }
-        if new {
-            c.log(What::Sound(which, from, how));
-        }
-        Ok(())
+        Ok(c.sound(m.map(|m| m.0), which, how)?)
     };
     // How high and how loud may be left out.
     let usual = || Dynamic::from(1_i64);
@@ -972,7 +979,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.log(What::Squash(kind));
         Ok(())
     });
-    let act = |c: &Shared, m: Me, name: &str, stay: bool| -> Res<()> {
+    let act = |c: &Shared, m: Me, name: &str, how: Dynamic| -> Res<()> {
         let kind = c.world.borrow().things[m.0].kind;
         let k = &c.game.kinds[kind];
         let Some(figure) = &k.figure else {
@@ -981,14 +988,28 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let Some(which) = figure.moves.iter().position(|known| known.name == name) else {
             return Err(no_move(k, name).into());
         };
-        c.world.borrow_mut().begin(&c.game, m.0, which, stay);
+        let (much, layer) = (how.as_bool().map_or_else(|_| within("act", &how, -2.0, 2.0), |stay| Ok(f32::from(u8::from(stay))))?, figure.layer(which));
+        match layer {
+            // Who leans says so on every tick.
+            Some(_) if !c.world.borrow_mut().begin_layer(&c.game, m.0, which, much) => return Ok(()),
+            Some(_) => {}
+            None if how.is_bool() => c.world.borrow_mut().begin(&c.game, m.0, which, much > 0.0),
+            None => {
+                let says = "how much of it is seen is for movements that go over the others, with \"only\", \"adds\" or \"turns\"";
+                return Err(format!("act(me, \"{name}\", true) lets it stay as it ends: {says}").into());
+            }
+        }
         c.log(What::Act(kind, name.into()));
         Ok(())
     };
     let c = s.clone();
-    e.register_fn("act", move |m: Me, name: &str| act(&c, m, name, false));
+    e.register_fn("act", move |m: Me, name: &str| {
+        let figure = c.game.kinds[c.world.borrow().things[m.0].kind].figure.as_ref();
+        let over = figure.is_some_and(|f| f.moves.iter().any(|m| m.name == name && m.layer.is_some()));
+        act(&c, m, name, over.into())
+    });
     let c = s.clone();
-    e.register_fn("act", move |m: Me, name: &str, stay: bool| act(&c, m, name, stay));
+    e.register_fn("act", move |m: Me, name: &str, how: Dynamic| act(&c, m, name, how));
     let carry = |c: &Shared, m: Me, name: &str, there: bool| -> Res<()> {
         let (kind, t) = (c.kind(name)?, &mut c.world.borrow_mut().things[m.0]);
         let k = &c.game.kinds[t.kind];
@@ -1106,17 +1127,45 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("menu", move |name: &str, waits: bool| menu(&c, name, waits));
     let c = s.clone();
     e.register_fn("menu", move || c.world.borrow().menu.and_then(|m| c.game.menus.get(m.0)).cloned().unwrap_or_default());
-    let limp = |c: &Shared, m: Me, falls: bool| -> Res<bool> {
+    let limp = |c: &Shared, m: Me, falls: bool, drive: Option<(usize, f32)>| -> Res<bool> {
         let was = c.world.borrow().things[m.0].limp;
-        let now = c.world.borrow_mut().limp(&c.game, &c.shapes, m.0, falls)?;
+        let now = c.world.borrow_mut().limp(&c.game, &c.shapes, m.0, falls, drive)?;
         // Eleven bodies and their joints are made or taken away.
         c.steps.set(c.steps.get() + if was == now { 0 } else { 110 });
         Ok(now)
     };
     let c = s.clone();
-    e.register_fn("limp", move |m: Me| limp(&c, m, true));
+    e.register_fn("limp", move |m: Me| limp(&c, m, true, None));
     let c = s.clone();
-    e.register_fn("limp", move |m: Me, falls: bool| limp(&c, m, falls));
+    // Whether all of it falls, only an arm, or all of it with some strength left, which brings it toward a movement.
+    let some = move |c: &Shared, m: Me, what: Dynamic, more: Option<Dynamic>| -> Res<bool> {
+        let kind = &c.game.kinds[c.world.borrow().things[m.0].kind];
+        let more = more.as_ref();
+        if let (Ok(falls), None) = (what.as_bool(), more) {
+            return limp(c, m, falls, None);
+        }
+        if let (Ok(part), Some(falls)) = (what.as_immutable_string_ref(), more.map_or(Some(true), |m| m.as_bool().ok())) {
+            let known = (0..SLACK.len()).filter(|n| kind.figure.as_ref().is_some_and(|f| f.can_hang(*n)));
+            let Some(part) = known.clone().find(|n| SLACK[*n] == part.as_str()) else {
+                return Err(unknown(&format!("limb of {}", kind.name), &part, known.map(|n| SLACK[n])).into());
+            };
+            c.world.borrow_mut().things[m.0].motion.hangs(part, falls);
+            if falls {
+                c.log(What::Act(c.world.borrow().things[m.0].kind, format!("limp {}", SLACK[part])));
+            }
+            return Ok(falls);
+        }
+        let strength = within("limp", &what, 0.0, 1.0)?;
+        let name = more.map(|m| m.clone().into_immutable_string()).transpose();
+        let name = name.map_err(|_| "write limp(me, 0.5, \"cower\") with the name of a movement, or limp(me, \"left arm\", false)")?;
+        let moves = kind.figure.iter().flat_map(|f| &f.moves);
+        let which = name.map_or(Some(0), |name| moves.clone().position(|m| m.name == name.as_str()));
+        let which = which.ok_or_else(|| no_move(kind, more.map(|m| m.to_string()).unwrap_or_default().as_str()))?;
+        limp(c, m, true, Some((which, strength)))
+    };
+    let c2 = c.clone();
+    e.register_fn("limp", move |m: Me, what: Dynamic| some(&c, m, what, None));
+    e.register_fn("limp", move |m: Me, what: Dynamic, more: Dynamic| some(&c2, m, what, Some(more)));
     let c = s.clone();
     e.register_fn("shake", move |far: Dynamic| -> Res<()> {
         let far = within("shake", &far, 0.0, 5.0)?;
@@ -1165,7 +1214,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
             }
         };
         let ticks = (seconds * TICKS_PER_SECOND as f32).round() as u32;
-        w.show.shot[player] = Some(Shot { from, to, start: w.tick, ticks });
+        w.show.shot[player] = Some(Shot { from, to, start: w.tick, ticks, fixed: None });
         drop(w);
         c.log(What::Shot);
         Ok(())
@@ -1250,10 +1299,39 @@ fn engine(s: &Rc<Shared>) -> Engine {
         if w.later.len() >= MOST_LATER {
             return Err(format!("{MOST_LATER} rules already wait for their time: call after() once, not on every tick").into());
         }
-        let new = (w.tick + ticks, w.things[m.0].id, rule.chars().take(100).collect());
-        w.later.push(new);
+        w.put_off(ticks, m.0, rule.chars().take(100).collect());
         Ok(())
     });
+    // Of a thing, or of the whole game: then it is left out.
+    let timeline = |c: &Shared, what: &str, m: Option<Me>, name: &Dynamic, speed: &Dynamic| -> Res<Dynamic> {
+        let name = name.as_immutable_string_ref().map_err(|t| format!("{what} needs the name of a timeline, not {t}"))?;
+        let (who, speed) = (m.map(|m| m.0), within(what, speed, -100.0, 100.0)?);
+        let kind = who.map(|i| c.world.borrow().things[i].kind);
+        let Some(which) = c.game.timelines.iter().position(|t| t.kind == kind && t.name == name.as_str()) else {
+            let known = c.game.timelines.iter().filter(|t| t.kind == kind).map(|t| t.name.as_str());
+            let of = kind.map_or("the game", |k| &c.game.kinds[k].name);
+            return Err(unknown(&format!("timeline of {of}"), &name, known).into());
+        };
+        match what {
+            // Questions of a play ask this too, while they read the world.
+            "playing" => return Ok(c.world.borrow().playing(which, who).into()),
+            "skip" => c.world.borrow_mut().skip_timeline(which, who),
+            _ => c.world.borrow_mut().begin_timeline(&c.game, which, who, speed.into())?,
+        }
+        Ok(Dynamic::UNIT)
+    };
+    for what in ["timeline", "playing", "skip"] {
+        let c = s.clone();
+        e.register_fn(what, move |name: Dynamic| timeline(&c, what, None, &name, &1_i64.into()));
+        let c = s.clone();
+        e.register_fn(what, move |a: Dynamic, b: Dynamic| match a.clone().try_cast::<Me>() {
+            None if what == "timeline" => timeline(&c, what, None, &a, &b),
+            None => Err(format!("write {what}(me, \"open\") or {what}(\"intro\")").into()),
+            me => timeline(&c, what, me, &b, &1_i64.into()),
+        });
+    }
+    let c = s.clone();
+    e.register_fn("timeline", move |m: Me, name: Dynamic, speed: Dynamic| timeline(&c, "timeline", Some(m), &name, &speed));
     // All fields and slots are gone through, whether that helps or not.
     let carry = |c: &Shared| {
         let w = c.world.borrow();
@@ -1308,7 +1386,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
             return Err(format!("effect takes a number of stacks from 1 to {MOST_STACKS}, not {most}").into());
         }
         ends.push(end);
-        ends.sort_unstable();
+        ends.sort();
         ends.drain(..ends.len().saturating_sub(most as usize));
         Ok(())
     };
@@ -1357,6 +1435,8 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let with = from_script(&with, &c.world.borrow())?;
         tell(&c, to, rule, Some(with))
     });
+    // Kinds that somebody has senses for.
+    let senses: Vec<usize> = (0..s.game.kinds.len()).filter(|of| (0..s.game.kinds.len()).any(|k| World::minds(&s.game, k, *of))).collect();
     // Most kinds have no ears.
     let hears: Vec<bool> = s.game.kind_names().map(|k| s.game.rules.contains(&format!("{k}_hear"))).collect();
     let c = s.clone();
@@ -1364,8 +1444,29 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let radius = within("noise", &radius, 0.0, 1e6)?;
         let all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| hears[t.kind]));
         let from = c.world.borrow().things[m.0].id;
-        all.into_iter().try_for_each(|i| tell(&c, Me(i), "hear", Some(Value::Thing(Some(from)))))
+        all.into_iter().try_for_each(|i| tell(&c, Me(i), "hear", Some(Value::Thing(Some(from)))))?;
+        let kind = c.world.borrow().things[m.0].kind;
+        if senses.contains(&kind) {
+            let all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| World::minds(&c.game, t.kind, kind)));
+            // Each of them can tell many others.
+            all.into_iter().for_each(|i| c.look(4, || c.world.borrow_mut().notice(&c.game, i, m.0, "noise")));
+        }
+        Ok(())
     });
+    let notice = |c: &Shared, m: Me, other: Me, by: &str| -> Res<()> {
+        let kind = &c.game.kinds[c.world.borrow().things[m.0].kind];
+        if kind.mind.is_none() {
+            return Err(format!("notice needs \"senses\" in game.json for {}", kind.name).into());
+        }
+        c.look(4, || c.world.borrow_mut().notice(&c.game, m.0, other.0, &by.chars().take(20).collect::<String>()));
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("notice", move |m: Me, other: Me| notice(&c, m, other, "rule"));
+    let c = s.clone();
+    e.register_fn("notice", move |m: Me, other: Me, by: &str| notice(&c, m, other, by));
+    let c = s.clone();
+    e.register_fn("done", move |m: Me| c.world.borrow_mut().done(m.0));
     e.register_fn("toward", |from: Dynamic, to: Dynamic, step: Dynamic| -> Res<f64> {
         let (from, to, step) = (number(&from)?, number(&to)?, number(&step)?.abs());
         Ok(from + (to - from).clamp(-step, step))
@@ -1479,8 +1580,23 @@ impl Rules {
         self.hooks[kind][event].is_some() || event == 1 && !self.states[kind].1.is_empty()
     }
 
-    /// Runs the rule that the thing's field `state` names.
+    /// Runs the rule that the thing's field `state` names. One inside others comes after those.
     pub fn state(&self, me: usize) -> Result<(), String> {
+        let all: Option<Vec<String>> = {
+            let w = self.shared.world.borrow();
+            let (kind, t) = (&self.shared.game.kinds[w.things[me].kind], &w.things[me]);
+            let names = |now| kind.mind.iter().flat_map(|m| m.names(now)).map(|n| format!("{}_{n}", kind.name)).collect();
+            t.mind.as_ref().map(names)
+        };
+        if let Some(all) = all {
+            let known = &self.states[self.shared.world.borrow().things[me].kind].1;
+            for name in all.iter().filter(|n| known.contains(n)) {
+                if self.shared.world.borrow().things[me].alive {
+                    self.run(name, me, None)?;
+                }
+            }
+            return Ok(());
+        }
         let (name, known) = {
             let w = self.shared.world.borrow();
             let (kind, t) = (&self.shared.game.kinds[w.things[me].kind], &w.things[me]);
@@ -1722,6 +1838,7 @@ pub(crate) fn changes(name: &str) -> bool {
         && ![
             "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
             "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint", "overlaps", "blow",
+            "playing",
         ]
         .contains(&name)
 }
@@ -1788,12 +1905,13 @@ enum Names {
     Rule(&'static str),
     /// What this function began somewhere.
     Wait(&'static str),
+    Timeline,
     Any,
 }
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 78] = [
+const CALLS: [(&str, &str, &[Names]); 83] = [
     ("volume", "volume(\"music\", 0.3)", &[Names::Group, Any]),
     ("amount", "amount(\"right\")", &[Control]),
     ("rumble", "rumble(0.5, 0.2)", &[Any, Any, Any]),
@@ -1845,7 +1963,7 @@ const CALLS: [(&str, &str, &[Names]); 78] = [
     ("burst", "burst(me)", &[Any]),
     ("flash", "flash(me)", &[Any]),
     ("squash", "squash(me, 0.6)", &[Any, Any]),
-    ("act", "act(me, \"wave\", true)", &[Any, Names::Move, Any]),
+    ("act", "act(me, \"wave\", true) or act(me, \"lean\", 0.5)", &[Any, Names::Move, Any]),
     ("carry", "carry(me, \"sword\", false)", &[Any, Names::Kind, Any]),
     ("gaze", "gaze(me, other)", &[Any, Any]),
     (
@@ -1861,8 +1979,13 @@ const CALLS: [(&str, &str, &[Names]); 78] = [
     ("seek", "seek(me, other, 3)", &[Any, Any, Any]),
     ("route", "route(me, other, 3) or route(me, x, y, z, 3)", &[Any, Any, Any, Any, Any]),
     ("sees", "sees(me, other, 90)", &[Any, Any, Any]),
+    ("notice", "notice(me, other, \"pain\")", &[Any, Any, Any]),
+    ("done", "done(me)", &[Any]),
     ("every", "every(0.5)", &[Any]),
     ("after", "after(me, 2, \"explode\")", &[Any, Any, Names::Rule("(g, me)")]),
+    ("timeline", "timeline(me, \"open\"), timeline(\"intro\") or timeline(me, \"open\", -1)", &[Names::Timeline, Names::Timeline, Any]),
+    ("playing", "playing(me, \"open\") or playing(\"intro\")", &[Names::Timeline, Names::Timeline]),
+    ("skip", "skip(me, \"open\") or skip(\"intro\")", &[Names::Timeline, Names::Timeline]),
     ("tell", "tell(other, \"hurt\", 5)", &[Any, Names::Rule("(g, me, value)"), Any]),
     ("noise", "noise(me, 10)", &[Any, Any]),
     ("toward", "toward(me.x, 5, 0.1)", &[Any, Any, Any]),
@@ -1876,7 +1999,7 @@ const CALLS: [(&str, &str, &[Names]); 78] = [
     ("look", "look(\"sky\", \"#ffb070\", 3)", &[Any, Any, Any]),
     ("win", "win(\"a new record\")", &[Any]),
     ("lose", "lose(\"fell\")", &[Any]),
-    ("limp", "limp(me) or limp(me, false)", &[Any, Any]),
+    ("limp", "limp(me), limp(me, false), limp(me, \"left arm\") or limp(me, 0.5, \"cower\")", &[Any, Any, Any]),
     ("menu", "menu(\"shop\", true) or menu(\"\") or menu()", &[Names::Menu, Any]),
     ("tick", "tick()", &[]),
     ("random", "random()", &[]),
@@ -2010,7 +2133,34 @@ impl<'a> Reading<'a> {
             }
             body.statements().iter().for_each(|s| self.walk(s, &roles));
         }
+        for (kind, rule) in self.game.timelines.iter().flat_map(|t| t.calls()) {
+            let name = format!("{}_{rule}", self.game.kinds[kind].name);
+            if self.functions.get(&name).is_none_or(|n| !n.contains(&2)) {
+                self.out.push(format!("game.rhai: a timeline in game.json has a \"call\" for this: write fn {name}(g, me)"));
+            }
+            self.used.push(name);
+        }
         for k in &self.game.kinds {
+            for (name, needs) in k.mind.iter().flat_map(|m| m.all_names()) {
+                let name = format!("{}_{name}", k.name);
+                if needs && self.functions.get(&name).is_none_or(|n| !n.contains(&2)) {
+                    self.out.push(format!("game.rhai: \"thinks\" of {} in game.json names this: write fn {name}(g, me)", k.name));
+                }
+            }
+            if k.mind.is_some() {
+                self.used.push(format!("{}_notice", k.name));
+            }
+            let knock = format!("{}_knock", k.name);
+            if k.ways.door.is_some() {
+                if self.functions.get(&knock).is_none_or(|n| !n.contains(&3)) {
+                    self.out.push(format!(
+                        "game.rhai: {} is a \"door\" in game.json: write fn {knock}(g, me, other), which runs when somebody \
+                         on his way stands before it",
+                        k.name
+                    ));
+                }
+                self.used.push(knock);
+            }
             for (_, event) in k.figure.iter().flat_map(|f| &f.moves).flat_map(|m| &m.events) {
                 let name = format!("{}_{event}", k.name);
                 if self.functions.get(&name).is_none_or(|n| !n.contains(&2)) {
@@ -2053,7 +2203,8 @@ impl<'a> Reading<'a> {
             }
         }
         // Rhai keeps functions in no fixed order, so sort by line.
-        self.out.sort_by_key(|m| m.split(':').nth(1).and_then(|n| n.parse::<usize>().ok()));
+        let of = |m: &str| m.split(':').nth(1).and_then(|n| n.parse::<usize>().ok());
+        crate::sort::sort_by(&mut self.out, |a, b| of(a).cmp(&of(b)));
         self.out.dedup();
         states.iter_mut().for_each(|s| s.1.sort());
         (self.out, states)
@@ -2092,7 +2243,8 @@ impl<'a> Reading<'a> {
             let field = k.fields.iter().position(|f| f.0 == "state")?;
             let is = |v: &Value| matches!(v, Value::Text(t) if t == state);
             let mut placed = self.game.levels.iter().flat_map(|l| &l.1).filter(|p| p.kind == i);
-            let written = self.game.rules.contains(&format!("\"{state}\"")) || is(&k.fields[field].1);
+            let thinks = k.mind.iter().flat_map(|m| m.all_names()).any(|n| n.0 == state);
+            let written = thinks || self.game.rules.contains(&format!("\"{state}\"")) || is(&k.fields[field].1);
             (written || placed.any(|p| is(&p.fields[field]))).then_some((i, field))
         })
     }
@@ -2251,17 +2403,18 @@ impl<'a> Reading<'a> {
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
         let shorter = [
             "look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "limp",
-            "rumble", "sweep", "overlaps", "limit",
+            "rumble", "sweep", "overlaps", "limit", "notice",
         ]
         .contains(&name)
             && given + 1 == args.len()
             || ["join", "route"].contains(&name) && given == 3
             || name == "menu" && given < 2
+            || name == "limp" && (1..3).contains(&given)
             || name == "shatter" && given < 3
             || name == "reach" && [3, 5].contains(&given)
             || ["face", "motor"].contains(&name) && (2..4).contains(&given)
             || name == "shot" && [0, 1, 7].contains(&given)
-            || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
+            || ["sound", "hush", "timeline", "playing", "skip"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.
         if args.len() != given && !shorter && !(name == "push" && given == 2) {
             // Lists have their own `remove` and `all`, which take more.
@@ -2327,6 +2480,7 @@ impl<'a> Reading<'a> {
                 self.used.extend(all);
                 return;
             }
+            Names::Timeline => ("timeline", g.timelines.iter().map(|t| t.name.as_str()).collect()),
             Names::Wait(by) => return self.waits.push((by, text.to_string(), at)),
             Level => ("level", g.levels.iter().map(|l| l.0.as_str()).collect()),
         };

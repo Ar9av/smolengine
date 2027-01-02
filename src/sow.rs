@@ -5,6 +5,7 @@ use crate::land::{Land, chance};
 use crate::sim::{Shapes, Thing, World};
 use crate::texture::Grey;
 use crate::things::SQUARE;
+use crate::timeline::{Run, hash_runs};
 use crate::world::{Body, Game, Paint, Place};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
@@ -230,6 +231,8 @@ struct Kept {
     /// What `after`, `effect` and `ready` had for it, as the world has them.
     later: Vec<(u32, u32, String)>,
     waits: Vec<((u32, bool, String), Vec<u32>)>,
+    /// Its timelines.
+    runs: Vec<Run>,
     /// When it went: its time stands still until it is back.
     tick: u32,
 }
@@ -258,6 +261,7 @@ impl Near {
             for (key, ends) in &k.waits {
                 b.extend(format!("{key:?} {ends:?}").bytes());
             }
+            b.extend(hash_runs(&k.runs).bytes());
         }
     }
 }
@@ -316,8 +320,9 @@ impl World {
                 }
                 key.0 != id
             });
-            let changed = !still || !later.is_empty() || !waits.is_empty();
-            let kept = Kept { it, later, waits, tick: self.tick };
+            let runs: Vec<Run> = self.runs.extract_if(.., |r| r.who == Some(id)).collect();
+            let changed = !still || !later.is_empty() || !waits.is_empty() || !runs.is_empty();
+            let kept = Kept { it, later, waits, runs, tick: self.tick };
             if changed {
                 Arc::make_mut(&mut self.near.kept).insert(id, Some(kept));
             } else if self.near.kept.contains_key(&id) {
@@ -362,6 +367,12 @@ impl World {
                 (t.at, t.turn, t.rot, t.vel) = (k.it.at, k.it.turn, k.it.rot, k.it.vel);
                 (t.paint, t.fields, t.glide) = (k.it.paint, k.it.fields, k.it.glide);
                 t.glide.iter_mut().for_each(|g| g.start += away);
+                t.mind = k.it.mind;
+                t.mind.iter_mut().for_each(|m| m.since += away);
+                for mut r in k.runs {
+                    r.later.iter_mut().for_each(|l| l.0 += away);
+                    self.runs.push(r);
+                }
                 for mut l in k.later {
                     l.0 += away;
                     self.later.push(l);

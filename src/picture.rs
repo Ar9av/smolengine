@@ -534,7 +534,7 @@ impl Shapes {
             [r, g, b, (seen.x + seen.z) / 2.0, s.area[0], s.area[1], s.area[2], s.area[3], s.high[0], s.high[1], seen.y, only]
         };
         let mut all: Vec<_> = all.iter().map(one).collect();
-        all.sort_by(|a, b| b[3].total_cmp(&a[3]));
+        crate::sort::sort_by(&mut all, |a, b| b[3].total_cmp(&a[3]));
         std::array::from_fn(|i| all.get(i).copied().unwrap_or_default())
     }
 
@@ -962,7 +962,7 @@ impl Picture {
                         (turn, [t.at[0], t.at[1], t.at[2], last, x, y, z, w, r, g, b, p.looks[0], c, d, e, f])
                     }));
                 }
-                patches.sort_by_key(|p| p.0);
+                crate::sort::sort_by(&mut patches, |a, b| a.0.cmp(&b.0));
                 grounds.push((i, patches));
                 continue;
             }
@@ -1093,7 +1093,7 @@ impl Picture {
         // Sparks and grass are whole.
         parts.extend(draws[parts.len()..].iter().map(|d| [(); 3].map(|()| d.1.clone())));
         seen_through.retain(|t| paint(game, t).looks[3..5].iter().all(|n| *n > 0.0));
-        seen_through.sort_by(|a, b| {
+        crate::sort::sort_by(&mut seen_through, |a, b| {
             let far = |at: [f32; 3]| (Vec3::from(at) - eye).length_squared();
             far(b.at).total_cmp(&far(a.at)).then(a.id.cmp(&b.id))
         });
@@ -1118,11 +1118,11 @@ impl Picture {
             let own = |t: &Thing| {
                 holds(t) || paint(game, t).looks[1] > 0.0 && lamps_at(game, t).any(|[at, _]| at.distance_squared(from) < 1e-6)
             };
-            let mut sides = [const { Vec::<(usize, u32)>::new() }; 6];
+            let mut sides = [const { Vec::<u64>::new() }; 6];
             let close =
                 |kind: usize, at: [f32; 3], around: f32, s: &Square| from.distance(at.into()) < reach + around + largest(kind, s);
             let mut all = w.things.some(game.kinds.len(), close).concat();
-            all.sort_unstable();
+            all.sort();
             for t in all.into_iter().map(|n| &w.things[n]).filter(|t| {
                 t.alive && game.kinds[t.kind].land.is_none() && shapes.mesh(t).is_some_and(|m| !shapes.meshes[m].is_empty())
             }) {
@@ -1141,7 +1141,8 @@ impl Picture {
                             add(&mut things, t);
                             things.len() as u32 / 16 - 1
                         });
-                        all.extend(shapes.mesh(t).map(|mesh| (mesh, n)));
+                        // Both in one number, which sorts faster.
+                        all.extend(shapes.mesh(t).map(|mesh| (mesh as u64) << 32 | u64::from(n)));
                     }
                 }
             }
@@ -1150,7 +1151,7 @@ impl Picture {
             let lit = |side: &usize| l[11] == 0.0 || l[8 + side / 2] * [1.0, -1.0][side % 2] > wide;
             for (side, mut all) in sides.into_iter().enumerate().filter(|s| lit(&s.0)) {
                 all.sort_unstable();
-                for (kind, n) in all {
+                for (kind, n) in all.into_iter().map(|k| ((k >> 32) as usize, k as u32)) {
                     // The same once more, and its color says for what.
                     let to = things.len() as u32 / 16;
                     things.extend_from_within(n as usize * 16..n as usize * 16 + 16);
@@ -1379,7 +1380,7 @@ fn globals(
     shining.extend(w.things.awake().map(|i| &w.things[i]).filter(|t| t.alive && game.kinds[t.kind].paint.looks[1] <= 0.0));
     shining.retain(|t| paint(game, t).looks[1] > 0.0);
     let far = |t: &Thing| (Vec3::from(t.at) - middle - target).length();
-    shining.sort_by(|a, b| far(a).total_cmp(&far(b)).then(a.id.cmp(&b.id)));
+    crate::sort::sort_by(&mut shining, |a, b| far(a).total_cmp(&far(b)).then(a.id.cmp(&b.id)));
     // Something with a beam can have several lamps.
     let one = |[at, way]: [Vec3; 2]| (at - middle, way);
     let mut shining: Vec<(&Thing, (Vec3, Vec3))> =
@@ -1393,7 +1394,7 @@ fn globals(
     if shining.len() > MOST_LIGHTS - LAST_LIGHTS {
         let sides = Seen::new(eye, view, [Mat4::IDENTITY; 2], false).sides;
         shining.retain(|(t, (at, _))| sides.iter().all(|s| s.dot(at.extend(1.0)) > -paint(game, t).looks[1]));
-        shining.sort_by(|(a, _), (b, _)| last(a).total_cmp(&last(b)).then(a.id.cmp(&b.id)));
+        crate::sort::sort_by(&mut shining, |(a, _), (b, _)| last(a).total_cmp(&last(b)).then(a.id.cmp(&b.id)));
         shining.truncate(MOST_LIGHTS);
     }
     let mut lights = [[0.0; 12]; MOST_LIGHTS];
@@ -1643,7 +1644,7 @@ fn end(game: &Game, w: &World, size: (u32, u32), extra: &Extra, flat: &mut Flat)
 fn labels(game: &Game, mut all: Vec<&Thing>, target: Vec3, view: Mat4, (wide, high): (f32, f32), flat: &mut Flat) {
     let sizes = sizes(game);
     if all.len() > MOST_LABELS {
-        all.sort_by(|a, b| {
+        crate::sort::sort_by(&mut all, |a, b| {
             let far = |at: [f32; 3]| (Vec3::from(at) - target).length_squared();
             far(a.at).total_cmp(&far(b.at)).then(a.id.cmp(&b.id))
         });

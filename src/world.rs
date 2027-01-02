@@ -11,8 +11,11 @@ use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, MOST_SCENE, Rng, SCENE};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown, Spot};
+use crate::links::Ways;
+use crate::mind::Mind;
 use crate::stance::{self, Low, Stance, When};
 use crate::texture::{self, Grey, Icon, Texture};
+use crate::timeline::{self, Timeline};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::Aabb;
@@ -176,6 +179,10 @@ pub struct Kind {
     pub figure: Option<Figure>,
     /// What it can do with its whole body, like standing and crouching. Mostly none.
     pub stances: Vec<Stance>,
+    /// Its senses, and what it does about what it knows.
+    pub mind: Option<Arc<Mind>>,
+    /// What it is to those on a way, and how it goes around others.
+    pub ways: Ways,
     /// What `check` says about its model.
     pub note: Option<String>,
     pub body: Body,
@@ -585,6 +592,7 @@ pub struct Game {
     pub look: Look,
     pub budget: Budget,
     pub kinds: Vec<Kind>,
+    pub timelines: Vec<Timeline>,
     pub textures: Vec<Texture>,
     /// What lies on surfaces over their first look. Each thing knows its own by how metal it is, see `COVERED`.
     pub covers: Vec<Cover>,
@@ -885,7 +893,7 @@ pub(crate) struct Reader {
     figures: usize,
     /// Corners in the faces of all kinds.
     moved: usize,
-    room: usize,
+    pub(crate) room: usize,
     lands: usize,
     /// Whether some are too wide to be stored.
     wide: bool,
@@ -938,6 +946,9 @@ struct Wanted<'a> {
     /// How fast to the left and ahead it is the right one, if it is one of many.
     steps: Option<[f32; 2]>,
 }
+
+/// Instead of the number of a movement in a file: it is in game.json.
+const WRITTEN: usize = usize::MAX;
 
 /// The stances of a kind with their names, in their order: the first is how it begins.
 fn each_stance(kind: &Json) -> impl Iterator<Item = (&str, &Json)> {
@@ -1015,7 +1026,7 @@ impl Reader {
     }
 
     /// The members of an object, after reporting any that are not in `known`.
-    fn object<'a>(&mut self, at: &str, v: Option<&'a Json>, known: &[&str]) -> Vec<(&'a str, &'a Json)> {
+    pub(crate) fn object<'a>(&mut self, at: &str, v: Option<&'a Json>, known: &[&str]) -> Vec<(&'a str, &'a Json)> {
         let Some(v) = v else { return Vec::new() };
         let Json::Object(map) = v else {
             self.say(at, "must be { ... }");
@@ -1063,7 +1074,7 @@ impl Reader {
         }
     }
 
-    fn position(&mut self, at: &str, v: Option<&Json>) -> [f32; 3] {
+    pub(crate) fn position(&mut self, at: &str, v: Option<&Json>) -> [f32; 3] {
         let numbers: Vec<f32> =
             v.and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_f64).map(|n| n as f32).collect();
         let whole = v.and_then(Json::as_array).is_some_and(|a| a.len() == 3);
@@ -1341,7 +1352,7 @@ impl Reader {
             self.name(&at, name);
             let more = v.as_object();
             if let Some(more) = more {
-                self.object(&at, Some(v), &["move", "whole", "at", "root"]);
+                self.object(&at, Some(v), &["move", "whole", "at", "root", "only", "adds", "loop", "turns"]);
                 if more.get("whole").is_some_and(|w| !w.is_boolean()) {
                     self.say(&format!("{at}.whole"), "must be true or false: whether the legs move too while it walks");
                 }
@@ -1349,6 +1360,11 @@ impl Reader {
             if plain && !figure::PLAIN.iter().any(|p| p.0 == name) {
                 let all = figure::PLAIN.map(|p| p.0).join(", ");
                 self.say(&at, format!("a stance has {all} and \"steps\": what act() plays goes into the \"moves\" of the kind"));
+            } else if let Some(more) = more.filter(|m| m.contains_key("turns")) {
+                if more.contains_key("move") || figure::PLAIN.iter().any(|p| p.0 == name) {
+                    self.say(&at, "has \"turns\", which is a movement of its own for act(): leave out \"move\", and give it a name of its own");
+                }
+                out.push(Wanted { at, name: name.to_string(), which: WRITTEN, more: Some(more), steps: None });
             } else if let Some(which) = self.movement(&at, more.map_or(Some(v), |o| o.get("move")), names) {
                 out.push(Wanted { at, name: name.to_string(), which, more, steps: None });
             }
@@ -1391,14 +1407,15 @@ impl Reader {
                 wanted.insert(0, w);
             }
         }
-        let mut said: Vec<String> = wanted.iter().map(|w| format!("{} is \"{}\"", w.name, names[w.which])).collect();
+        let of = |w: &Wanted| names.get(w.which).map_or(format!("{} is written", w.name), |n| format!("{} is \"{n}\"", w.name));
+        let mut said: Vec<String> = wanted.iter().map(of).collect();
         let (mut used, mut moves): (Vec<usize>, _) = (wanted.iter().map(|w| w.which).collect(), Vec::new());
         let own = self.set(path, bones, fit, wanted, &mut moves, "");
         let mut sets = vec![own.clone()];
         for (i, (name, v)) in each_stance(v).take(stance::MOST).enumerate() {
             let wanted = self.named(&format!("{at}.stances.{name}.moves"), v.get("moves"), &names, true);
             said.extend((!wanted.is_empty()).then(|| {
-                let all: Vec<String> = wanted.iter().map(|w| format!("{} is \"{}\"", w.name, names[w.which])).collect();
+                let all: Vec<String> = wanted.iter().map(of).collect();
                 format!("{name}: {}", all.join(", "))
             }));
             used.extend(wanted.iter().map(|w| w.which));
@@ -1411,6 +1428,7 @@ impl Reader {
             [0, 3].iter().for_each(|n| new.plain[*n] = new.plain[*n].or(own.plain[*n]));
             if i == 0 { sets[0] = new } else { sets.push(new) }
         }
+        self.many_layers(&format!("{at}.moves"), &moves);
         let rest: Vec<&str> = names.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, n)| n.as_str()).collect();
         let mut said = if said.is_empty() { "no movement is used".to_string() } else { said.join(", ") };
         if !rest.is_empty() {
@@ -1454,12 +1472,18 @@ impl Reader {
                     Path::Stays
                 },
             );
-            if !self.clips.contains_key(&key) {
+            if which != WRITTEN && !self.clips.contains_key(&key) {
                 let new = bones.clip(which, key.2, &mut self.room, fit);
                 let new = new.map_err(|e| self.say(&at, format!("{path}: the movement \"{}\": {e}", bones.names()[which])));
                 self.clips.insert(key.clone(), new.ok().map(Arc::new));
             }
-            let Some(clip) = self.clips[&key].clone() else { continue };
+            let clip = self.clips.get(&key).cloned().flatten();
+            let over = ["only", "adds", "loop", "turns"].iter().any(|key| get(key).is_some());
+            let layered = more.filter(|_| over).map(|m| self.layer(&at, m, Figure::rig_of(bones, fit), moves.first(), clip.clone()));
+            let Some((clip, layer)) = layered.unwrap_or(clip.map(|c| (c, None))) else { continue };
+            if over && !own {
+                self.say(&at, format!("goes over the others, so it is for act() and needs a name of its own, not {name}, which a figure shows by itself"));
+            }
             let whole = get("whole").and_then(Json::as_bool).unwrap_or(clip.whole || root);
             let far = match get("root").filter(|_| root) {
                 None | Some(Json::Bool(_)) => None,
@@ -1479,7 +1503,7 @@ impl Reader {
             }
             // Rules cannot say the names of those that belong to a stance.
             let name = if stance.is_empty() { name } else { format!("{name} of {stance}") };
-            moves.push(Move { name, whole, clip, events, root, far });
+            moves.push(Move { name, whole, clip, events, root, far, layer });
         }
         set
     }
@@ -1598,7 +1622,7 @@ impl Reader {
     }
 
     /// One condition, or a list of them of which one must be true.
-    fn when(&mut self, at: &str, v: &Json, fields: &Fields, acts: bool) -> When {
+    pub(crate) fn when(&mut self, at: &str, v: &Json, fields: &Fields, acts: bool) -> When {
         let mut out = When::default();
         for v in v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice) {
             match v.as_str() {
@@ -1757,7 +1781,7 @@ impl Reader {
     }
 
     /// Kinds, fields and controls are used as names inside rules, so they must read as names there.
-    fn name(&mut self, at: &str, name: &str) {
+    pub(crate) fn name(&mut self, at: &str, name: &str) {
         let mut chars = name.chars();
         let plain = chars.next().is_some_and(|c| c.is_ascii_lowercase())
             && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
@@ -1833,7 +1857,8 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 21] = [
+        const KNOWN: [&str; 22] = [
+            "timelines",
             "pictures",
             "theme",
             "materials",
@@ -2059,11 +2084,21 @@ impl Reader {
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("carries").is_some()) {
             self.carries(&format!("kinds.{name}.carries"), &v["carries"], i, &mut kinds);
         }
+        for (i, (name, v)) in members.iter().enumerate() {
+            self.mind(&format!("kinds.{name}"), v, i, &mut kinds);
+        }
         for (name, _) in fields.iter().filter(|f| kinds.iter().any(|k| k.name == f.0)) {
             self.say(&format!("game.{name}"), "a kind has this name too, pick another");
         }
         if kinds.is_empty() {
             self.say("kinds", "a game needs at least one kind of thing");
+        }
+
+        let mut timelines = Vec::new();
+        let known = timeline::Known { kinds: &kinds, fields: &fields, sounds: &sounds, controls: &controls };
+        self.timelines("timelines", get("timelines"), None, &known, &mut timelines);
+        for (i, (name, v)) in members.iter().enumerate() {
+            self.timelines(&format!("kinds.{name}.timelines"), v.get("timelines"), Some(i), &known, &mut timelines);
         }
 
         let look = self.look(get("look"), &kinds);
@@ -2154,6 +2189,8 @@ impl Reader {
                 figure: None,
                 note: None,
                 stances: Vec::new(),
+                ways: Ways::default(),
+                mind: None,
                 model: None,
                 far: None,
                 fine: None,
@@ -2186,6 +2223,7 @@ impl Reader {
             look,
             budget,
             kinds,
+            timelines,
             textures: std::mem::take(&mut self.textures).into_iter().map(|t| t.1).collect(),
             covers: std::mem::take(&mut self.covers),
             masks: std::mem::take(&mut self.masks),
@@ -2622,7 +2660,8 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 44] = [
+        const KNOWN: [&str; 50] = [
+            "timelines", "senses", "thinks", "links", "door", "avoids",
             "label", "stances", "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size",
             "opacity", "arc", "metal", "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels",
             "emits", "grass", "fields", "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges",
@@ -2902,9 +2941,13 @@ impl Reader {
         if lower && body != Some(Body::Character) {
             self.say(&format!("{at}.stances"), "only the body \"character\" can be lower in one of them: leave out \"high\"");
         }
+        self.mind_fields(&at, v, &mut fields);
         let stances = self.stances(&at, v, shape.as_ref(), figure.as_ref(), &mut fields);
+        let ways = self.ways(&at, v, body, &fields);
         Kind {
             name: name.to_string(),
+            ways,
+            mind: None,
             mass,
             soft,
             gravity: self.number(&format!("{at}.gravity"), v.get("gravity"), 1.0, -10.0, 10.0),
@@ -3743,7 +3786,7 @@ pub fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a s
 
 /// Apart, so that it is not built again for each kind of list.
 fn closest(what: &str, name: &str, mut known: Vec<&str>) -> String {
-    known.sort_unstable();
+    known.sort();
     // Comparing takes room for both lengths multiplied.
     let short = |k: &str| k.len().max(name.len()) <= 100;
     let close = known.iter().filter(|k| short(k)).map(|k| (distance(name, k), *k)).min();

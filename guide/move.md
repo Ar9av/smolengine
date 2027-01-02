@@ -139,6 +139,23 @@ fn lift_tick(g, me) {
 - `route(me, other, 3)` does: it finds a way around walls, up ramps and steps, through doors and under bridges, and never walks off a ledge. For a `character` or a `moving` thing, on every tick. `false` means there is no way, and it goes as near as it can. `route(me, x, y, z, 3)` goes to a place in the same way.
 - `toward(me.x, 5, 0.1)` gives a number that is 0.1 nearer to 5, and never past it: `g.heat = toward(g.heat, 0, 0.01);`
 
+## Ladders, gaps, doors and crowds on a way
+
+A `route` walks. What else it can do to get on is said by things in the level:
+
+```
+"ladder": { ..., "links": [{ "by": "ladder", "from": [0, -1.6, 0.5], "to": [0, 1.4, -0.9], "both": true }] },
+"gap": { "links": [{ "by": "jump", "from": [0, 0, 0], "to": [0, 0, -4], "both": true }] },
+"door": { ..., "body": "moving", "door": true, "timelines": { "open": { "x": [0.5, "+2.2"] } } }
+```
+
+- `from` and `to` are places on the ground (the feet), seen from the thing and turned with it. A kind can have links and no shape. `by` is `jump`, `ladder` or `climb` (up an edge, as with `climb`). `"both": true` leads back too, but not for `climb`. Up to 16 in a kind and 200 in a level (one for both ways counts twice), for a `character` only.
+- While he is on a link the rules do not move him, and `route` is `true`. Movements called `jump`, `ladder` and `climb` in `moves` are shown then.
+- Ways lead through a `"door"`. Who stands before it waits, and `fn door_knock(g, me, other)` runs, again each half second: open it there. `"door": "!locked"` is a wall while its field `locked` is true.
+- `"avoids": true` lets a `character` or `moving` kind go around all others that walk, whatever moves it (`route`, `seek` or `me.vx`). In a crowd such walkers press through each other slowly instead of getting stuck. Without it two that meet head on stop each other.
+
+`tests/patrol` in the repository of the engine has all of this, and the next part too.
+
 ## Maps and tables
 
 A field can hold a map, `"fields": { "bag": { "gold": 3 } }`, and `"tables"` in game.json holds what never changes:
@@ -168,6 +185,7 @@ A field can also hold `null`, for a thing, or a list: `"fields": { "prey": null,
 
 - `after(me, 2, "wake")` runs `fn guard_wake(g, me)` once, two seconds later, unless the guard is gone by then.
 - `every(0.5)` is true on one tick each half second, the same for all.
+- What changes over time, like a door that opens or a cutscene, is a timeline: see "Timelines" in `guide feel`.
 
 A guard that sees the player, follows through the maze, and gives up three seconds after it lost sight:
 
@@ -236,6 +254,35 @@ fn guard_hunt(g, me) { if !route(me, me.x0, 0, me.z0, 4) || abs(me.x - me.x0) + 
 fn guard_hurt(g, me, value) { me.hp -= value; if me.hp <= 0 { remove(me); } }
 fn bullet_touch(g, me, other) { tell(other, "hurt", 5); noise(me, 10); remove(me); }
 ```
+
+## Senses, and what somebody does about it
+
+`"senses"` lets a kind look and listen for others, and `"thinks"` says what it does, without rules that ask for all that:
+
+```
+"guard": { ..., "senses": { "of": "hero", "sight": 12, "shares": 15 },
+  "thinks": [
+    { "do": "hunt", "when": "knows", "thinks": [
+      { "do": "strike", "when": "knows_far < 1.5", "for": 0.6 },
+      { "do": "chase" } ] },
+    { "steps": ["walk", { "do": "rest", "for": 2 }] } ] }
+```
+
+```
+fn guard_chase(g, me) { route(me, me.knows_x, me.knows_y, me.knows_z, 4); }
+fn guard_strike(g, me) { me.vx = 0; me.vz = 0; if me.state_for == 0 { let it = me.knows; it.hp -= 5; } }
+fn guard_walk(g, me) { if !route(me, 8, 0, 3, 2) || abs(me.x - 8) < 0.5 { done(me); } }
+fn guard_rest(g, me) { me.vx = 0; me.vz = 0; }
+```
+
+- `of` is a kind or a list. It is seen up to `sight` (15) units away, within `angle` (120) degrees of where the thing looks, if nothing solid is between them. It is heard when it makes a `noise`, and felt when it touches. `notice(me, other, "pain")` tells anything else: write it where a rule takes health away.
+- These fields come with it: `knows` (who, or nothing), `knows_by` (`sight`, `noise`, `touch`, `told`, or what `notice` said), `knows_x`, `knows_y`, `knows_z` (where he was last), `knows_far` (from there) and `knows_ago` (seconds). After `forgets` (5) seconds without news it knows nothing again.
+- `shares` tells all within so many units who have senses for the same kind, also through walls. `fn guard_notice(g, me, other)` runs when it begins to know somebody.
+- On every tick the first entry of `thinks` whose `when` is true is done, and in that again the first. `when` is as for stances below and can ask for all fields. An entry without it goes last. If nothing inside is true, the entry itself is done.
+- `do` names a rule, which runs on every tick. That of an entry with others inside runs before theirs, and is not needed. The field `state` says what it does now, `state_for` for how many seconds: 0 on the first tick.
+- `for` is how many seconds it goes on, whatever else is true. `done(me)` ends it earlier.
+- `steps` are done one after another, and again. The next one begins after `for` seconds, or when the rule of this one says `done(me)`. Something more important stops them at once, and then they begin with the first.
+- `smolengine play <game> --why guard.state` says which conditions were true when it changed. Up to 64 entries in a kind, and 6 lists inside each other.
 
 ## Lifts
 

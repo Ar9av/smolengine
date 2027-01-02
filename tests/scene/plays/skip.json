@@ -1,0 +1,2 @@
+{ "input": "tap skip 60", "ticks": 65,
+  "expect": ["met == 1", "!playing(\"intro\")", "says == \"\"", "hero.z < 4.6"] }

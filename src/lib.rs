@@ -78,8 +78,10 @@ mod jpeg;
 pub mod land;
 pub mod limp;
 pub mod link;
+pub mod links;
 pub mod live;
 pub mod mesh;
+pub mod mind;
 pub mod model;
 #[cfg(not(target_family = "wasm"))]
 pub mod net;
@@ -101,6 +103,7 @@ pub mod saved;
 pub mod sim;
 pub mod simple;
 pub mod soft;
+mod sort;
 pub mod sow;
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod speaker;
@@ -111,6 +114,7 @@ pub mod stop;
 pub mod text;
 pub mod texture;
 pub mod things;
+pub mod timeline;
 pub mod tree;
 #[cfg(not(target_family = "wasm"))]
 pub mod vary;

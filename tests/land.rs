@@ -466,6 +466,40 @@ fn a_place_goes_with_its_timers_and_waits_for_the_next_player() {
     assert!(all("hero").is_empty() && all("guard").len() == 1 && all("home").is_empty());
 }
 
+/// Somebody in the middle of what they do one after another, and a door that opens, go on from there.
+#[test]
+fn a_place_goes_with_what_its_things_are_doing() {
+    let json = r#"{ "smolengine": 1, "name": "T", "controls": { "walk": "W" }, "look": { "follow": "hero" },
+        "kinds": { "hero": { "body": "none" },
+          "guard": { "body": "none", "thinks": [{ "steps": [{ "do": "a", "for": 1 }, { "do": "b", "for": 2 }, { "do": "c", "for": 1 }] }] },
+          "door": { "shape": "box 1 2 .2", "body": "moving", "timelines": { "open": { "y": [2, "+4"] } } } },
+        "levels": { "l": [ { "kind": "hero", "at": [500, 0, 0] }, { "file": "a.json", "at": [500, 0, 0], "near": 50 } ] } }"#;
+    let rules = r#"fn guard_a(g, me) { } fn guard_b(g, me) { } fn guard_c(g, me) { } fn door_start(g, me) { timeline(me, "open"); }
+        fn hero_tick(g, me) { me.x = if held("walk") == 1 { 900.0 } else { 500.0 }; }"#;
+    let load = |_: &str| Ok(br#"[{ "kind": "guard", "at": [0, 0, 0] }, { "kind": "door", "at": [0, 1, 9] }]"#.to_vec());
+    let game = Rc::new(Game::open(json, rules, &load).unwrap_or_else(|e| panic!("{e:?}")));
+    let sim = Sim::new(&game, 1, 0).unwrap();
+    let go = |key: &str, ticks: u32| {
+        let keys = Keys { held: vec![key.to_string()], ..Keys::default() };
+        (0..ticks).for_each(|_| sim.step(keys.clone()).unwrap());
+    };
+    let is = || {
+        let w = sim.world();
+        let all: Vec<_> = w.things.iter().filter(|t| t.alive && t.at[0] == 500.0 && game.kinds[t.kind].name != "hero").collect();
+        (all.len(), all.iter().map(|t| format!("{:?}", t.fields)).collect::<String>(), all.iter().map(|t| t.at[1]).fold(0.0, f32::max))
+    };
+    go("", 90);
+    let (many, doing, high) = is();
+    assert!(many == 2 && doing.contains("\"b\"") && (2.5..4.5).contains(&high), "{doing} {high}");
+    go("walk", 600);
+    assert_eq!(is().0, 0);
+    go("", 10);
+    let (many, doing, later) = is();
+    assert!(many == 2 && doing.contains("\"b\"") && later > high && later < 4.9, "{doing} {high} {later}");
+    go("", 110);
+    assert!(is().1.contains("\"c\"") && (is().2 - 5.0).abs() < 1e-3, "{:?}", is());
+}
+
 /// Hills of this size with strokes, and trees with others.
 fn brushed(wide: u32, shaped: &str, grows: &str) -> Result<Game, String> {
     let json = format!(

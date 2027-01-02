@@ -413,7 +413,7 @@ fn sources(room: &mut Room) -> Vec<Source> {
         }
     }
     let far = |s: &Source| (s.at - first).length_squared();
-    all.sort_unstable_by(|a, b| far(a).total_cmp(&far(b)).then(a.of.cmp(&b.of)));
+    crate::sort::sort_by(&mut all, |a, b| far(a).total_cmp(&far(b)).then(a.of.cmp(&b.of)));
     all.truncate(SOURCES);
     let mut known = Known::new();
     for t in &mut room.all {
@@ -605,7 +605,7 @@ impl Bounce {
                 straight[i].iter().for_each(|(l, more)| add(&mut lamps, *l, |s| more[s]));
                 // The brightest are enough.
                 let bright = |l: &(u16, Given)| l.1.iter().fold(Vec3::ZERO, |a, b| a.max(*b)).max_element();
-                lamps.sort_unstable_by(|a, b| bright(b).total_cmp(&bright(a)).then(a.0.cmp(&b.0)));
+                crate::sort::sort_by(&mut lamps, |a, b| bright(b).total_cmp(&bright(a)).then(a.0.cmp(&b.0)));
                 let least = lamps.first().map_or(0.0, |l| bright(l) * 0.01);
                 lamps.truncate(EACH);
                 lamps.retain(|l| bright(l) > least);

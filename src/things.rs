@@ -161,7 +161,7 @@ impl Things {
         let apart = |n: i32, at: f32| (n as f32 * SQUARE - at).max(at - (n + 1) as f32 * SQUARE).max(0.0);
         let squares = self.squares.range((kind, i32::MIN, i32::MIN)..=(kind, i32::MAX, i32::MAX));
         let mut all: Vec<_> = squares.map(|(k, s)| (libm::hypotf(apart(k.1, at[0]), apart(k.2, at[2])) * 0.999, s)).collect();
-        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        crate::sort::sort_by(&mut all, |a, b| a.0.total_cmp(&b.0));
         all
     }
 
@@ -277,7 +277,7 @@ mod tests {
         let json = r##"{ "smolengine": 1, "name": "t", "look": { "view": "behind" }, "game": { "log": "", "n": 0 }, "kinds": {
             "land": { "shape": "hills 200 12 200 3", "body": "fixed" }, "lake": { "shape": "plane 30 30", "body": "trigger", "liquid": 1 },
             "me": { "shape": "capsule .4 1", "body": "character" }, "ball": { "shape": "sphere .5", "body": "dynamic", "light": 9, "shadows": true },
-            "tree": { "shape": "cylinder .3 4", "body": "fixed", "fields": { "hits": 0 } }, "bush": { "shape": "sphere .6", "body": "none" },
+            "tree": { "shape": "cylinder .3 4", "body": "fixed", "fields": { "hits": 0 } }, "bush": { "shape": "sphere .6", "body": "none", "timelines": { "grow": { "y": [1, "+2"], "size": [1, 2], "loop": "back" } } },
             "shot": { "shape": "sphere .2", "body": "trigger" }, "chip": { "shape": "box .3 .3 .3", "body": "dynamic" } },
           "levels": { "a": [ { "kind": "land", "at": [0, 0, 0] }, { "kind": "lake", "at": [30, 0, 0] }, { "kind": "tree", "at": [3, 0] },
             { "kind": "me", "at": [0, 0] }, { "kind": "ball", "at": [6, 9, 2] }, { "kind": "tree", "scatter": 300, "apart": 3, "size": [0.6, 1.5] },
@@ -293,6 +293,7 @@ mod tests {
               if tick() % 70 == 69 { remove(nearest(me, "tree")); create("tree", me.x + 2, me.y, me.z); }
               if tick() == 100 { g.n = blast(me, 12, 6).len(); }
               if tick() == 130 { shatter(nearest(me, "tree"), "chip"); }
+              if tick() == 150 { timeline(nearest(me, "bush"), "grow"); }
               if tick() == 200 { glide(nearest(me, "bush"), 0, 9, 0, 1); }
             }
             fn shot_touch(g, me, other) { if other.kind == "tree" { other.hits += 1; remove(me); if other.hits > 1 { remove(other); } } }

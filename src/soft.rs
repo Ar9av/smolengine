@@ -20,6 +20,8 @@ pub const MOST_POINTS: usize = 4000;
 const SKIN: f32 = 0.03;
 /// A mark beside the id of a thing: characters walk through it and push it aside.
 pub const PARTS: u128 = 1 << 32;
+/// The same for those who go around each other, and so are never in each other's way.
+pub const AVOIDS: u128 = 1 << 33;
 
 /// What the kinds with the body "soft" have in common.
 #[derive(Clone, Debug)]

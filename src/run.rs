@@ -2,6 +2,7 @@
 
 use crate::audio::Ears;
 use crate::describe::{describe, point};
+use crate::links::MOST_ASKED;
 use crate::picture::{Extra, Picture, Shapes, many};
 use crate::play::{Inputs, TICKS_PER_SECOND};
 use crate::rooms::Hearing;
@@ -339,6 +340,8 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
     let mut heard = (BTreeMap::new(), Hearing::default());
     let mut reached = 0;
     let mut lost_things = BTreeSet::new();
+    // For a kind and what it carries: in how many looks the other hand was not there, the first tick of that, and how far it was.
+    let (mut looks, mut misses) = (0, BTreeMap::<(usize, usize), (u32, u32, f32)>::new());
     while (until.is_empty() || reached < until.len()) && sim.world().over.is_none() && sim.world().tick < last {
         let tick = sim.world().tick;
         let keys = input.keys(tick);
@@ -372,6 +375,15 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
         for t in w.things.awake().map(|i| &w.things[i]) {
             if t.at[1] < -1000.0 && lost_things.insert(t.kind) {
                 r.notes.push(format!("a {} fell out of the world at {}", game.kinds[t.kind].name, seconds(w.tick)));
+            }
+        }
+        if w.tick.is_multiple_of(10) {
+            looks += 1;
+            for t in w.things.awake().map(|i| &w.things[i]).filter(|t| t.alive && !t.limp) {
+                for (item, far) in game.kinds[t.kind].figure.iter().flat_map(|f| f.misses(&t.motion)) {
+                    let m = misses.entry((t.kind, item)).or_insert((0, w.tick, 0.0));
+                    (m.0, m.2) = (m.0 + 1, m.2.max(far));
+                }
             }
         }
         let entered = sim.shared.events.borrow().last().is_some_and(|e| e.tick + 1 == w.tick && matches!(e.what, What::Level(_)));
@@ -437,6 +449,16 @@ pub fn play_seen(game: &Rc<Game>, play: &Play, see: &mut dyn FnMut(&World)) -> R
                 Err(e) => r.failures.push(format!("expect: `{text}`: {e}")),
             }
         }
+    }
+    for ((kind, item), (_, from, far)) in misses.into_iter().filter(|m| m.1.0 * 4 > looks) {
+        let [kind, item] = [kind, item].map(|k| &game.kinds[k].name);
+        r.notes.push(format!(
+            "the other hand of {kind} does not get to \"second\" of {item}, up to {far:.2} away, first at tick {from}: \
+             no arm reaches further than it is long, so move that place or show a movement that holds it nearer"
+        ));
+    }
+    if w.links(game).len() > MOST_ASKED {
+        r.notes.push(format!("the level has more than {MOST_ASKED} links (one that leads both ways counts twice): `route` does not look at the others"));
     }
     if matches!(w.over, Some(Over::Lost(_))) && w.tick <= TICKS_PER_SECOND {
         r.notes.push("lost within the first second: does the player start in danger?".into());
@@ -584,6 +606,7 @@ fn events(game: &Game, sim: &Sim, loud: &Loud) -> Vec<String> {
             What::Shake => "shake".to_string(),
             What::Rumble(..) => "rumble".to_string(),
             What::Shot => "shot".to_string(),
+            What::Timeline(text) => text.clone(),
             What::Level(i) => format!("level \"{}\"", game.levels[*i].0),
             What::Print(text) => {
                 printed.push(format!("printed at tick {}: {text}", e.tick));

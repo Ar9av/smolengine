@@ -1,0 +1,38 @@
+{
+  "smolengine": 1, "name": "Patrol", "gravity": 20,
+  "controls": { "left": "A", "right": "D", "up": "W", "down": "S", "fire": "Space" },
+  "game": { "caught": 0, "crossed": 0 },
+  "look": { "style": "real", "camera": [0, 15, 13], "follow": "hero", "sky": "#a9c4dd", "fog": 90, "sun": [-2, 3, 2] },
+  "kinds": {
+    "hero": { "shape": "capsule .3 1.8", "color": "#3f86e0", "body": "character" },
+    "guard": { "shape": "capsule .3 1.8", "color": "#d0503c", "body": "character", "avoids": true,
+      "senses": { "of": "hero", "sight": 9, "angle": 120, "shares": 15, "forgets": 12 },
+      "thinks": [
+        { "do": "hunt", "when": "knows", "thinks": [
+          { "do": "grab", "when": "knows_far < 1.3", "for": 0.5 },
+          { "do": "chase" } ] },
+        { "steps": ["leave_post", { "do": "watch", "for": 1 }, "back", { "do": "watch", "for": 1 }] } ],
+      "label": { "text": "{state} {knows_by}", "size": 14 } },
+    "farmer": { "shape": "capsule .3 1.6", "color": "#e0c060", "body": "character", "avoids": true, "fields": { "side": 1 } },
+    "floor": { "shape": "box 24 1 12", "color": "#6f8a58", "body": "fixed" },
+    "tower": { "shape": "box 4 3 4", "color": "#8d8f98", "pattern": "bricks", "body": "fixed" },
+    "wall": { "shape": "box 10.9 2.5 .5", "color": "#8d8f98", "pattern": "bricks", "body": "fixed" },
+    "door": { "shape": "box 2.2 2.4 .3", "color": "#7a5636", "body": "moving", "door": true,
+      "timelines": { "open": { "x": [0.5, "+2.2"] } } },
+    "ladder": { "shape": "box .8 3.2 .1", "color": "#c29a5a", "body": "none",
+      "links": [{ "by": "ladder", "from": [0, -1.6, 0.5], "to": [0, 1.4, -0.9], "both": true }] },
+    "gap": { "links": [{ "by": "jump", "from": [0, 0, 0], "to": [0, 0, -4], "both": true }] }
+  },
+  "levels": { "yard": [
+    { "kind": "floor", "at": [0, -0.5, 0] }, { "kind": "floor", "at": [0, -0.5, -15] },
+    { "kind": "wall", "at": [-6.55, 1.25, 1] }, { "kind": "wall", "at": [6.55, 1.25, 1] }, { "kind": "door", "at": [0, 1.2, 1] },
+    { "kind": "gap", "at": [3, 0, -5.5] },
+    { "kind": "tower", "at": [-4, 1.5, -18] }, { "kind": "ladder", "at": [-4, 1.6, -15.9] },
+    { "kind": "guard", "at": [-4, 3.91, -18] }, { "kind": "guard", "at": [8, 0.91, -18] },
+    { "kind": "farmer", "at": [-9, 0.81, -2], "side": 1 }, { "kind": "farmer", "at": [-9, 0.81, -3], "side": 1 },
+    { "kind": "farmer", "at": [-10, 0.81, -2.5], "side": 1 }, { "kind": "farmer", "at": [9, 0.81, -2], "side": -1 },
+    { "kind": "farmer", "at": [9, 0.81, -3], "side": -1 }, { "kind": "farmer", "at": [10, 0.81, -2.5], "side": -1 },
+    { "kind": "hero", "at": [-9, 0.91, 4] }
+  ] },
+  "hud": [{ "text": "Space makes noise. Guards climb, jump and open doors to get you. Caught {caught}", "at": "bottom" }]
+}

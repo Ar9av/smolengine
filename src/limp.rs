@@ -12,7 +12,7 @@ use rapier3d::prelude::*;
 pub const MOST: usize = 20;
 /// Ticks until all of it is seen as the bodies lie, and until it stands again.
 const FALLS: f32 = 12.0;
-const RISES: f32 = 36.0;
+const RISES: f32 = 48.0;
 const MASS: f32 = 80.0;
 
 /// A thing that is limp, or was until a moment ago.
@@ -22,6 +22,10 @@ pub struct Limp {
     /// Nothing while it gets up, and how they lay then, seen from the thing.
     pub(crate) bodies: Vec<RigidBodyHandle>,
     lay: Vec<Mat4>,
+    /// What joins each of them but the first to another.
+    joints: Vec<ImpulseJointHandle>,
+    /// The movement that it still tries to do, and with how much strength.
+    drive: Option<(usize, f32)>,
     pub(crate) since: u32,
 }
 
@@ -87,8 +91,15 @@ pub fn rig() -> Rig {
 const ENDS: [(usize, &str); 4] = [(4, "hand l"), (6, "foot l"), (8, "hand r"), (10, "foot r")];
 
 impl World {
-    /// Lets a figure fall down, or gets it up where it lies. Says whether it is limp now.
-    pub fn limp(&mut self, game: &Game, shapes: &Shapes, i: usize, falls: bool) -> Result<bool, String> {
+    /// Lets a figure fall down, or gets it up where it lies. Says whether it is limp now. `drive` is as in `Limp`.
+    pub fn limp(
+        &mut self,
+        game: &Game,
+        shapes: &Shapes,
+        i: usize,
+        falls: bool,
+        drive: Option<(usize, f32)>,
+    ) -> Result<bool, String> {
         let k = &game.kinds[self.things[i].kind];
         let (Some(figure), Some(shape)) = (&k.figure, &shapes[self.things[i].kind]) else {
             return Err(format!("{} cannot be limp: it needs a \"shape\", and a \"model\" with bones and movements", k.name));
@@ -101,6 +112,9 @@ impl World {
                 "{} cannot be limp: no bone of its model is called like a part of a body, such as \"hips\"",
                 k.name
             ));
+        }
+        if let Some(limp) = self.limps.iter_mut().find(|l| falls && l.id == self.things[i].id && !l.bodies.is_empty()) {
+            limp.drive = drive;
         }
         if !self.things[i].alive || falls == self.things[i].limp {
             return Ok(self.things[i].limp);
@@ -128,7 +142,7 @@ impl World {
             b.set_enabled(false);
         }
         let all = parts();
-        let mut bodies: Vec<RigidBodyHandle> = Vec::new();
+        let (mut bodies, mut joints) = (Vec::<RigidBodyHandle>::new(), Vec::new());
         for p in &all {
             let pose = stands * Pose::from_translation(p.from * high);
             let body = RigidBodyBuilder::dynamic().pose(pose).linvel(speed + lean * p.from.y * 3.0);
@@ -148,11 +162,11 @@ impl World {
                         joint = joint.limits(axis, limits);
                     }
                 }
-                physics.insert_impulse_joint(on, new, joint.build());
+                joints.push(physics.insert_impulse_joint(on, new, joint.build()));
             }
             bodies.push(new);
         }
-        self.limps.push(Limp { id, bodies, lay: Vec::new(), since: self.tick });
+        self.limps.push(Limp { id, bodies, lay: Vec::new(), joints, drive, since: self.tick });
         Ok(true)
     }
 
@@ -186,6 +200,25 @@ impl World {
             b.set_position(t.pose(), true);
         }
         true
+    }
+
+    /// Before each physics step: whoever has some strength left turns every joint toward how his movement has it.
+    pub(crate) fn strain(&mut self, game: &Game) {
+        for l in self.limps.iter().filter(|l| !l.bodies.is_empty()) {
+            let Some((t, (which, strength))) = self.find(l.id).map(|i| &self.things[i]).zip(l.drive) else { continue };
+            let figure = game.kinds[t.kind].figure.as_ref();
+            let Some(all) = figure.and_then(|f| f.holds_itself(which, self.tick - l.since)) else { continue };
+            for ((joint, p), q) in l.joints.iter().zip(parts().iter().skip(1)).zip(all.into_iter().skip(1)) {
+                let Some(joint) = self.physics.0.impulse_joints.get_mut(*joint, strength > 0.0) else { continue };
+                let q = if q.w < 0.0 { -q } else { q };
+                for (axis, (part, limits)) in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ].into_iter().zip([q.x, q.y, q.z].into_iter().zip(p.turns)) {
+                    if limits != [0.0; 2] {
+                        let to = (libm::asinf(part.clamp(-1.0, 1.0)) * 2.0).clamp(limits[0], limits[1]);
+                        joint.data.set_motor(axis, to, 0.0, 12000.0 * strength * strength, 200.0 * strength);
+                    }
+                }
+            }
+        }
     }
 
     /// What a limp thing is for rays and for touch: all its parts as they lie, seen from its hips.
@@ -242,13 +275,15 @@ impl World {
     }
 
     /// How the bones of `rig` lie, seen from between the feet of a thing that is 1 high, and how much of that is seen.
-    pub fn lies(&self, i: usize) -> Option<(Vec<Mat4>, f32)> {
+    /// Who gets up bends his knees, and the last number is how deep.
+    pub fn lies(&self, i: usize) -> Option<(Vec<Mat4>, f32, f32)> {
         let t = &self.things[i];
         let limp = self.limps.iter().find(|l| l.id == t.id)?;
         let gone = self.tick.saturating_sub(limp.since) as f32;
         if limp.bodies.is_empty() {
             let part = (gone / RISES).min(1.0);
-            return Some((limp.lay.clone(), 1.0 - part * part * (3.0 - 2.0 * part)));
+            let up = part * part * (3.0 - 2.0 * part);
+            return Some((limp.lay.clone(), 1.0 - up, 0.9 * up * libm::sinf(part * std::f32::consts::PI)));
         }
         let body = |b: &RigidBodyHandle| self.physics.0.bodies.get(*b).map(|b| *b.position());
         let all: Vec<Pose> = limp.bodies.iter().filter_map(body).collect();
@@ -265,7 +300,7 @@ impl World {
             ENDS.iter().map(|(on, _)| all[*on] * Pose::from_translation((ends[*on].to - ends[*on].from) * area.extents().y));
         // The first bone holds all others.
         let out = std::iter::once(Mat4::IDENTITY).chain(all.iter().copied().chain(ends).map(seen)).collect();
-        Some((out, (gone / FALLS).min(1.0)))
+        Some((out, (gone / FALLS).min(1.0), 0.0))
     }
 
     /// How many things are limp now.
@@ -275,10 +310,12 @@ impl World {
 
     /// For the hash of the world: where all parts are, and how fast.
     pub(crate) fn limbs(&self) -> impl Iterator<Item = [f32; 10]> {
+        let drive = self.limps.iter().filter_map(|l| l.drive).map(|(n, much)| [n as f32, much, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         let all = self.limps.iter().flat_map(|l| &l.bodies).filter_map(|b| self.physics.0.bodies.get(*b));
         all.map(|b| {
             let ([x, y, z], [a, c, d, w], v) = (b.translation().to_array(), b.rotation().to_array(), b.linvel());
             [x, y, z, a, c, d, w, v.x, v.y, v.z]
         })
+        .chain(drive)
     }
 }

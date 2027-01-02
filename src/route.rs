@@ -1,6 +1,8 @@
 //! Finding a way around what is solid, and seeing what is not hidden.
 
+use crate::links::{MOST_ASKED, Over};
 use crate::sim::{Shapes, World};
+use crate::stance::By;
 use crate::world::{Body, Game};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::query::Ray;
@@ -25,7 +27,10 @@ const DROP: f32 = 1.5;
 #[derive(Clone, Debug)]
 pub(crate) struct Way {
     pub made: u32,
-    pub points: Vec<[f32; 3]>,
+    /// Places one after another, and the link that leads to each, if it is not walked to.
+    pub points: Vec<([f32; 3], Option<Over>)>,
+    /// When he knocked at the door before him.
+    pub knocked: Option<u32>,
     found: bool,
     /// Where it leads, if that is a place and not a thing.
     to: Option<[f32; 3]>,
@@ -70,7 +75,8 @@ impl Ground<'_> {
         let (world, game, me) = (self.world, self.game, self.kind);
         let solid = |land: bool| {
             move |_: ColliderHandle, c: &Collider| {
-                let kind = world.find(c.user_data as u32).map(|i| world.things[i].kind).filter(|k| !game.passes(me, *k));
+                let thing = world.find(c.user_data as u32).filter(|i| !world.is_door(game, *i));
+                let kind = thing.map(|i| world.things[i].kind).filter(|k| !game.passes(me, *k));
                 let kind = kind.map(|k| &game.kinds[k]);
                 kind.is_some_and(|k| matches!(k.body, Body::Fixed | Body::Moving) && (land || k.land.is_none()))
             }
@@ -151,7 +157,14 @@ impl World {
     /// Walks to a place around what is in the way. False: there is no way, and it goes as near as it can.
     /// Also how many places it had to look at. A `thing` is followed, and another place needs another way at once.
     pub fn route(&mut self, game: &Game, shapes: &Shapes, i: usize, goal: [f32; 3], thing: bool, speed: f32) -> (bool, usize) {
+        if self.things[i].climb.as_ref().is_some_and(|c| c.by != By::Edge) {
+            return (true, 0);
+        }
         let (at, to) = (self.things[i].at, (!thing).then_some(goal));
+        // Others can push him to where his way does not lead on.
+        let t = &self.things[i];
+        let stuck = game.kinds[t.kind].ways.avoids && libm::hypotf(t.motion.went[0], t.motion.went[1]) < speed * 0.2;
+        let again = if stuck { AGAIN } else { u32::MAX };
         // From far away the way hardly changes, and takes longer to find.
         let far = libm::hypotf(goal[0] - at[0], goal[2] - at[2]).min(200.0) as u32 * 3;
         let old = self.things[i]
@@ -161,13 +174,13 @@ impl World {
                 (Some(a), Some(b)) => Vector::from(a).distance(b.into()) < 1.0,
                 (a, b) => a == b,
             })
-            .filter(|w| self.tick < w.made + if w.found { AGAIN + far } else { MUCH_LATER } + self.things[i].id % 8);
+            .filter(|w| self.tick < w.made.saturating_add(again) && self.tick < w.made + if w.found { AGAIN + far } else { MUCH_LATER } + self.things[i].id % 8);
         // When many look for a way at once, some wait for the next tick.
         if self.searched.0 != self.tick {
             self.searched = (self.tick, 0);
         }
         // In the first tick the physics engine knows no ground yet.
-        let early = to.is_some() && self.tick == self.entered;
+        let early = self.tick == self.entered;
         if old.is_none() && (self.searched.1 > ENOUGH || early) {
             self.head(game, i, at, 0.0);
             return (true, 0);
@@ -176,16 +189,28 @@ impl World {
         let mut way = Way { to, ..way };
         self.searched.1 += looked;
         let near = |p: &[f32; 3]| libm::hypotf(p[0] - at[0], p[2] - at[2]) < 0.35;
-        while way.points.first().is_some_and(near) {
+        while let Some((p, None)) = way.points.first() {
+            // A link begins close to a wall, where nobody stands exactly.
+            let over = way.points.get(1).and_then(|p| p.1.clone());
+            if !(near(p) || over.is_some() && libm::hypotf(p[0] - at[0], p[2] - at[2]) < 0.6) {
+                break;
+            }
             way.points.remove(0);
+            if let Some(over) = over {
+                way.points.remove(0);
+                self.things[i].way = Some(way);
+                self.cross(game, shapes, i, &over, speed);
+                return (true, looked);
+            }
         }
         // The last stretch leads to where it is now.
         let next = match way.points[..] {
             [] if !way.found => at,
             [] => goal,
-            [next, ..] => next,
+            [(next, _), ..] => next,
         };
-        self.head(game, i, next, speed);
+        let waits = self.waits(game, shapes, i, &mut way, next);
+        self.head(game, i, next, if waits { 0.0 } else { speed });
         let found = way.found;
         self.things[i].way = Some(way);
         (found, looked)
@@ -193,7 +218,7 @@ impl World {
 
     fn find_way(&self, game: &Game, shapes: &Shapes, i: usize, goal: [f32; 3]) -> (Way, usize) {
         let t = &self.things[i];
-        let none = |found: bool| Way { made: self.tick, points: Vec::new(), found, to: None };
+        let none = |found: bool| Way { made: self.tick, points: Vec::new(), knocked: None, found, to: None };
         let Some(shape) = self.body_of(shapes, i) else { return (none(true), 0) };
         let area = shape.compute_aabb(&t.pose());
         let half = area.half_extents();
@@ -219,6 +244,11 @@ impl World {
         // What it costs to get to a place, from where, and its ground.
         let mut best: BTreeMap<Cell, (i32, Cell, Spot)> = BTreeMap::from([(start, (0, start, ground))]);
         let (mut nearest, mut found) = ((guess(start), start), false);
+        let links = if game.kinds[t.kind].body == Body::Character { self.links(game).into_iter().take(MOST_ASKED).collect() } else { Vec::new() };
+        let cell_of = |p: [f32; 3]| [p[0] - t.at[0], p[2] - t.at[2]].map(|n| (n / cell).round().clamp(-1e4, 1e4) as i32);
+        let links: Vec<_> = links.into_iter().map(|l| (cell_of(l.from), cell_of(l.to), l)).collect();
+        // The link by which one gets to a place, if that is the best way to it.
+        let mut by: BTreeMap<Cell, usize> = BTreeMap::new();
         while let Some(Reverse((_, cost, c))) = open.pop() {
             let here = best[&c].2;
             if cost > best[&c].0 {
@@ -246,6 +276,22 @@ impl World {
                 let cost = cost + if slanted { 14 } else { 10 };
                 if best.get(&next).is_none_or(|b| cost < b.0) {
                     best.insert(next, (cost, c, there));
+                    by.remove(&next);
+                    open.push(Reverse((cost + guess(next), cost, next)));
+                }
+            }
+            for (n, (from, to, l)) in links.iter().enumerate() {
+                if (c.0 - from[0]).abs().max((c.1 - from[1]).abs()) > 1 || (here.0 - l.from[1]).abs() > 0.8 {
+                    continue;
+                }
+                let around = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+                let there = around.into_iter().find_map(|(x, z)| g.look((to[0] + x, to[1] + z), l.to[1]));
+                let Some(there) = there.filter(|s| (s.0 - l.to[1]).abs() < 0.8) else { continue };
+                let next = (there.2.0, there.2.1, floor(there.0));
+                let cost = cost + 30 + (Vector::from(l.from).distance(l.to.into()) / cell * 10.0) as i32;
+                if best.get(&next).is_none_or(|b| cost < b.0) {
+                    best.insert(next, (cost, c, there));
+                    by.insert(next, n);
                     open.push(Reverse((cost + guess(next), cost, next)));
                 }
             }
@@ -259,10 +305,17 @@ impl World {
         let (mut way, mut now) = (none(found), 0);
         while now + 1 < cells.len() {
             let here = (cells[now], best[&cells[now]].2);
-            let far = (now + 1..cells.len().min(now + 24)).rev().find(|n| *n == now + 1 || g.straight(here, cells[*n]));
+            if let Some(n) = by.get(&cells[now + 1]) {
+                let over = &links[*n].2;
+                way.points.extend([(over.from, None), (over.to, Some(over.clone()))]);
+                now += 1;
+                continue;
+            }
+            let end = (now + 1..cells.len().min(now + 24)).find(|n| by.contains_key(&cells[*n])).unwrap_or(cells.len().min(now + 24));
+            let far = (now + 1..end).rev().find(|n| *n == now + 1 || g.straight(here, cells[*n]));
             now = far.unwrap_or(now + 1);
             let [x, z] = g.middle(cells[now]);
-            way.points.push([x, best[&cells[now]].2.0, z]);
+            way.points.push(([x, best[&cells[now]].2.0, z], None));
         }
         (way, g.known.len())
     }

@@ -90,30 +90,40 @@ me.vx = (amount("right") - amount("left")) * 5.0;
 
 In a play it is `hold right:0.3 2s`. `rumble(0.5, 0.2)` shakes the gamepad, or the phone in a browser, half as strongly as it can, for 0.2 seconds; `rumble(0.5, 0.2, 2)` is for player 2. Players can give every control another key or button in the pause (Escape, "Change keys"); it stays for the next time. So do not write names of keys into texts.
 
-## Camera shots
+## Timelines: doors, lamps and cutscenes
 
-`shot(x, y, z, tx, ty, tz, 2)` glides the camera in 2 seconds to the first place, where it looks at the second. The next `shot` goes on from there, 0 seconds cuts at once, and `shot()` gives the camera back to the player. A cutscene, with `"says": ""` in `game` and `{ "text": "{says}", "at": "bottom" }` in `hud`:
+What changes over time is one line in `game.json`. This door rises by 3 units in a second, and `timeline(me, "open")` in a rule starts it:
 
 ```
-fn player_start(g, me) {
-  shot(me.x + 6, me.y + 2, me.z + 6, me.x, me.y, me.z, 0);
-  g.says = "You wake up.";
-  after(me, 2, "show_door");
-}
-fn player_show_door(g, me) {
-  shot(20, 3, 8, 20, 1, 0, 2);
-  g.says = "That door was never open before.";
-  after(me, 4, "show_all");
-}
-fn player_show_all(g, me) {
-  shot(10, 25, 20, 10, 0, 0, 1.5);
-  g.says = "";
-  after(me, 3, "play_on");
-}
-fn player_play_on(g, me) { shot(); }
+"door": { ..., "body": "moving", "timelines": { "open": { "y": [1, "+3", "spring"] } } }
 ```
 
-Shots are only seen: rules cannot read them, and the game goes on meanwhile, so keep enemies and keys waiting with a field of your own. A new level begins without a shot. `shot(x, y, z, tx, ty, tz, 2, 2)` and `shot(2)` are for player 2 of two computers.
+A track has a name and keys `[seconds, value]` or `[seconds, value, curve]`: one, or a list like `[[0, 6], [0.3, 4], [0.5, 7]]`. Without a key at 0 it begins with what is there. `"+3"` is 3 more than that. Curves: `smooth` is the usual one, `straight`, `in` (begins slowly), `out`, `spring`, `steps` (jumps at the key), or points of your own `[[0.5, 1.2], [1, 1]]`: after half the time it is 1.2 of the way.
+
+- Tracks of a thing: `at` (`[x, y, z]`), `x`, `y`, `z`, `turn`, `color`, `glow`, `light`, `bright`, `size`, `opacity`, `arc` and its own fields. `"sound": [1, "bell"]`, `"act": [1, "wave"]` (with `true` behind it, it stays) and `"call": [1, "ready"]`, which runs `fn door_ready(g, me)`.
+- `"loop": true` begins again at the end, `"loop": "back"` goes there and back.
+- `timeline(me, "open", -1)` runs it backward, also from the middle or long after it ended. 0 pauses, 0.5 is half as fast.
+- `playing(me, "open")` is true until it ends, also in the questions of a play. To wait for the end, write a `call` there.
+- Physics moves `dynamic` and soft things, so these have no place tracks. A `character` has only `x` and `z`, and walks there.
+
+A cutscene is a timeline of the whole game, next to `kinds`. Its tracks are named `game.<field>`, `look.fog` (and the other numbers and colors of `look`), `shot`, `sound`, or `<kind>.<track>`, for all things of the kind:
+
+```
+"timelines": { "intro": { "skip": "skip", "holds": true,
+  "shot": [[0, [6, 2, 7, 1.5, 1, 0]], [3, [1, 2, 5, 1.6, 1.5, 1]], [6, null]],
+  "game.says": [[0, "Nobody has come here for years."], [3, "Wait!"], [6, ""]],
+  "guard.act": [3, "wave"],
+  "hero.z": [[0, 8], [3, 4.5, "straight"]],
+  "gate.call": [6, "ready"] } }
+```
+
+- `timeline("intro")` starts it. `shot` is where the camera is and what it looks at, `[x, y, z, tx, ty, tz]`, and `null` gives it back to the player.
+- `"holds": true`: until it ends, rules see no keys.
+- `"skip": "skip"` is a control that skips it, and `skip("intro")` does the same in a rule. Everything is then as if it had played to its end: all values are at their last key and every `call` has run once, in order. An `after` that one of these calls began also runs at once if its time lies before the end, and else waits for the rest of its time. Sounds and movements that would be over are left out.
+
+`tests/scene` in the repository of the engine is a small game with all of this.
+
+`shot(x, y, z, tx, ty, tz, 2)` in a rule glides the camera in 2 seconds to the first place, where it looks at the second. The next `shot` goes on from there, 0 seconds cuts at once, and `shot()` gives the camera back to the player. Shots are only seen: rules cannot read them. `shot(x, y, z, tx, ty, tz, 2, 2)` and `shot(2)` are for player 2 of two computers.
 
 ## Finding numbers and reasons
 

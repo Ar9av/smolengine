@@ -12,8 +12,11 @@ use crate::play::Keys;
 use crate::route::Way;
 use crate::rules::{HIT, LEAVE, Rules, Shared};
 use crate::sow::{Grown, Near};
+use crate::mind::Thought;
+use crate::soft::{AVOIDS, PARTS};
 use crate::stance::{Climb, Mood};
 use crate::things::Things;
+use crate::timeline::{Run, hash_runs};
 use crate::world::{Body, Game, Kind, Paint, Place, Value, linear};
 use rapier3d::parry::query::{
     ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, contact, distance,
@@ -87,11 +90,6 @@ fn way_out(a: (&Pose, &dyn Shape), b: (&Pose, &dyn Shape), within: f32) -> Optio
         out = [turned, simple].into_iter().flatten().fold(out, |best, n| if n.1 > best.1 { n } else { best });
     }
     (out.1 < within).then_some(out)
-}
-
-/// Puts those with the least in front. Each kind of sorting takes some KB in the program, so there is one for all that is asked for often.
-pub(crate) fn least_first(all: &mut [usize], much: &dyn Fn(usize) -> f32) {
-    all.sort_by(|a, b| much(*a).total_cmp(&much(*b)));
 }
 
 /// The speed that lifts a character by exactly `height`. The usual formula, the root of 2 * gravity * height, is for smooth
@@ -291,11 +289,16 @@ pub struct Shot {
     pub to: Option<[[f32; 3]; 2]>,
     pub start: u32,
     pub ticks: u32,
+    /// How much of the way a timeline says that it is, instead.
+    pub fixed: Option<f32>,
 }
 
 impl Shot {
     /// From 0 to 1, slow where it begins and ends.
     pub fn part(&self, now: u32) -> f32 {
+        if let Some(part) = self.fixed {
+            return part;
+        }
         let t = (now.saturating_sub(self.start) as f32 / self.ticks.max(1) as f32).min(1.0);
         if self.ticks == 0 { 1.0 } else { t * t * (3.0 - 2.0 * t) }
     }
@@ -375,6 +378,8 @@ pub struct Thing {
     /// Which of the stances of its kind it is in, if that has any, and the edge that it climbs over.
     pub(crate) mood: Option<Mood>,
     pub(crate) climb: Option<Climb>,
+    /// What it chose to do.
+    pub(crate) mind: Option<Thought>,
     /// The movement with events, or with a way of its own, that it does: since which tick, which one, and whether it stays as it ends.
     pub(crate) deed: Option<(u32, usize, bool)>,
     /// If it looks different from its kind.
@@ -424,7 +429,7 @@ impl Thing {
         };
         // Lamps are looked for among all of their kind, or among what is awake.
         let plain = k.paint.looks[1] > 0.0 || self.paint.is_none_or(|p| p.looks[1] <= 0.0);
-        still && plain && self.started && k.figure.is_none()
+        still && plain && self.started && k.figure.is_none() && k.mind.is_none()
     }
 }
 
@@ -485,7 +490,7 @@ pub struct World {
     pub aim: [Option<Aim>; 2],
     /// When this level began.
     pub entered: u32,
-    next_id: u32,
+    pub(crate) next_id: u32,
     /// The id of the first thing of this level. The others of its list follow. Only for pictures.
     pub first: u32,
     /// The ids of all hills.
@@ -506,6 +511,11 @@ pub struct World {
     pub(crate) waits: BTreeMap<(u32, bool, String), Vec<u32>>,
     /// What `after` put off: when, for which thing, and the name of the rule.
     pub(crate) later: Vec<(u32, u32, String)>,
+    /// The timelines that are under way, and the one whose rule runs now.
+    pub(crate) runs: Vec<Run>,
+    pub(crate) scene: Option<u32>,
+    /// How many ticks a timeline that is skipped is ahead of the world.
+    pub(crate) ahead: u32,
     /// What things were told in this tick: which thing, the name of its rule, and a value for it.
     pub(crate) told: Vec<(u32, String, Option<Value>)>,
     /// The tick, and the places looked at in it to find ways.
@@ -516,6 +526,8 @@ pub struct World {
     /// How everything turned before this tick, in games where things break.
     spins: Vec<(usize, Vector)>,
     pub(crate) limps: Vec<Limp>,
+    /// Layers of figures that have moments: of which thing, since when, and which.
+    pub(crate) deeds: Vec<(u32, u32, usize)>,
     /// The menu that is open, and whether the game waits until one of its buttons is pressed.
     pub menu: Option<(usize, bool)>,
     pub(crate) physics: Physics,
@@ -552,12 +564,16 @@ impl World {
             again: None,
             waits: BTreeMap::new(),
             later: Vec::new(),
+            runs: Vec::new(),
+            scene: None,
+            ahead: 0,
             told: Vec::new(),
             searched: (0, 0),
             cars: Vec::new(),
             touches: BTreeSet::new(),
             spins: Vec::new(),
             limps: Vec::new(),
+            deeds: Vec::new(),
             menu: None,
             physics: Physics(PhysicsWorld::default()),
         };
@@ -580,10 +596,12 @@ impl World {
         self.grown = Grown::default();
         self.waits.clear();
         self.later.clear();
+        self.runs.clear();
         self.told.clear();
         self.cars.clear();
         self.touches.clear();
         self.limps.clear();
+        self.deeds.clear();
         self.menu = None;
         (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
         self.entered = self.tick;
@@ -669,6 +687,7 @@ impl World {
             deed: None,
             mood: None,
             climb: None,
+            mind: None,
             paint: None,
             way: None,
             drive: None,
@@ -692,8 +711,8 @@ impl World {
             Body::Dynamic => Some(RigidBodyBuilder::dynamic().gravity_scale(k.gravity)),
         };
         if let (Some(b), Some(shape)) = (builder, t.solid(shapes)) {
-            let mut collider =
-                ColliderBuilder::new(shape.clone()).restitution(k.bounce).friction(k.friction).user_data(u128::from(id));
+            let user = u128::from(id) | if k.ways.avoids { AVOIDS } else { 0 };
+            let mut collider = ColliderBuilder::new(shape.clone()).restitution(k.bounce).friction(k.friction).user_data(user);
             collider = collider.collision_groups(k.layer);
             if let Some(mass) = k.mass {
                 collider = collider.mass(mass);
@@ -742,7 +761,7 @@ impl World {
     /// All things of some kinds, in their order.
     pub(crate) fn of(&self, game: &Game, test: impl Fn(&Kind) -> bool) -> Vec<&Thing> {
         let mut all: Vec<usize> = (0..game.kinds.len()).filter(|k| test(&game.kinds[*k])).flat_map(|k| self.alive(k)).collect();
-        all.sort_unstable();
+        all.sort();
         all.into_iter().map(|i| &self.things[i]).collect()
     }
 
@@ -808,6 +827,7 @@ impl World {
         }
         self.push(game, shapes);
         self.near_tiles(game);
+        self.strain(game);
         self.step();
         self.place_wheels();
         self.place_soft(game);
@@ -865,7 +885,9 @@ impl World {
     fn wait(&mut self) {
         self.tick += 1;
         self.later.iter_mut().for_each(|l| l.0 += 1);
+        self.runs_wait();
         self.limps.iter_mut().for_each(|l| l.since += 1);
+        self.deeds.iter_mut().for_each(|d| d.1 += 1);
         self.waits.values_mut().flatten().for_each(|end| *end += 1);
         self.stood += 1;
         for t in self.things.awake_mut() {
@@ -873,6 +895,7 @@ impl World {
             t.deed.iter_mut().for_each(|d| d.0 += 1);
             t.mood.iter_mut().for_each(|m| m.since += 1);
             t.climb.iter_mut().for_each(|c| c.start += 1);
+            t.mind.iter_mut().for_each(|m| m.since += 1);
         }
     }
 
@@ -888,6 +911,7 @@ impl World {
             all.extend(now.map(|e| (i, e.1.as_str())));
             t.deed = t.deed.filter(|_| stay || wanted.is_some_and(|m| tick - since < m.clip.ticks()));
         }
+        self.layer_moments(game, &mut all);
         all
     }
 
@@ -1205,12 +1229,13 @@ impl World {
         let waits = |n: usize| before(self, n).is_some_and(|at| at == self.things[n].at);
         let mut ride: Vector = ride.filter(|n| !waits(*n)).map_or(Vector::ZERO, |n| self.things[n].vel.into());
         let Some(shape) = self.body_of(shapes, i).cloned() else { return };
+        let through = PARTS | if game.kinds[self.things[i].kind].ways.avoids { AVOIDS } else { 0 };
         let (shape, t) = (&shape, &mut self.things[i]);
         let (Some(body), speed) = (t.body, t.vel) else { return };
         // The others must meet it where it is now, not where it was in the last tick.
         self.physics.place(body, t.pose());
         let physics = &self.physics.0;
-        let solid = |_: ColliderHandle, c: &Collider| c.user_data & crate::soft::PARTS == 0;
+        let solid = |_: ColliderHandle, c: &Collider| c.user_data & through == 0;
         let filter = QueryFilter::default().exclude_rigid_body(body).predicate(&solid).groups(game.kinds[t.kind].layer);
         let space = Space { physics, filter, shape: &**shape };
         let (was_grounded, tick) = (t.grounded, self.tick);
@@ -1420,11 +1445,11 @@ impl World {
             }
         }
         // From left to right, so that only neighbors are compared.
-        loose.sort_by(|a, b| a.area.mins.x.total_cmp(&b.area.mins.x));
+        crate::sort::sort_by(&mut loose, |a, b| a.area.mins.x.total_cmp(&b.area.mins.x));
         for (n, a) in loose.iter().enumerate() {
             loose[n + 1..].iter().take_while(|b| b.area.mins.x <= a.area.maxs.x).for_each(|b| compare(a, b));
         }
-        out.sort_unstable();
+        crate::sort::sort_by(&mut out, |a, b| a.cmp(b));
         // Somebody can stand on two squares of the same hills.
         out.dedup();
         out
@@ -1500,6 +1525,12 @@ impl World {
         if !self.later.is_empty() {
             b.extend(format!("{:?}", self.later).bytes());
         }
+        if !self.runs.is_empty() {
+            b.extend(hash_runs(&self.runs).bytes());
+        }
+        if !self.deeds.is_empty() {
+            b.extend(format!("{:?}", self.deeds).bytes());
+        }
         if !self.told.is_empty() {
             b.extend(format!("{:?}", self.told).bytes());
         }
@@ -1556,6 +1587,7 @@ impl World {
         if let Some(d) = &t.deed {
             b.extend(format!("{d:?}").bytes());
         }
+        b.extend(t.motion.hanging());
         if let Some(p) = &t.part {
             b.extend(format!("{} {}", p.piece.key, p.held).bytes());
         }
@@ -1565,8 +1597,11 @@ impl World {
         if let Some(c) = &t.climb {
             b.extend(format!("{c:?}").bytes());
         }
+        if let Some(m) = &t.mind {
+            b.extend(format!("{m:?}").bytes());
+        }
         if let Some(w) = &t.way {
-            b.extend(format!("{} {:?}", w.made, w.points.first()).bytes());
+            b.extend(format!("{} {:?}", w.made, w.points.first().map(|p| p.0)).bytes());
         }
         // Rules can read it, so it can change what they do.
         if let Some(p) = &t.paint {
@@ -1600,6 +1635,8 @@ pub enum What {
     Created(usize),
     Removed(usize),
     Print(String),
+    /// What a timeline does.
+    Timeline(String),
     /// A level began, by a rule.
     Level(usize),
 }
@@ -1699,25 +1736,22 @@ impl Sim {
         for (now, new) in s.world.borrow_mut().aim.iter_mut().zip(keys.aim) {
             *now = new.or(*now);
         }
-        *s.keys.borrow_mut() = keys;
+        let holds = s.world.borrow_mut().holds(&s.game, &keys);
+        *s.keys.borrow_mut() = if holds { Keys::default() } else { keys };
         s.steps.set(0);
         let alive = |i: usize| s.world.borrow().things.get(i).is_some_and(|t| t.alive);
-        let due = {
-            let w = &mut *s.world.borrow_mut();
-            let (due, still): (Vec<_>, Vec<_>) = std::mem::take(&mut w.later).into_iter().partition(|l| l.0 <= w.tick);
-            w.later = still;
-            due
-        };
-        for (_, id, name) in due {
+        let due = s.world.borrow_mut().due();
+        for (run, id, name) in due {
             let i = s.world.borrow().find(id);
             if let Some(i) = i {
-                self.rules.later(i, &name)?;
+                self.scene(run, i, &name)?;
             }
         }
         let moments = s.world.borrow_mut().moments(&s.game);
         for (i, name) in moments.into_iter().filter(|m| alive(m.0)) {
             self.rules.later(i, name)?;
         }
+        s.world.borrow_mut().sense(&s.game, &s.shapes);
         let mut from = 0;
         // The list can grow while this runs, so that a thing made now also starts now.
         while let Some(i) = { s.world.borrow().things.next(from) } {
@@ -1725,6 +1759,12 @@ impl Sim {
             if alive(i) && !started {
                 s.world.borrow_mut().things[i].started = true;
                 self.rules.call(0, i, None)?;
+            }
+            let new = if alive(i) { s.world.borrow_mut().think(&s.game, i) } else { None };
+            if let Some((name, why)) = new {
+                let kind = s.world.borrow().things[i].kind;
+                s.log(What::Act(kind, name));
+                self.rules.look(|| format!("thinks of {}: {why}", s.game.kinds[kind].name));
             }
             if alive(i) {
                 self.rules.call(1, i, None)?;
@@ -1734,13 +1774,19 @@ impl Sim {
             }
             from = i + 1;
         }
+        self.timelines()?;
         let changed = s.world.borrow_mut().stances(&s.game, &s.shapes);
         for (kind, to) in changed {
             s.log(What::Act(kind, s.game.kinds[kind].stances[to].name.clone()));
         }
+        let wanted = s.world.borrow_mut().avoid(&s.game, &s.shapes);
         let clock = || s.clock.get().map_or(0.0, |now| now());
         let began = clock();
         let was = s.world.borrow_mut().advance(&s.game, &s.shapes);
+        for (i, [x, z]) in wanted {
+            let t = &mut s.world.borrow_mut().things[i];
+            (t.vel[0], t.vel[2]) = (x, z);
+        }
         let moved = clock();
         self.rules.look(|| "movement".into());
         let touched = clock();
@@ -1749,7 +1795,7 @@ impl Sim {
             k.breaks.is_some() || k.of.is_some_and(|of| s.game.kinds[of].breaks.as_ref().is_some_and(|b| b.holds.is_some()))
         };
         let meets = |kind: usize| self.rules.has(kind, HIT) || self.rules.has(kind, LEAVE);
-        let wants = |kind: usize| self.rules.has(kind, 2) || meets(kind) || breaks(kind);
+        let wants = |kind: usize| self.rules.has(kind, 2) || meets(kind) || breaks(kind) || s.game.kinds[kind].mind.is_some();
         let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, wants, false);
         let (now, speeds) = {
             let w = s.world.borrow();
@@ -1775,6 +1821,13 @@ impl Sim {
         s.world.borrow_mut().touches.extend(now);
         for (((a, b), speed), blows) in pairs.into_iter().zip(speeds).zip(blows) {
             for (me, other) in [(a, b), (b, a)] {
+                let feels = {
+                    let w = s.world.borrow();
+                    alive(a) && alive(b) && World::minds(&s.game, w.things[me].kind, w.things[other].kind)
+                };
+                if feels {
+                    s.world.borrow_mut().notice(&s.game, me, other, "touch");
+                }
                 if let Some(speed) = speed.filter(|_| alive(a) && alive(b)) {
                     self.rules.hit(me, other, speed)?;
                 }
