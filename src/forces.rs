@@ -483,11 +483,16 @@ impl World {
             }
         }
         (p.integration_parameters.dt, p.integration_parameters.num_solver_iterations) = (DT, parts);
-        let torn = |felt: [f32; 6], holds: u128| {
-            holds > 0 && felt.iter().map(|n| n * n).sum::<f32>().sqrt() / DT > f32::from_bits(holds as u32)
-        };
-        let all = p.impulse_joints.iter().zip(felt).filter(|((_, j), felt)| torn(*felt, j.data.user_data));
-        let all: Vec<_> = all.map(|((h, j), _)| (h, [j.body1(), j.body2()])).collect();
+        let mut all = Vec::new();
+        for ((h, j), felt) in p.impulse_joints.iter_mut().zip(felt).filter(|j| j.0.1.data.user_data > 0) {
+            let holds = j.data.user_data as u32;
+            let strain = felt.iter().map(|n| n * n).sum::<f32>().sqrt() / DT / f32::from_bits(holds);
+            // Beside the force that breaks it, for `held_by`.
+            j.data.user_data = u128::from(holds) | u128::from(strain.to_bits()) << 32;
+            if strain > 1.0 {
+                all.push((h, [j.body1(), j.body2()]));
+            }
+        }
         for (h, pair) in all {
             p.impulse_joints.remove(h, true);
             let id = |b| Some(p.colliders.get(*p.bodies.get(b)?.colliders().first()?)?.user_data as u32);
@@ -497,10 +502,35 @@ impl World {
         }
     }
 
-    /// Turns or slides a thing along its joints, at a speed or else `to` a place. False: it has none that move so.
-    pub fn motor(&mut self, i: usize, speed: f32, to: bool) -> bool {
+    /// What a thing was joined to first, and how that joint is now: the degrees that a hinge has turned or a ball leans, or else how
+    /// far a slide, a rope or a spring has gone. Last how close it is to breaking, which is at 1.
+    pub fn held_by(&self, i: usize) -> Option<(usize, f32, f32)> {
+        let (p, body) = (&self.physics.0, self.things[i].body?);
+        let of = |j: &ImpulseJoint| {
+            let (a, b) = (p.bodies.get(j.body1())?, p.bodies.get(j.body2())?);
+            let other = self.find(p.colliders.get(*a.colliders().first()?)?.user_data as u32)?;
+            let (joint, pose) = (&j.data, a.position() * j.data.local_frame1);
+            let now = pose.inverse() * (*b.position() * joint.local_frame2);
+            let at = match joint.locked_axes {
+                JointAxesMask::LOCKED_REVOLUTE_AXES => {
+                    let half = libm::atan2f(now.rotation.x, now.rotation.w).to_degrees();
+                    (2.0 * half + 540.0).rem_euclid(360.0) - 180.0
+                }
+                JointAxesMask::LOCKED_SPHERICAL_AXES => libm::acosf((now.rotation * Vector::Y).y.clamp(-1.0, 1.0)).to_degrees(),
+                JointAxesMask::LOCKED_PRISMATIC_AXES => now.translation.x,
+                _ => now.translation.length(),
+            };
+            Some((other, at, f32::from_bits((joint.user_data >> 32) as u32)))
+        };
+        // In the order in which they were made.
+        p.impulse_joints.iter().filter(|j| j.1.body2() == body).find_map(|j| of(j.1))
+    }
+
+    /// Turns or slides a thing along its joints, at a speed or else `to` a place, with no more force than `strength` if there is one.
+    /// False: it has none that move so.
+    pub fn motor(&mut self, i: usize, speed: f32, to: bool, strength: Option<f32>) -> bool {
         let Some(body) = self.things[i].body else { return false };
-        let joints = &mut self.physics.0.impulse_joints;
+        let (bodies, joints) = (&self.physics.0.bodies, &mut self.physics.0.impulse_joints);
         let all: Vec<_> = joints.attached_joints(body).filter(|j| j.1 == body).map(|j| j.2).collect();
         let mut any = false;
         for h in all {
@@ -509,11 +539,29 @@ impl World {
             let turns = free == JointAxesMask::LOCKED_REVOLUTE_AXES;
             if turns || free == JointAxesMask::LOCKED_PRISMATIC_AXES {
                 let (axis, speed) = if turns { (JointAxis::AngX, speed.to_radians()) } else { (JointAxis::LinX, speed) };
-                if to {
+                let (mut model, mut most) = (MotorModel::AccelerationBased, JointMotor::default().max_force);
+                if let Some(strength) = strength {
+                    // The library forgets how much heavier something is to turn at the end of an arm, so this works it out.
+                    let light =
+                        [(joint.body1(), joint.data.local_frame1), (joint.body2(), joint.data.local_frame2)].map(|(b, frame)| {
+                            let Some(b) = bodies.get(b).filter(|b| b.is_dynamic()) else { return 0.0 };
+                            let (place, mass) = (b.position() * frame, b.mass());
+                            let way = place.rotation * Vector::X;
+                            let own = way.dot(b.mass_properties().effective_world_inv_inertia * way).max(1e-9).recip();
+                            let arm = way.cross(b.center_of_mass() - place.translation).length_squared();
+                            if turns { (own + mass * arm).recip() } else { mass.max(1e-9).recip() }
+                        });
+                    let heavy = (light[0] + light[1]).max(1e-9).recip();
+                    // Stiff enough for what it carries too: it gives in by a tenth of a unit at most before its strength is used up.
+                    let stiff = (heavy * 400.0).max(strength * 10.0);
+                    joint.data.set_motor_position(axis, speed, stiff, 2.0 * (stiff * heavy).sqrt());
+                    (model, most) = (MotorModel::ForceBased, strength);
+                } else if to {
                     joint.data.set_motor_position(axis, speed, 200.0, 28.0);
                 } else {
                     joint.data.set_motor_velocity(axis, speed, 30.0);
                 }
+                joint.data.set_motor_model(axis, model).set_motor_max_force(axis, most);
                 any = true;
             }
         }

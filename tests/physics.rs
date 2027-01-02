@@ -112,6 +112,35 @@ fn a_motor_goes_to_an_angle_and_a_ball_leans_only_so_far() {
 }
 
 #[test]
+fn a_motor_is_as_strong_as_it_says_and_a_joint_tells_how_it_is() {
+    // A crate with the weight 20 at the end of an arm of 2 turns with a force of 40.
+    let holds = |how: &str, motor: &str| {
+        let s = joined(how, "2", motor);
+        run(&s, "", 200);
+        at(&s, 2)[1]
+    };
+    assert!((holds("hinge z", "motor(me, 0, \"to\", 60);") - 8.0).abs() < 0.3);
+    assert!(holds("hinge z -80 80", "motor(me, 0, \"to\", 20);") < 7.0);
+    assert!((holds("slide y -3 3", "motor(me, 1, \"to\", 30);") - 9.0).abs() < 0.2);
+    assert!((holds("slide y -3 3", "motor(me, 1, \"to\", 10);") - 5.0).abs() < 0.1);
+    let tells = |how: &str, place: &str, motor: &str, ticks: u32| {
+        let rules = format!(
+            r#"fn crate_start(g, me) {{ me.x = {place}; join(me, nearest(me, "post"), "{how}", 0, 8, 0); {motor} }}
+            fn crate_tick(g, me) {{ let j = joint(me); print(if j == () {{ "none" }} else {{ `${{j.thing.kind}} ${{j.at.round()}} ${{(j.strain * 10).round()}}` }}); }}"#
+        );
+        let s = sim(X, PAIR, &rules);
+        run(&s, "", ticks);
+        said(&s).pop().unwrap().1
+    };
+    assert_eq!(tells("hinge y", "0", "motor(me, -60, \"to\");", 100), "post -60.0 0.0");
+    assert_eq!(tells("slide x", "0", "motor(me, 3, \"to\");", 100), "post 3.0 0.0");
+    assert_eq!(tells("ball 40", "2", "", 400), "post 40.0 0.0");
+    assert_eq!(tells("rope 3", "0", "", 400), "post 3.0 0.0");
+    assert_eq!(tells("weld break 40", "0", "", 100), "post 0.0 5.0", "it holds half of what it can");
+    assert_eq!(tells("weld break 19", "0", "", 100), "none");
+}
+
+#[test]
 fn a_joint_breaks_above_a_force_and_both_hear_of_it() {
     // A crate of 1 unit has the mass 1, and gravity is 20.
     let hang = |how: &str, more: &str| {
@@ -379,6 +408,12 @@ fn mistakes_say_what_to_write() {
     wrong(X, PAIR, &each(r#"join(nearest(me, "floor"), nearest(me, "post"), "weld");"#), "must be \"dynamic\"");
     wrong(X, PAIR, &each("join(me, me, \"weld\");"), "does nothing");
     wrong(X, PAIR, &each("motor(me, 5);"), "has a motor");
+    wrong(
+        X,
+        PAIR,
+        &each(r#"join(me, nearest(me, "post"), "hinge y"); motor(me, 5, "to", -1);"#),
+        "the strength of a motor takes a number from 0",
+    );
     wrong(X, PAIR, &each("motor(me, 5, \"at\");"), "write motor(me, 45, \"to\")");
     for how in ["weld break", "weld break nan", "weld break -1", "break 5", "ball 400", "weld break 5 6", "rope break 5"] {
         wrong(X, PAIR, &each(&format!(r#"join(me, nearest(me, "post"), "{how}");"#)), "is no joint: write");
