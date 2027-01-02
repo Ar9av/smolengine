@@ -80,6 +80,9 @@ pub struct Shared {
     pub clock: Cell<Option<fn() -> f64>>,
     /// Seconds that physics took by that clock.
     pub physics: Cell<f64>,
+    /// Writes down where the rules go, for somebody who stops them.
+    #[cfg(not(target_family = "wasm"))]
+    pub trace: RefCell<Option<Box<crate::stop::Trace>>>,
 }
 
 impl Shared {
@@ -97,6 +100,8 @@ impl Shared {
             costs: None.into(),
             clock: None.into(),
             physics: 0.0.into(),
+            #[cfg(not(target_family = "wasm"))]
+            trace: None.into(),
         })
     }
 
@@ -1517,12 +1522,11 @@ impl Rules {
     }
 
     /// Looks at the watched value, if there is one, after something that `who` names.
-    pub fn look(&self, who: impl FnOnce() -> String) {
+    pub fn look(&self, who: impl Fn() -> String) {
+        #[cfg(not(target_family = "wasm"))]
+        crate::stop::after(&self.shared, &self.engine, &who);
         if let Some(watch) = &mut *self.shared.watch.borrow_mut() {
-            // Asking counts as script too, which must not change what the game may use.
-            let steps = self.shared.steps.get();
             let now = self.value(&watch.question).unwrap_or_else(|e| e);
-            self.shared.steps.set(steps);
             if now != watch.now && watch.log.len() < MOST_EVENTS {
                 let tick = self.shared.world.borrow().tick;
                 watch.log.push((tick, who(), std::mem::replace(&mut watch.now, now.clone()), now));
@@ -1532,9 +1536,18 @@ impl Rules {
 
     /// Reads an `until` or `expect` expression, which can look at the world but not change it.
     pub fn question(&self, text: &str) -> Result<AST, String> {
-        let ast = self.engine.compile_expression_with_scope(&self.names(), text).map_err(|e| match e.err_type() {
+        self.question_about(text, &[])
+    }
+
+    /// The same, where more names mean something, like those of a rule.
+    pub fn question_about(&self, text: &str, more: &[String]) -> Result<AST, String> {
+        let mut names = names(&self.shared);
+        for name in more {
+            names.push_dynamic(name.as_str(), Dynamic::UNIT);
+        }
+        let ast = self.engine.compile_expression_with_scope(&names, text).map_err(|e| match e.err_type() {
             rhai::ParseErrorType::VariableUndefined(name) => {
-                let known: Vec<String> = self.names().iter().map(|v| v.0.to_string()).collect();
+                let known: Vec<String> = names.iter().map(|v| v.0.to_string()).collect();
                 format!("`{text}`: {}", unknown("name", name, known.iter().map(String::as_str)))
             }
             e => format!("`{text}`: {e}"),
@@ -1543,14 +1556,7 @@ impl Rules {
         let roles =
             self.shared.game.kind_names().map(|k| (k.to_string(), Role::Kind(self.shared.game.kind(k).unwrap_or(0)))).collect();
         ast.statements().iter().for_each(|s| reading.walk(s, &roles));
-        for name in reading.used.iter().filter(|u| {
-            CALLS.iter().any(|c| c.0 == *u)
-                && ![
-                    "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
-                    "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint",
-                ]
-                .contains(&u.as_str())
-        }) {
+        for name in reading.used.iter().filter(|u| changes(u)) {
             reading.out.push(format!("{name}() is for rules, a question can only look"));
         }
         match reading.out.into_iter().next() {
@@ -1564,14 +1570,13 @@ impl Rules {
 
     /// The value of a question now. The error is `GONE` when it asks about a thing that is not there.
     pub fn answer(&self, question: &AST) -> Result<Dynamic, String> {
-        self.shared.steps.set(0);
-        self.shared.asking.set(true);
-        let answer = self.engine.eval_ast_with_scope::<Dynamic>(&mut self.names(), question);
-        self.shared.asking.set(false);
-        self.shared.call.set(0);
-        answer
-            .map_err(|e| explain(*e).1)
-            .map_err(|e| if ["'()'", "(()", ", ()"].iter().any(|gone| e.contains(gone)) { GONE.into() } else { e })
+        ask(&self.shared, &self.engine, &mut names(&self.shared), question)
+    }
+
+    /// For somebody who wants to be called at each place in a rule.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn open(&mut self) -> (&mut Engine, &AST) {
+        (&mut self.engine, &self.ast)
     }
 
     /// Whether a question is true now.
@@ -1587,41 +1592,69 @@ impl Rules {
         })
     }
 
-    /// What the parts of a question are now, to show why it is not true: `score is 1, lost is "fell"`.
-    pub fn parts(&self, text: &str) -> String {
+    /// The parts of a question that have a value of their own.
+    pub fn pieces(&self, text: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for part in text.split(['=', '<', '>', '!', '&', '|']).map(str::trim).filter(|p| p.contains(char::is_alphabetic)) {
-            let text = match self.question(part).and_then(|q| self.answer(&q)) {
-                Ok(v) => format!("{part} is {}", shown(&v)),
-                Err(e) if e == GONE => format!("{part} is nothing, {e}"),
-                Err(_) => continue,
-            };
-            if !part.starts_with('"') && !out.contains(&text) {
-                out.push(text);
+            if !part.starts_with('"') && !out.iter().any(|p| p == part) && self.question(part).is_ok() {
+                out.push(part.to_string());
             }
         }
-        out.join(", ")
+        out
     }
 
-    /// What a question can name: `level`, game fields, `won`, `lost`, and each kind that has a thing alive (the first one).
-    fn names(&self) -> Scope<'static> {
-        let (game, w) = (&self.shared.game, self.shared.world.borrow());
-        let mut scope = Scope::new();
-        // First, so that a game field with this name wins.
-        scope.push("level", game.levels[w.level].0.clone());
-        for (i, kind) in game.kind_names().enumerate() {
-            scope.push_dynamic(kind, w.alive(i).next().map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))));
-        }
-        for ((name, _), v) in game.fields.iter().zip(&w.game) {
-            scope.push_dynamic(name.as_str(), to_script(v, &w));
-        }
-        scope.push("won", w.over == Some(Over::Won));
-        scope.push("lost", if let Some(Over::Lost(why)) = &w.over { why.clone() } else { String::new() });
-        scope
+    /// What the parts of a question are now, to show why it is not true: `score is 1, lost is "fell"`.
+    pub fn parts(&self, text: &str) -> String {
+        let value = |part: String| match self.answer(&self.question(&part).ok()?) {
+            Ok(v) => Some(format!("{part} is {}", shown(&v))),
+            Err(e) if e == GONE => Some(format!("{part} is nothing, {e}")),
+            Err(_) => None,
+        };
+        self.pieces(text).into_iter().filter_map(value).collect::<Vec<_>>().join(", ")
     }
 }
 
-fn shown(v: &Dynamic) -> String {
+/// What a question can name: `level`, game fields, `won`, `lost`, and each kind that has a thing alive (the first one).
+pub(crate) fn names(s: &Shared) -> Scope<'static> {
+    let (game, w) = (&s.game, s.world.borrow());
+    let mut scope = Scope::new();
+    // First, so that a game field with this name wins.
+    scope.push("level", game.levels[w.level].0.clone());
+    for (i, kind) in game.kind_names().enumerate() {
+        scope.push_dynamic(kind, w.alive(i).next().map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))));
+    }
+    for ((name, _), v) in game.fields.iter().zip(&w.game) {
+        scope.push_dynamic(name.as_str(), to_script(v, &w));
+    }
+    scope.push("won", w.over == Some(Over::Won));
+    scope.push("lost", if let Some(Over::Lost(why)) = &w.over { why.clone() } else { String::new() });
+    scope
+}
+
+/// Asks without changing anything, not even how much script the tick has used.
+pub(crate) fn ask(s: &Shared, engine: &Engine, names: &mut Scope, question: &AST) -> Result<Dynamic, String> {
+    let used = (s.steps.replace(0), s.call.get());
+    s.asking.set(true);
+    let answer = engine.eval_ast_with_scope::<Dynamic>(names, question);
+    s.asking.set(false);
+    s.steps.set(used.0);
+    s.call.set(used.1);
+    answer
+        .map_err(|e| explain(*e).1)
+        .map_err(|e| if ["'()'", "(()", ", ()"].iter().any(|gone| e.contains(gone)) { GONE.into() } else { e })
+}
+
+/// Whether a function does more than look.
+pub(crate) fn changes(name: &str) -> bool {
+    CALLS.iter().any(|c| c.0 == name)
+        && ![
+            "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
+            "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint",
+        ]
+        .contains(&name)
+}
+
+pub(crate) fn shown(v: &Dynamic) -> String {
     match (v.as_immutable_string_ref(), v.as_float()) {
         (Ok(text), _) => format!("\"{}\"", *text),
         (_, Ok(n)) => Value::Float(n).to_string(),

@@ -102,6 +102,8 @@ pub mod sow;
 pub mod speaker;
 pub mod squeeze;
 pub mod stance;
+#[cfg(not(target_family = "wasm"))]
+pub mod stop;
 pub mod text;
 pub mod texture;
 pub mod things;

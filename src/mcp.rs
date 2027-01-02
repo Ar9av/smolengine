@@ -48,6 +48,8 @@ fn tools() -> Json {
             "at": { "type": "array", "items": { "type": "integer" }, "description": "Film these ticks instead" },
             "labels": yes("Names in the film"),
             "why": texts("Say which rule changed these and when, like [\"score\", \"player.vy\"]"),
+            "stop": text("Show the line that first makes this true, like \"player.hp < 1\", with its values, its callers and the last changes; also a line (\"42\", \"42 if speed > 3\"), a rule (\"bat_touch\"), \"tick 90\" or \"mistake\""),
+            "go": text("With stop: go on or back from there and show that too, like \"back line 3, line, rule, tick 10, next\""),
             "vary": { "type": "object", "additionalProperties": { "type": "array" },
                 "description": "Play with other values and compare, like {\"player.jump\": [1.2, 1.6], \"seed\": [1, 2, 3]}" },
             "feel": yes("Say how late keys are seen, and what happens without sound or effect"),

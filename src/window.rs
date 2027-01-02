@@ -418,7 +418,12 @@ impl App {
         let well = self.live.mistake.is_empty();
         self.live.sim.shared.clock.set(self.times.is_some().then_some(clock));
         let began = clock();
+        let walks = self.live.lines.is_some();
         let events = self.live.advance(seconds);
+        // For an agent that reads the terminal.
+        if let Some(lines) = self.live.lines.as_ref().filter(|_| !walks) {
+            println!("{}", plain(lines));
+        }
         if let Some(times) = &mut self.times {
             let (all, physics) = (clock() - began, self.live.sim.shared.physics.take());
             times.add([seconds, (all - physics).max(0.0), physics, self.screen.as_ref().map_or(0.0, |s| s.took)]);
@@ -440,7 +445,9 @@ impl App {
     fn stopped(&self, size: (u32, u32)) -> (String, Option<usize>) {
         let (live, w) = (&self.live, self.live.sim.world());
         let marked = thing_at(&live.game, &live.sim.shared.shapes, &w, (live.player(), live.looked()), (self.mouse, size));
-        (stopped(&live.game, &w, marked), marked)
+        let text = stopped(&live.game, &w, marked, live.remembers());
+        let keys = text.lines().next().unwrap_or_default();
+        (live.lines.as_ref().map_or(text.clone(), |lines| format!("{keys}\n{lines}")), marked)
     }
 
     /// Hides the pointer and keeps it in the window while the mouse turns the player, or gives it back.
@@ -554,6 +561,17 @@ impl ApplicationHandler for App {
                 event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::F4), state: ElementState::Pressed, .. },
                 ..
             } if self.editor.is_none() => self.live.step(),
+            WindowEvent::KeyboardInput {
+                event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::F7), state: ElementState::Pressed, .. },
+                ..
+            } if self.editor.is_none() => self.live.back(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(key @ (KeyCode::F8 | KeyCode::F9)), state: ElementState::Pressed, ..
+                    },
+                ..
+            } if self.editor.is_none() => self.live.line(key == KeyCode::F9),
             // The rest is for the game.
             _ if self.editor.is_some() => {}
             WindowEvent::Focused(false) => {

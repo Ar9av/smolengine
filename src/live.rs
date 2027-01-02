@@ -8,6 +8,8 @@ use crate::picture::pointed;
 use crate::play::{FULL, Keys, TICKS_PER_SECOND};
 use crate::saved;
 use crate::sim::{Event, Sim};
+#[cfg(not(target_family = "wasm"))]
+use crate::stop::{Past, Stopper, Unit};
 use crate::world::{Form, Game, How, Hud, Long, Style, View, is_key, unknown};
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
@@ -127,6 +129,18 @@ pub struct Live {
     /// Counts everything that could change the picture.
     moment: u32,
     files: Files,
+    /// What was played, for a window in which one can go back.
+    #[cfg(not(target_family = "wasm"))]
+    past: Option<Past>,
+    /// Walks through the lines of the rules.
+    #[cfg(not(target_family = "wasm"))]
+    stopper: Option<Stopper>,
+    /// Where somebody wants to stop.
+    #[cfg(not(target_family = "wasm"))]
+    stop: Option<String>,
+    /// The line of a rule that runs next, with its values, while one goes through them.
+    #[cfg(not(target_family = "wasm"))]
+    pub lines: Option<String>,
     /// Another computer in the same game.
     pub link: Option<crate::link::Link>,
     /// Where another computer comes in.
@@ -181,6 +195,14 @@ impl Live {
             moment: 0,
             files,
             link: None,
+            #[cfg(not(target_family = "wasm"))]
+            past: None,
+            #[cfg(not(target_family = "wasm"))]
+            stopper: None,
+            #[cfg(not(target_family = "wasm"))]
+            stop: None,
+            #[cfg(not(target_family = "wasm"))]
+            lines: None,
             #[cfg(not(target_family = "wasm"))]
             door: None,
         })
@@ -779,6 +801,13 @@ impl Live {
         (self.drag, self.again) = (None, None);
     }
 
+    /// What is pressed for the next tick.
+    fn keys(&self) -> Keys {
+        let (mut held, pressed) = (self.held(), self.pressed.clone());
+        held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
+        Keys { held, pressed, aim: self.aim(), amounts: self.amounts(), sets: self.sets.clone() }
+    }
+
     /// Lets time pass, and gives what happened in it.
     pub fn advance(&mut self, seconds: f64) -> Vec<Event> {
         let mut ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
@@ -813,12 +842,10 @@ impl Live {
             self.due -= 1.0;
             self.moment += 1;
             if self.link.is_some() {
-                let (mut held, pressed) = (self.held(), self.pressed.clone());
-                held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
-                let (aim, amounts, sets, mut taken) = (self.aim(), self.amounts(), self.sets.clone(), false);
+                let (keys, mut taken) = (self.keys(), false);
                 let went = self.tick(|| {
                     taken = true;
-                    Keys { held, pressed, aim, amounts, sets }
+                    keys
                 });
                 if taken {
                     self.pressed.clear();
@@ -833,12 +860,17 @@ impl Live {
             }
             self.after = if self.sim.world().over.is_some() { self.after + 1 } else { 0 };
             if self.mistake.is_empty() {
-                let mut held = self.held();
-                let pressed = std::mem::take(&mut self.pressed);
-                held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
-                let sets = std::mem::take(&mut self.sets);
-                if let Err(e) = self.sim.step(Keys { held, pressed, aim: self.aim(), amounts: self.amounts(), sets }) {
+                let keys = self.keys();
+                self.pressed.clear();
+                self.sets.clear();
+                #[cfg(not(target_family = "wasm"))]
+                let (keys, tick) = (self.note(keys), self.sim.world().tick);
+                if let Err(e) = self.sim.step(keys) {
                     (self.mistake, self.broken) = (e, true);
+                }
+                #[cfg(not(target_family = "wasm"))]
+                if self.stops(tick) {
+                    break;
                 }
             }
         }
@@ -931,6 +963,10 @@ impl Live {
             Ok(sim) => {
                 sim.put(saved);
                 (self.sim, self.game, self.mistake, self.broken) = (sim, game, String::new(), false);
+                #[cfg(not(target_family = "wasm"))]
+                if self.past.is_some() {
+                    self.remember(self.stop.clone()).unwrap_or_else(|e| self.lines = Some(e));
+                }
             }
             Err(e) => self.mistake = e.join("\n"),
         }
@@ -971,6 +1007,93 @@ impl Live {
                 self.sim.shared.world.borrow_mut().things.wake_all();
             }
         }
+    }
+}
+
+/// Time that goes back, and rules line by line.
+#[cfg(not(target_family = "wasm"))]
+impl Live {
+    /// From now on, one can go back to what is played, and the time stands still where `stop` says.
+    pub fn remember(&mut self, stop: Option<String>) -> Result<(), String> {
+        (self.past, self.stopper, self.lines) = (Some(Past::default()), None, None);
+        self.stopper = stop.as_ref().map(|text| self.walker(text)).transpose()?;
+        self.stop = stop;
+        Ok(())
+    }
+
+    /// Whether one can go back here.
+    pub fn remembers(&self) -> bool {
+        self.past.is_some()
+    }
+
+    fn walker(&self, stop: &str) -> Result<Stopper, String> {
+        let level = self.sim.world().level;
+        Stopper::new(Sim::new(&self.game, self.seed, level).map_err(|e| e.join("\n"))?, stop)
+    }
+
+    /// Writes down what is pressed. Somebody who went back and only looks sees the same again.
+    fn note(&mut self, keys: Keys) -> Keys {
+        self.lines = None;
+        let Some(past) = self.past.as_mut().filter(|_| self.sim.world().over.is_none()) else { return keys };
+        let idle = self.steps.is_some() && keys.held.is_empty() && keys.sets.is_empty();
+        if let Some(old) = past.keys(self.sim.world().tick).filter(|_| idle) {
+            return old.clone();
+        }
+        past.add(&self.sim, &keys);
+        keys
+    }
+
+    /// Whether the tick that was just played has a place to stop. The world is then the one before that tick.
+    fn stops(&mut self, tick: u32) -> bool {
+        let (Some(past), Some(s), Some(_)) = (&self.past, &mut self.stopper, &self.stop) else { return false };
+        let stops = s.played(past, tick);
+        if stops {
+            self.lines = Some(s.show(past).join("\n"));
+            self.stand(tick);
+        }
+        stops
+    }
+
+    /// Lets the time stand still at a tick that was played. A world that a mistake broke is whole again there.
+    fn stand(&mut self, tick: u32) {
+        if self.past.as_ref().is_some_and(|past| past.to(&self.sim, tick)) {
+            (self.steps, self.paused, self.due, self.after) = (Some(0), false, 0.0, 0);
+            if std::mem::take(&mut self.broken) {
+                self.mistake.clear();
+            }
+            self.moment += 1;
+        }
+    }
+
+    /// Goes one tick back.
+    pub fn back(&mut self) {
+        let tick = self.sim.world().tick;
+        // A broken tick began, and did not end.
+        let to = if self.broken { Some(tick) } else { tick.checked_sub(1) };
+        if let (Some(to), None, false) = (to, &self.link, self.wrong_files) {
+            self.lines = None;
+            self.stand(to);
+        }
+    }
+
+    /// Shows the next line of a rule that runs, or the one before.
+    pub fn line(&mut self, back: bool) {
+        let (tick, keys, over) = (self.sim.world().tick, self.keys(), self.sim.world().over.is_some());
+        if self.link.is_some() || self.past.is_none() || !self.mistake.is_empty() || over && !back {
+            return;
+        }
+        let walker = self.stopper.take().map_or_else(|| self.walker("mistake"), Ok);
+        let (Ok(mut s), Some(mut past)) = (walker, self.past.take()) else { return };
+        past.reach(tick + 1, &keys);
+        if self.lines.is_none() {
+            s.enter(&past, tick);
+        } else {
+            s.go(&past, Unit::Line, back);
+        }
+        self.lines = Some(s.show(&past).join("\n"));
+        let to = s.at.0;
+        (self.stopper, self.past) = (Some(s), Some(past));
+        self.stand(to);
     }
 }
 

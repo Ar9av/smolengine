@@ -15,6 +15,10 @@ rapier3d = { version = "=0.36.1", features = ["enhanced-determinism"] }
 rhai = { version = "=1.28.0", default-features = false, features = ["std", "no_time", "no_module", "no_custom_syntax", "internals"] }
 serde_json = "=1.0.157"
 
+# Stops inside of rules, for the program only: a browser has no use for them, and nothing else differs between the two.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rhai = { version = "=1.28.0", default-features = false, features = ["debugging"] }
+
 # Small servers run the static Linux build, which cannot load graphics drivers. It leaves all of this out.
 # The browser draws with a small script of its own.
 [target.'cfg(not(any(target_env = "musl", target_family = "wasm")))'.dependencies]

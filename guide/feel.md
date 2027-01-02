@@ -98,4 +98,20 @@ Shots are only seen: rules cannot read them, and the game goes on meanwhile, so 
 
 `--why score` says which rule changed something, when, and with what: `tick 15: coin_touch with player at (-0.67, 0.81, 0): from 0 to 1`. It takes any question: `--why player.vy`, `--why "count(\"bat\")"`. `movement` means speed, gravity and walls.
 
+`--stop "player.hp < 1"` stops before the line that first makes this true. It shows that line, the rule, the values of everything that has a name there, who called it, and the last changes of `player.hp`:
+
+```
+smolengine play tests/stops "wait 2s" --stop "player.hp < 1" --go "back line, back tick 2"
+stop: tick 66 (1.1 s): before line 8 in stone_touch
+stop: >    8      who.hp -= much;
+stop: this line makes `player.hp < 1` true
+stop: who is player at (0, 0.51, 0), on the ground, armor 1, hp 4
+stop: much is 5
+stop: hurt was called in line 27 by stone_touch
+```
+
+It can also stop at a line (`--stop 27`), at a line where a test in the names of that rule is true (`--stop "27 if much > 3"`), at a rule or function (`--stop stone_touch`), at the beginning of a tick (`--stop "tick 90"`), and at the line that fails (`--stop mistake`). `--go` then goes on or back from there and shows each place: `line`, `rule`, `tick`, each with `back` before it or a number after it, and `next`, which is where it stops again.
+
+In the window, F4 stops the time and F7 goes back tick by tick, also to before a mistake. F8 shows the next line that runs with its values, F9 the one before. F4 plays the same keys again as long as you press none; F6 plays on from there with yours. `smolengine run <folder> --stop "player.hp < 1"` stands still there by itself and writes the same lines into the terminal. Two computers in one game cannot go back.
+
 `--cost` says which rules are expensive: how often each ran, its script steps in all and in its worst tick, and how much of `budget.script` that is. Most often a loop over `all("bat")` in a rule that every bat has costs the most: do it in one rule of one thing, or only when `every(0.2)`. While a person plays, F3 shows the time that rules, physics and the picture take.

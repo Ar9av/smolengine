@@ -1,0 +1,22 @@
+{
+  "smolengine": 1,
+  "name": "Stops",
+  "controls": { "left": "A", "right": "D" },
+  "game": { "score": 0, "hits": 0 },
+  "kinds": {
+    "ground": { "shape": "box 12 1 4", "color": "#88aa66", "body": "fixed" },
+    "player": { "shape": "box 1 1 1", "color": "#3366cc", "body": "character", "fields": { "hp": 7, "armor": 1 } },
+    "stone": { "shape": "sphere .3", "color": "#555555", "body": "trigger", "fields": { "fall": 4 } }
+  },
+  "first": "one",
+  "levels": {
+    "one": [
+      { "kind": "ground", "at": [0, -0.5, 0] },
+      { "kind": "player", "at": [0, 0.5, 0] },
+      { "kind": "stone", "at": [0.2, 4, 0] },
+      { "kind": "stone", "at": [-0.2, 6, 0] },
+      { "kind": "stone", "at": [0, 8, 0], "fall": 6 },
+      { "kind": "stone", "at": [4, 5, 0] }
+    ]
+  }
+}
