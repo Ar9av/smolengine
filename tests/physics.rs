@@ -112,6 +112,35 @@ fn a_motor_goes_to_an_angle_and_a_ball_leans_only_so_far() {
 }
 
 #[test]
+fn a_motor_is_as_strong_as_it_says_and_a_joint_tells_how_it_is() {
+    // A crate with the weight 20 at the end of an arm of 2 turns with a force of 40.
+    let holds = |how: &str, motor: &str| {
+        let s = joined(how, "2", motor);
+        run(&s, "", 200);
+        at(&s, 2)[1]
+    };
+    assert!((holds("hinge z", "motor(me, 0, \"to\", 60);") - 8.0).abs() < 0.3);
+    assert!(holds("hinge z -80 80", "motor(me, 0, \"to\", 20);") < 7.0);
+    assert!((holds("slide y -3 3", "motor(me, 1, \"to\", 30);") - 9.0).abs() < 0.2);
+    assert!((holds("slide y -3 3", "motor(me, 1, \"to\", 10);") - 5.0).abs() < 0.1);
+    let tells = |how: &str, place: &str, motor: &str, ticks: u32| {
+        let rules = format!(
+            r#"fn crate_start(g, me) {{ me.x = {place}; join(me, nearest(me, "post"), "{how}", 0, 8, 0); {motor} }}
+            fn crate_tick(g, me) {{ let j = joint(me); print(if j == () {{ "none" }} else {{ `${{j.thing.kind}} ${{j.at.round()}} ${{(j.strain * 10).round()}}` }}); }}"#
+        );
+        let s = sim(X, PAIR, &rules);
+        run(&s, "", ticks);
+        said(&s).pop().unwrap().1
+    };
+    assert_eq!(tells("hinge y", "0", "motor(me, -60, \"to\");", 100), "post -60.0 0.0");
+    assert_eq!(tells("slide x", "0", "motor(me, 3, \"to\");", 100), "post 3.0 0.0");
+    assert_eq!(tells("ball 40", "2", "", 400), "post 40.0 0.0");
+    assert_eq!(tells("rope 3", "0", "", 400), "post 3.0 0.0");
+    assert_eq!(tells("weld break 40", "0", "", 100), "post 0.0 5.0", "it holds half of what it can");
+    assert_eq!(tells("weld break 19", "0", "", 100), "none");
+}
+
+#[test]
 fn a_joint_breaks_above_a_force_and_both_hear_of_it() {
     // A crate of 1 unit has the mass 1, and gravity is 20.
     let hang = |how: &str, more: &str| {
@@ -161,6 +190,101 @@ fn a_car_stands_drives_turns_and_brakes() {
     run(&s, "hold back 420-560", 140);
     let speed = s.world().things[1].vel;
     assert!(speed[2] < 1.0, "{speed:?}");
+}
+
+/// A car with its own wheels, and what its rule prints when the gear changes.
+fn racer(wheels: &str, place: &str, rules: &str) -> Sim {
+    let kinds = format!(
+        r#""racer": {{ "shape": "box 1.8 .6 4", "body": "dynamic", "fields": {{ "gear": 1 }}, "wheels": {{ "kind": "tire", "at": [0.9, -0.3, 1.3], {wheels} }} }},
+        "ice": {{ "shape": "box 60 .2 400", "body": "fixed" }}"#
+    );
+    sim(&kinds, &format!(r#"{{ "kind": "racer", "at": [{place}] }}, {{ "kind": "ice", "at": [100, 0, 0] }}"#), rules)
+}
+
+#[test]
+fn an_engine_shifts_through_its_gears() {
+    let rules = r#"fn racer_tick(g, me) {
+            drive(me, held("gas") - held("back"), 0);
+            if tick() == 700 { gear(me, 2); }
+            let now = engine(me);
+            if now.gear != me.gear { me.gear = now.gear; print(now.gear); }
+            g.n = now.turns;
+        }"#;
+    let s = racer(r#""gears": [8, 14, 20, 27]"#, "0, 0.7, -190", rules);
+    let speed = || s.world().things[1].vel[2];
+    run(&s, "hold gas 0-900", 60);
+    let first = speed();
+    run(&s, "hold gas 0-900", 240);
+    let (then, fast) = (s.snapshot(), speed());
+    run(&s, "hold gas 0-900", 60);
+    assert!(
+        (5.0..8.5).contains(&first) && speed() - fast < first / 2.0,
+        "the first gear pulls hardest: {first}, {fast} to {}",
+        speed()
+    );
+    run(&s, "hold gas 0-900", 240);
+    assert!((25.5..27.1).contains(&speed()), "{}", speed());
+    let (hash, top) = (s.world().hash(), s.world().game[0].to_string());
+    assert!(top.parse::<f32>().unwrap() > 0.94, "{top}");
+    let gears: Vec<_> = said(&s).into_iter().map(|p| p.1).collect();
+    assert_eq!(gears, ["2", "3", "4"], "one after the other, and not back and forth");
+    s.restore(&then);
+    run(&s, "hold gas 0-900", 300);
+    assert_eq!(s.world().hash(), hash, "a copy of the world knows the gear");
+    run(&s, "hold gas 0-700", 200);
+    assert!(speed() < 24.0, "held in the second gear it does not pull at this speed: {}", speed());
+    run(&s, "hold back 800-1300", 400);
+    assert!((-8.1..-6.0).contains(&speed()), "backward it has only one gear: {}", speed());
+    // Before the second gear was held, it went down by itself.
+    assert_eq!(said(&s).last().map(|p| p.1.as_str()), Some("-1"));
+}
+
+#[test]
+fn springs_wheels_ground_and_a_hand_brake_change_how_a_car_drives() {
+    let rules = r#"fn racer_tick(g, me) {
+            let t = tick();
+            drive(me, if t < 120 { 1 } else { 0 }, held("left") * 0.5, held("gas"));
+            g.n = max(g.n, engine(me).slides);
+        }"#;
+    let drives = |wheels: &str, x: &str, input: &str, ticks: u32| {
+        let s = racer(wheels, &format!("{x}, 0.85, -60"), rules);
+        run(&s, input, ticks);
+        let slid = s.world().game[0].to_string().parse::<f32>().unwrap();
+        (s, slid)
+    };
+    // On softer springs the front goes down deeper when it brakes.
+    let dives = |wheels: &str| {
+        let s = racer(wheels, "0, 0.7, 0", "fn racer_tick(g, me) { drive(me, if tick() < 120 { 1 } else { -1 }, 0); }");
+        run(&s, "", 60);
+        let lowest = |_| {
+            run(&s, "", 1);
+            (s.world().things[1].pose().rotation * rapier3d::math::Vector::Z).y
+        };
+        (60..150).map(lowest).fold(0.0, f32::min)
+    };
+    let (soft, usual, hard) = (dives(r#""stiff": 0.6"#), dives(r#""stiff": 1"#), dives(r#""stiff": [3, 3], "damping": 1.5"#));
+    assert!(soft < usual * 1.15 && usual < hard * 1.5, "{soft} {usual} {hard}");
+    // Ice: the same way of braking takes longer.
+    let stops = |wheels: &str| {
+        let s = racer(
+            wheels,
+            "100, 0.8, 0",
+            "fn racer_tick(g, me) { if tick() == 0 { me.vz = 20; } drive(me, if me.vz > 0 { -1 } else { 0 }, 0); }",
+        );
+        run(&s, "", 90);
+        s.world().things[1].vel[2]
+    };
+    let (road, ice) = (stops(r#""grip": 1"#), stops(r#""on": { "ice": 0.1 }"#));
+    assert!(road < 1.0 && ice > 10.0, "{road} {ice}");
+    // The hand brake lets the back slide out of a bend.
+    let bend = |input: &str| drives(r#""drives": "back""#, "0", input, 170);
+    let (grips, slides) = (bend("hold left 120-170"), bend("hold left 120-170; hold gas 125-170"));
+    assert!(slides.1 > grips.1 + 2.0, "{} {}", grips.1, slides.1);
+    // Left is left, whatever axle steers, and a fork lift turns on a smaller place.
+    let turned =
+        |steers: &str| drives(&format!(r#""steers": "{steers}""#), "0", "hold left 60-150", 150).0.world().things[1].turn;
+    let (front, back, all) = (turned("front"), turned("back"), turned("all"));
+    assert!(front > 10.0 && back > 10.0 && all > front * 1.3, "{front} {back} {all}");
 }
 
 #[test]
@@ -284,6 +408,12 @@ fn mistakes_say_what_to_write() {
     wrong(X, PAIR, &each(r#"join(nearest(me, "floor"), nearest(me, "post"), "weld");"#), "must be \"dynamic\"");
     wrong(X, PAIR, &each("join(me, me, \"weld\");"), "does nothing");
     wrong(X, PAIR, &each("motor(me, 5);"), "has a motor");
+    wrong(
+        X,
+        PAIR,
+        &each(r#"join(me, nearest(me, "post"), "hinge y"); motor(me, 5, "to", -1);"#),
+        "the strength of a motor takes a number from 0",
+    );
     wrong(X, PAIR, &each("motor(me, 5, \"at\");"), "write motor(me, 45, \"to\")");
     for how in ["weld break", "weld break nan", "weld break -1", "break 5", "ball 400", "weld break 5 6", "rope break 5"] {
         wrong(X, PAIR, &each(&format!(r#"join(me, nearest(me, "post"), "{how}");"#)), "is no joint: write");
@@ -298,6 +428,17 @@ fn mistakes_say_what_to_write() {
     let car = |wheels: &str| format!(r#""bus": {{ "shape": "box 1 1 1", "body": "dynamic", "wheels": {wheels} }}"#);
     wrong(&car(r#"{ "kind": "tyre", "at": [1, 0, 1] }"#), PAIR, "", "did you mean \"tire\"?");
     wrong(&car(r#"{ "kind": "post", "at": [1, 0, 1] }"#), PAIR, "", "must have a \"cylinder\"");
+    let more = |how: &str| car(&format!(r#"{{ "kind": "tire", "at": [1, 0, 1], {how} }}"#));
+    wrong(&more(r#""gears": [8, 6]"#), PAIR, "", "the highest speed in each gear, each above the one before it");
+    wrong(&more(r#""gears": []"#), PAIR, "", "must be 1 to 10 numbers");
+    wrong(&more(r#""gears": [8], "speed": 9"#), PAIR, "", "the last gear says how fast it goes");
+    wrong(&more(r#""drives": "frnt""#), PAIR, "", "did you mean \"front\"?");
+    wrong(&more(r#""stiff": [1, 2, 3]"#), PAIR, "", "or two: in front and behind");
+    wrong(&more(r#""damping": 90"#), PAIR, "", "must be a number from 0.1 to 5");
+    wrong(&more(r#""on": { "flor": 0.2 }"#), PAIR, "", "did you mean \"floor\"?");
+    wrong(X, PAIR, &each("engine(me);"), "has no \"wheels\"");
+    let car_rule = |body: &str| format!("fn car_start(g, me) {{ {body} }}");
+    wrong(X, r#"{ "kind": "car", "at": [0, 1, 0] }"#, &car_rule("gear(me, 1);"), "have no \"gears\"");
     wrong(r#""x": { "shape": "box 1 1 1", "body": "fixed", "gravity": 2 }"#, PAIR, "", "nothing else falls");
     wrong(r#""x": { "shape": "box 1 1 1", "body": "fixed", "flow": [1, 0, 0] }"#, PAIR, "", "needs the body \"trigger\"");
     wrong(r#""x": { "shape": "box 1 1 1", "body": "trigger", "flow": [99, 0, 0] }"#, PAIR, "", "each from -30 to 30");

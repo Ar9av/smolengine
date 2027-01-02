@@ -3,7 +3,7 @@
 use crate::mesh;
 use crate::sim::{DT, Shapes, TOUCH, Thing, World};
 use crate::world::{Body, Game, Value};
-use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
+use rapier3d::control::{DynamicRayCastVehicleController, Wheel, WheelTuning};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::query::distance;
 use rapier3d::prelude::*;
@@ -13,6 +13,8 @@ const MOST_JOINTS: usize = 5000;
 const MOST_CHIPS: usize = 200;
 /// How far a wheel moves up and down.
 const TRAVEL: f32 = 0.3;
+/// Ticks without pull while a car shifts.
+const SHIFTS: u8 = 12;
 
 /// A thing with wheels, and the things that are drawn for these.
 #[derive(Clone, Debug)]
@@ -20,6 +22,24 @@ pub struct Car {
     id: u32,
     wheels: Vec<u32>,
     drive: DynamicRayCastVehicleController,
+    /// The gear it is in, -1 for backward and 0 for a car without gears, and the one that a rule holds it in, 0 when it shifts by itself.
+    gear: i8,
+    held: i8,
+    shifts: u8,
+}
+
+/// How hard an engine pulls at a part of its highest turns: best a little above the middle, and not at all above its limit.
+fn torque(turns: f32) -> f32 {
+    (1.0 - 1.1 * (turns - 0.6) * (turns - 0.6)).max(0.0) * ((1.0 - turns) * 25.0).clamp(0.0, 1.0)
+}
+
+/// What a rule can read of a car: its speed ahead, its gear, how fast the engine turns (1 is the most), and how fast
+/// its back slides to the side.
+pub struct Engine {
+    pub speed: f32,
+    pub gear: i8,
+    pub turns: f32,
+    pub slides: f32,
 }
 
 /// How to write each joint, for messages.
@@ -38,6 +58,32 @@ pub(crate) fn along(speed: Vector, flow: Vector, gravity: f32) -> Vector {
     way * (flow.length() - speed.dot(way)).clamp(0.0, (gravity * 2.0 + 10.0) * DT)
 }
 
+impl Car {
+    /// Shifts if it is time for that, and says how hard it pulls now: 1 is the most in the first gear.
+    fn shift(&mut self, gears: &[f32], speed: f32, gas: f32) -> f32 {
+        let (fast, now) = (speed.abs(), self.gear.max(1) as usize);
+        let top = |gear: usize| gears[gear.clamp(1, gears.len()) - 1];
+        let next = if gas < 0.0 {
+            -1
+        } else if self.held > 0 {
+            self.held
+        } else if gas > 0.0 && self.gear < 0 {
+            1
+        } else if fast > 0.92 * top(now) && now < gears.len() {
+            self.gear + 1
+        } else if now > 1 && fast < 0.6 * top(now - 1) {
+            self.gear - 1
+        } else {
+            self.gear
+        };
+        // Starting off needs no time for that.
+        self.shifts = if next != self.gear && fast > 1.0 { SHIFTS } else { self.shifts.saturating_sub(1) };
+        self.gear = next;
+        let top = top(next.max(1) as usize);
+        if self.shifts > 0 { 0.0 } else { torque(fast / top) * gears[0] / top }
+    }
+}
+
 impl World {
     /// Puts wheels under a new thing.
     pub fn add_wheels(&mut self, game: &Game, shapes: &Shapes, i: usize) -> Result<(), String> {
@@ -48,17 +94,19 @@ impl World {
         // Per kilogram, as the vehicle code multiplies by the weight. It settles where the wheels were put.
         let low = TRAVEL * 0.4;
         let stiff = game.pull(t.kind).max(1.0) / w.places.len() as f32 / low;
-        let tuning = WheelTuning {
-            suspension_stiffness: stiff,
-            suspension_compression: stiff.sqrt() * 0.6,
-            suspension_damping: stiff.sqrt() * 0.9,
-            max_suspension_travel: TRAVEL,
-            side_friction_stiffness: 1.0,
-            friction_slip: 1.6 * w.grip,
-            max_suspension_force: f32::MAX,
-        };
         let mut wheels = Vec::new();
         for place in w.places.iter().map(|p| Vector::from(*p)) {
+            let [hard, damped] = w.springs[usize::from(place.z != w.places[0][2])];
+            let (stiff, low) = (stiff * hard, low / hard);
+            let tuning = WheelTuning {
+                suspension_stiffness: stiff,
+                suspension_compression: stiff.sqrt() * 0.6 * damped,
+                suspension_damping: stiff.sqrt() * 0.9 * damped,
+                max_suspension_travel: TRAVEL,
+                side_friction_stiffness: 1.0,
+                friction_slip: 1.6 * w.grip,
+                max_suspension_force: f32::MAX,
+            };
             let top = place + Vector::Y * (TRAVEL - low);
             drive.add_wheel(top, -Vector::Y, -Vector::X, TRAVEL, w.radius, &tuning);
             let world = Pose::from_parts(at.into(), Rotation::from_rotation_y(turn.to_radians())) * place;
@@ -66,7 +114,7 @@ impl World {
             let new = self.add(game, shapes, w.kind, world.into(), turn, fields)?;
             wheels.push(self.things[new].id);
         }
-        let car = Car { id, wheels, drive };
+        let car = Car { id, wheels, drive, gear: i8::from(!w.gears.is_empty()), held: 0, shifts: 0 };
         // A sleeping car would not feel its wheels.
         if let Some(b) = self.physics.0.bodies.get_mut(body) {
             b.activation_mut().normalized_linear_threshold = -1.0;
@@ -93,22 +141,39 @@ impl World {
         let mut cars = std::mem::take(&mut self.cars);
         for car in &mut cars {
             let Some(i) = self.find(car.id) else { continue };
+            let on = game.kinds[self.things[i].kind].wheels.as_ref().map_or(&[][..], |w| &w.on);
+            // What each wheel stood on in the tick before.
+            let ground = |wheel: &Wheel| {
+                let under = self.physics.0.colliders.get(wheel.raycast_info().ground_object.filter(|_| !on.is_empty())?)?;
+                let kind = self.things[self.find(under.user_data as u32)?].kind;
+                on.iter().find(|o| o.0 == kind).map(|o| o.1)
+            };
+            let grounds: Vec<f32> = car.drive.wheels().iter().map(|w| ground(w).unwrap_or(1.0)).collect();
             let t = &mut self.things[i];
             let (Some(w), Some(body)) = (&game.kinds[t.kind].wheels, t.body) else { continue };
             let (kind, gravity) = (t.kind, game.pull(t.kind));
-            let [gas, steer] = t.drive.take().unwrap_or([0.0; 2]);
+            let [gas, steer, hand] = t.drive.take().unwrap_or([0.0; 3]);
             let p = &mut self.physics.0;
             let b = &p.bodies[body];
             let (speed, mass) = ((*b.rotation() * Vector::Z).dot(b.linvel()), b.mass());
             let against = gas * speed < 0.0 && speed.abs() > 0.5;
-            let pull = if against { 0.0 } else { gas * 10.0 * w.grip * (1.0 - (speed / w.speed).abs()).max(0.0) };
+            let pull = if against {
+                0.0
+            } else if w.gears.is_empty() {
+                gas * w.pull * (1.0 - (speed / w.speed).abs()).max(0.0)
+            } else {
+                gas * w.pull * car.shift(&w.gears, speed, gas)
+            };
             // Without the pedal it rolls out, and then stands still, on a slope too.
             let brake = gravity.max(1.0) * if against || gas == 0.0 && speed.abs() < 1.0 { 0.9 } else { 0.25 };
+            let brake = if car.shifts > 0 && !against { 0.0 } else { brake };
             // At a high speed the same turn would throw it over.
             let most = 0.6 / (1.0 + speed.abs() / 14.0);
-            let many = w.places.len() as f32;
+            let (many, driven) = (w.places.len() as f32, w.ways.iter().filter(|w| w.0).count() as f32);
             for (n, wheel) in car.drive.wheels_mut().iter_mut().enumerate() {
-                wheel.engine_force = pull * mass / many;
+                let (pulls, turns) = w.ways[n];
+                wheel.engine_force = if pulls { pull * mass / driven } else { 0.0 };
+                wheel.friction_slip = 1.6 * w.grip * grounds[n];
                 // The library takes the turning weight of the body twice here (`iaj.gdot(iaj)`), so small and light ones would slide
                 // like on ice. This takes one of them back.
                 let (middle, hit) = (b.center_of_mass(), wheel.raycast_info());
@@ -118,8 +183,13 @@ impl World {
                 let wrong = (light + heavy.length_squared()) / (light + arm.dot(heavy)).max(1e-9);
                 wheel.side_friction_stiffness = if hit.is_in_contact { wrong.clamp(1.0, 50.0) } else { 1.0 };
                 wheel.brake = if pull == 0.0 { brake * mass * DT / many } else { 0.0 };
-                if w.places[n][2] == w.places[0][2] {
-                    wheel.steering += (steer * most - wheel.steering).clamp(-0.06, 0.06);
+                // The hand brake holds all wheels but the front ones, and what is held slides easily.
+                if hand > 0.0 && w.places[n][2] != w.places[0][2] {
+                    (wheel.engine_force, wheel.brake) = (0.0, wheel.brake.max(hand * gravity.max(1.0) * mass * DT / many));
+                    wheel.friction_slip *= 1.0 - 0.75 * hand;
+                }
+                if turns != 0.0 {
+                    wheel.steering += (steer * most * turns - wheel.steering).clamp(-0.06, 0.06);
                 }
             }
             let own = QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(game.kinds[kind].layer);
@@ -134,7 +204,8 @@ impl World {
                 let ends = w.places.iter().map(|p| p[2]);
                 let long = ends.clone().fold(f32::MIN, f32::max) - ends.fold(f32::MAX, f32::min);
                 let holds = 1.2 * w.grip * gravity / speed.abs().max(1.0);
-                let turns = (speed * car.drive.wheels()[0].steering / long.max(0.1)).clamp(-holds, holds);
+                let bend = car.drive.wheels()[0].steering - car.drive.wheels()[w.places.len() - 1].steering;
+                let turns = (speed * bend / long.max(0.1)).clamp(-holds, holds);
                 let lean = (speed * turns / gravity.max(1.0)).clamp(-0.5, 0.5);
                 let mut turn = ahead * (-10.0 * (lean + side.y) - b.angvel().dot(ahead));
                 if on_ground > 0 {
@@ -155,6 +226,41 @@ impl World {
         if game.kinds.iter().any(|k| k.soft.is_some()) {
             self.push_soft(game, shapes);
         }
+    }
+
+    /// Holds a car in a gear, or with 0 lets it shift by itself again.
+    pub fn gear(&mut self, i: usize, gear: i8) {
+        let id = self.things[i].id;
+        if let Some(car) = self.cars.iter_mut().find(|c| c.id == id) {
+            car.held = gear;
+        }
+    }
+
+    pub fn engine(&self, game: &Game, i: usize) -> Option<Engine> {
+        let t = &self.things[i];
+        let (w, car) = (game.kinds[t.kind].wheels.as_ref()?, self.cars.iter().find(|c| c.id == t.id)?);
+        let b = self.physics.0.bodies.get(t.body?)?;
+        // The rules may have changed its speed in this tick.
+        let moved = Vector::from(t.vel) - b.linvel();
+        let speed = (*b.rotation() * Vector::Z).dot(t.vel.into());
+        // The front ones steer, so they always go a little to the side.
+        let behind = car.drive.wheels().iter().zip(&w.places).filter(|(_, p)| p[2] != w.places[0][2]).map(|(w, _)| w);
+        let stands = behind.filter(|w| w.raycast_info().is_in_contact);
+        let slides = stands.map(|w| (b.velocity_at_point(w.raycast_info().contact_point_ws) + moved).dot(w.axle()).abs());
+        let top = w.gears.get(car.gear.max(1) as usize - 1).copied().unwrap_or(w.speed);
+        let gear = if car.gear != 0 {
+            car.gear
+        } else if speed < -0.5 {
+            -1
+        } else {
+            1
+        };
+        Some(Engine { speed, gear, turns: (speed.abs() / top).min(1.0), slides: slides.fold(0.0, f32::max) })
+    }
+
+    /// For the hash of the world: what cars with gears do.
+    pub(crate) fn gears(&self) -> impl Iterator<Item = [u8; 3]> {
+        self.cars.iter().filter(|c| c.gear != 0).map(|c| [c.gear as u8, c.held as u8, c.shifts])
     }
 
     /// After each physics step: where the wheels are now.
@@ -377,11 +483,16 @@ impl World {
             }
         }
         (p.integration_parameters.dt, p.integration_parameters.num_solver_iterations) = (DT, parts);
-        let torn = |felt: [f32; 6], holds: u128| {
-            holds > 0 && felt.iter().map(|n| n * n).sum::<f32>().sqrt() / DT > f32::from_bits(holds as u32)
-        };
-        let all = p.impulse_joints.iter().zip(felt).filter(|((_, j), felt)| torn(*felt, j.data.user_data));
-        let all: Vec<_> = all.map(|((h, j), _)| (h, [j.body1(), j.body2()])).collect();
+        let mut all = Vec::new();
+        for ((h, j), felt) in p.impulse_joints.iter_mut().zip(felt).filter(|j| j.0.1.data.user_data > 0) {
+            let holds = j.data.user_data as u32;
+            let strain = felt.iter().map(|n| n * n).sum::<f32>().sqrt() / DT / f32::from_bits(holds);
+            // Beside the force that breaks it, for `held_by`.
+            j.data.user_data = u128::from(holds) | u128::from(strain.to_bits()) << 32;
+            if strain > 1.0 {
+                all.push((h, [j.body1(), j.body2()]));
+            }
+        }
         for (h, pair) in all {
             p.impulse_joints.remove(h, true);
             let id = |b| Some(p.colliders.get(*p.bodies.get(b)?.colliders().first()?)?.user_data as u32);
@@ -391,10 +502,35 @@ impl World {
         }
     }
 
-    /// Turns or slides a thing along its joints, at a speed or else `to` a place. False: it has none that move so.
-    pub fn motor(&mut self, i: usize, speed: f32, to: bool) -> bool {
+    /// What a thing was joined to first, and how that joint is now: the degrees that a hinge has turned or a ball leans, or else how
+    /// far a slide, a rope or a spring has gone. Last how close it is to breaking, which is at 1.
+    pub fn held_by(&self, i: usize) -> Option<(usize, f32, f32)> {
+        let (p, body) = (&self.physics.0, self.things[i].body?);
+        let of = |j: &ImpulseJoint| {
+            let (a, b) = (p.bodies.get(j.body1())?, p.bodies.get(j.body2())?);
+            let other = self.find(p.colliders.get(*a.colliders().first()?)?.user_data as u32)?;
+            let (joint, pose) = (&j.data, a.position() * j.data.local_frame1);
+            let now = pose.inverse() * (*b.position() * joint.local_frame2);
+            let at = match joint.locked_axes {
+                JointAxesMask::LOCKED_REVOLUTE_AXES => {
+                    let half = libm::atan2f(now.rotation.x, now.rotation.w).to_degrees();
+                    (2.0 * half + 540.0).rem_euclid(360.0) - 180.0
+                }
+                JointAxesMask::LOCKED_SPHERICAL_AXES => libm::acosf((now.rotation * Vector::Y).y.clamp(-1.0, 1.0)).to_degrees(),
+                JointAxesMask::LOCKED_PRISMATIC_AXES => now.translation.x,
+                _ => now.translation.length(),
+            };
+            Some((other, at, f32::from_bits((joint.user_data >> 32) as u32)))
+        };
+        // In the order in which they were made.
+        p.impulse_joints.iter().filter(|j| j.1.body2() == body).find_map(|j| of(j.1))
+    }
+
+    /// Turns or slides a thing along its joints, at a speed or else `to` a place, with no more force than `strength` if there is one.
+    /// False: it has none that move so.
+    pub fn motor(&mut self, i: usize, speed: f32, to: bool, strength: Option<f32>) -> bool {
         let Some(body) = self.things[i].body else { return false };
-        let joints = &mut self.physics.0.impulse_joints;
+        let (bodies, joints) = (&self.physics.0.bodies, &mut self.physics.0.impulse_joints);
         let all: Vec<_> = joints.attached_joints(body).filter(|j| j.1 == body).map(|j| j.2).collect();
         let mut any = false;
         for h in all {
@@ -403,11 +539,29 @@ impl World {
             let turns = free == JointAxesMask::LOCKED_REVOLUTE_AXES;
             if turns || free == JointAxesMask::LOCKED_PRISMATIC_AXES {
                 let (axis, speed) = if turns { (JointAxis::AngX, speed.to_radians()) } else { (JointAxis::LinX, speed) };
-                if to {
+                let (mut model, mut most) = (MotorModel::AccelerationBased, JointMotor::default().max_force);
+                if let Some(strength) = strength {
+                    // The library forgets how much heavier something is to turn at the end of an arm, so this works it out.
+                    let light =
+                        [(joint.body1(), joint.data.local_frame1), (joint.body2(), joint.data.local_frame2)].map(|(b, frame)| {
+                            let Some(b) = bodies.get(b).filter(|b| b.is_dynamic()) else { return 0.0 };
+                            let (place, mass) = (b.position() * frame, b.mass());
+                            let way = place.rotation * Vector::X;
+                            let own = way.dot(b.mass_properties().effective_world_inv_inertia * way).max(1e-9).recip();
+                            let arm = way.cross(b.center_of_mass() - place.translation).length_squared();
+                            if turns { (own + mass * arm).recip() } else { mass.max(1e-9).recip() }
+                        });
+                    let heavy = (light[0] + light[1]).max(1e-9).recip();
+                    // Stiff enough for what it carries too: it gives in by a tenth of a unit at most before its strength is used up.
+                    let stiff = (heavy * 400.0).max(strength * 10.0);
+                    joint.data.set_motor_position(axis, speed, stiff, 2.0 * (stiff * heavy).sqrt());
+                    (model, most) = (MotorModel::ForceBased, strength);
+                } else if to {
                     joint.data.set_motor_position(axis, speed, 200.0, 28.0);
                 } else {
                     joint.data.set_motor_velocity(axis, speed, 30.0);
                 }
+                joint.data.set_motor_model(axis, model).set_motor_max_force(axis, most);
                 any = true;
             }
         }

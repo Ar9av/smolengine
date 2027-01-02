@@ -368,7 +368,7 @@ pub struct Thing {
     /// The way it is on, if it goes somewhere with `route`.
     pub(crate) way: Option<Way>,
     /// The pedals and the steering wheel, for this tick.
-    pub(crate) drive: Option<[f32; 2]>,
+    pub(crate) drive: Option<[f32; 3]>,
     /// It flies where `shoot` sent it, so nobody points at it.
     pub(crate) shot: bool,
     /// It lies there as `limp` left it. Its rules do not move it.
@@ -1336,6 +1336,7 @@ impl World {
         if let Some(menu) = self.menu {
             b.extend(format!("{menu:?}").bytes());
         }
+        b.extend(self.gears().flatten());
         b.extend(self.limbs().flatten().flat_map(|n| n.to_bits().to_le_bytes()));
         let mut h = hash(&b);
         for t in self.things.iter() {

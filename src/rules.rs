@@ -675,22 +675,33 @@ fn engine(s: &Rc<Shared>) -> Engine {
     });
     let c = s.clone();
     e.register_fn("cut", move |m: Me| c.world.borrow_mut().cut(m.0));
-    let motor = |c: &Shared, m: Me, n: Dynamic, to: bool| -> Res<()> {
+    let motor = |c: &Shared, m: Me, n: Dynamic, to: bool, strength: Option<Dynamic>| -> Res<()> {
         let most = if to { 1000.0 } else { 5000.0 };
         let n = within("motor", &n, -most, most)?;
-        if c.world.borrow_mut().motor(m.0, n, to) {
+        let strength = strength.map(|n| within("the strength of a motor", &n, 0.0, 1e6)).transpose()?;
+        if c.world.borrow_mut().motor(m.0, n, to, strength) {
             return Ok(());
         }
         Err("only what was joined to something with a \"hinge\" or a \"slide\" has a motor: join(me, other, \"hinge y\")".into())
     };
     let c = s.clone();
-    e.register_fn("motor", move |m: Me, speed: Dynamic| motor(&c, m, speed, false));
+    e.register_fn("motor", move |m: Me, speed: Dynamic| motor(&c, m, speed, false, None));
     let c = s.clone();
-    e.register_fn("motor", move |m: Me, place: Dynamic, to: &str| -> Res<()> {
+    let motor_to = move |c: &Shared, m: Me, place: Dynamic, to: &str, strength: Option<Dynamic>| -> Res<()> {
         if to != "to" {
             return Err(format!("write motor(me, 45, \"to\") to go to a place, not \"{to}\"").into());
         }
-        motor(&c, m, place, true)
+        motor(c, m, place, true, strength)
+    };
+    e.register_fn("motor", move |m: Me, place: Dynamic, to: &str| motor_to(&c, m, place, to, None));
+    let c = s.clone();
+    e.register_fn("motor", move |m: Me, place: Dynamic, to: &str, most: Dynamic| motor_to(&c, m, place, to, Some(most)));
+    let c = s.clone();
+    e.register_fn("joint", move |m: Me| -> Dynamic {
+        let Some((other, at, strain)) = c.look(1, || c.world.borrow().held_by(m.0)) else { return Dynamic::UNIT };
+        let mut all = rhai::Map::from([("thing".into(), Dynamic::from(Me(other)))]);
+        all.extend([("at", at), ("strain", strain)].map(|(name, n)| (name.into(), f64::from(n).into())));
+        all.into()
     });
     let loose = |c: &Shared, what: &str, m: Me| -> Res<()> {
         let kind = &c.game.kinds[c.world.borrow().things[m.0].kind];
@@ -715,14 +726,45 @@ fn engine(s: &Rc<Shared>) -> Engine {
         Ok(())
     });
     let c = s.clone();
-    e.register_fn("drive", move |m: Me, gas: Dynamic, steer: Dynamic| -> Res<()> {
-        let mut w = c.world.borrow_mut();
-        let kind = &c.game.kinds[w.things[m.0].kind];
-        if kind.wheels.is_none() {
-            return Err(format!("{} cannot drive: it has no \"wheels\" in game.json", kind.name).into());
-        }
-        w.things[m.0].drive = Some([number(&gas)?, number(&steer)?].map(|n| (n as f32).clamp(-1.0, 1.0)));
+    let wheels = |c: &Shared, m: Me, what: &str| -> Res<usize> {
+        let kind = &c.game.kinds[c.world.borrow().things[m.0].kind];
+        let gears = kind.wheels.as_ref().map(|w| w.gears.len());
+        gears.ok_or_else(|| format!("{} cannot {what}: it has no \"wheels\" in game.json", kind.name).into())
+    };
+    let drive = move |c: &Shared, m: Me, how: [Dynamic; 3]| -> Res<()> {
+        wheels(c, m, "drive")?;
+        let [gas, steer, hand] = [number(&how[0])?, number(&how[1])?, number(&how[2])?].map(|n| (n as f32).clamp(-1.0, 1.0));
+        c.world.borrow_mut().things[m.0].drive = Some([gas, steer, hand.max(0.0)]);
         Ok(())
+    };
+    e.register_fn("drive", move |m: Me, gas: Dynamic, steer: Dynamic| drive(&c, m, [gas, steer, 0_i64.into()]));
+    let c = s.clone();
+    e.register_fn("drive", move |m: Me, gas: Dynamic, steer: Dynamic, hand: Dynamic| drive(&c, m, [gas, steer, hand]));
+    let c = s.clone();
+    e.register_fn("gear", move |m: Me, gear: i64| -> Res<()> {
+        let most = wheels(&c, m, "shift")?;
+        let fits = i8::try_from(gear).ok().filter(|g| (0..=most as i64).contains(&i64::from(*g)) && most > 0);
+        let Some(gear) = fits else {
+            let why = if most == 0 {
+                "its \"wheels\" have no \"gears\"".into()
+            } else {
+                format!("it has the gears 1 to {most}, and 0 lets it shift by itself")
+            };
+            return Err(format!("there is no gear {gear}: {why}").into());
+        };
+        c.world.borrow_mut().gear(m.0, gear);
+        Ok(())
+    });
+    let c = s.clone();
+    e.register_fn("engine", move |m: Me| -> Res<Dynamic> {
+        wheels(&c, m, "say what its engine does")?;
+        let Some(now) = c.world.borrow().engine(&c.game, m.0) else { return Ok(Dynamic::UNIT) };
+        let mut all = rhai::Map::new();
+        for (name, n) in [("speed", now.speed), ("turns", now.turns), ("slides", now.slides)] {
+            all.insert(name.into(), f64::from(n).into());
+        }
+        all.insert("gear".into(), i64::from(now.gear).into());
+        Ok(all.into())
     });
     let c = s.clone();
     e.register_fn("depth", move |m: Me| f64::from(c.look(8, || c.world.borrow().depth(&c.game, &c.shapes, m.0))));
@@ -1438,7 +1480,7 @@ impl Rules {
             CALLS.iter().any(|c| c.0 == *u)
                 && ![
                     "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
-                    "tables", "left", "stacks", "cooldown", "slot", "sweep",
+                    "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint",
                 ]
                 .contains(&u.as_str())
         }) {
@@ -1573,7 +1615,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 67] = [
+const CALLS: [(&str, &str, &[Names]); 70] = [
     ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
     ("save", "save(\"one\")", &[Any]),
     ("load", "load(\"one\")", &[Any]),
@@ -1600,10 +1642,13 @@ const CALLS: [(&str, &str, &[Names]); 67] = [
     ("ahead", "ahead(me, 5)", &[Any, Any]),
     ("join", "join(me, other, \"hinge y\", x, y, z)", &[Any, Any, Any, Any, Any, Any]),
     ("cut", "cut(me)", &[Any]),
-    ("motor", "motor(me, 90) or motor(me, 45, \"to\")", &[Any, Any, Any]),
+    ("motor", "motor(me, 90) or motor(me, 45, \"to\") or motor(me, 45, \"to\", 50)", &[Any, Any, Any, Any]),
+    ("joint", "joint(me).at", &[Any]),
     ("spin", "spin(me, 0, 90, 0)", &[Any, Any, Any, Any]),
     ("push", "push(me, 0, 30, 0)", &[Any, Any, Any, Any]),
-    ("drive", "drive(me, 1, 0)", &[Any, Any, Any]),
+    ("drive", "drive(me, 1, 0) or drive(me, 1, 0, held(\"brake\"))", &[Any, Any, Any, Any]),
+    ("gear", "gear(me, 2)", &[Any, Any]),
+    ("engine", "engine(me).turns", &[Any]),
     ("depth", "depth(me)", &[Any]),
     ("blast", "blast(me, 6, 12)", &[Any, Any, Any]),
     ("shatter", "shatter(me, \"chip\")", &[Any, Names::Kind]),
@@ -1911,8 +1956,10 @@ impl<'a> Reading<'a> {
             // Maps have whatever keys the rules give them.
             None if self.maps => None,
             None | Some(Role::Thing) => {
-                // `probe` answers with these.
-                let any = owner.is_none() && (has(&game.fields) || ["thing", "normal", "distance"].contains(&name));
+                // `probe`, `engine` and `joint` answer with these.
+                let any = owner.is_none()
+                    && (has(&game.fields)
+                        || ["thing", "normal", "distance", "gear", "turns", "slides", "speed", "at", "strain"].contains(&name));
                 let anywhere = any || game.kinds.iter().any(|k| has(&k.fields)) || BUILT_IN.contains(&name) || in_language(name);
                 let known = game.kinds.iter().flat_map(|k| &k.fields).map(|f| f.0.as_str()).chain(BUILT_IN);
                 (!anywhere).then(|| {
@@ -1972,12 +2019,12 @@ impl<'a> Reading<'a> {
         };
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
         let shorter =
-            ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell", "effect", "limp"]
+            ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "limp"]
                 .contains(&name)
                 && given + 1 == args.len()
                 || ["join", "route"].contains(&name) && given == 3
                 || name == "menu" && given < 2
-                || name == "face" && (2..4).contains(&given)
+                || ["face", "motor"].contains(&name) && (2..4).contains(&given)
                 || name == "shot" && [0, 1, 7].contains(&given)
                 || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.

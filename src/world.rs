@@ -295,6 +295,16 @@ pub struct Wheels {
     /// The highest speed.
     pub speed: f32,
     pub grip: f32,
+    /// The highest speed in each gear. Without any it pulls as if it had endless ones.
+    pub gears: Vec<f32>,
+    /// How much faster it gets in a second at the most, in the first gear.
+    pub pull: f32,
+    /// For each wheel: whether the engine turns it, and how far it steers, below 0 the other way.
+    pub ways: Vec<(bool, f32)>,
+    /// How stiff the springs are and how much they are damped, in front and behind. 1: as usual.
+    pub springs: [[f32; 2]; 2],
+    /// How much of its grip is left on some kinds of ground.
+    pub on: Vec<(usize, f32)>,
 }
 
 /// One thing in a level, as written.
@@ -2148,7 +2158,11 @@ impl Reader {
     }
 
     fn wheels(&mut self, at: &str, v: &Json, kinds: &[Kind]) -> Option<Wheels> {
-        self.object(at, Some(v), &["kind", "at", "axles", "speed", "grip"]);
+        self.object(
+            at,
+            Some(v),
+            &["kind", "at", "axles", "speed", "grip", "gears", "pull", "drives", "steers", "stiff", "damping", "on"],
+        );
         let name = self.text(&format!("{at}.kind"), v.get("kind")).to_string();
         let Some(kind) = kinds.iter().position(|k| k.name == name) else {
             self.say(&format!("{at}.kind"), unknown("kind", &name, kinds.iter().map(|k| k.name.as_str())));
@@ -2174,12 +2188,71 @@ impl Reader {
             }
         };
         let sides: &[f32] = if x == 0.0 { &[0.0] } else { &[-1.0, 1.0] };
+        let places: Vec<[f32; 3]> =
+            [z].iter().chain(&axles).flat_map(|z| sides.iter().map(move |side| [x * side, y, *z])).collect();
+        let gears: Vec<f32> =
+            v.get("gears").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_f64).map(|n| n as f32).collect();
+        let rise = gears.windows(2).all(|g| g[0] < g[1]) && gears.iter().all(|g| (1.0..=200.0).contains(g));
+        if let Some(all) = v.get("gears")
+            && !((1..=10).contains(&gears.len()) && rise && all.as_array().is_some_and(|a| a.len() == gears.len()))
+        {
+            self.say(
+                &format!("{at}.gears"),
+                "must be 1 to 10 numbers: the highest speed in each gear, each above the one before it, like [8, 14, 20, 27]",
+            );
+        }
+        if !gears.is_empty() && v.get("speed").is_some() {
+            self.say(&format!("{at}.speed"), "is not needed beside \"gears\": the last gear says how fast it goes");
+        }
+        const ENDS: [&str; 3] = ["front", "back", "all"];
+        for key in ["drives", "steers"] {
+            self.one_of(&format!("{at}.{key}"), "axles", v.get(key), &ENDS);
+        }
+        let of = |key: &str, usual| v.get(key).and_then(Json::as_str).unwrap_or(usual);
+        let (drives, steers) = (of("drives", "all"), of("steers", "front"));
+        let last = axles.iter().copied().fold(z, f32::min);
+        let way = |p: &[f32; 3]| {
+            let (front, back) = (p[2] == z, p[2] == last);
+            // Wheels behind turn the other way, so that left stays left. Those in the middle do what is between.
+            let turn = match steers {
+                "back" => -f32::from(u8::from(back)),
+                "all" => (2.0 * p[2] - z - last) / (z - last).max(1e-3),
+                _ => f32::from(u8::from(front)),
+            };
+            (drives == "all" || front == (drives == "front"), turn)
+        };
+        let grip = self.number(&format!("{at}.grip"), v.get("grip"), 1.0, 0.1, 5.0);
+        // One number for all, or one for the front and one for the rest.
+        let mut pair = |key: &str, from: f32, to: f32| match v.get(key) {
+            Some(Json::Array(a)) if a.len() == 2 => {
+                [0, 1].map(|n| self.number(&format!("{at}.{key}[{n}]"), a.get(n), 1.0, from, to))
+            }
+            Some(Json::Array(_)) => {
+                self.say(&format!("{at}.{key}"), format!("must be a number from {from} to {to}, or two: in front and behind"));
+                [1.0; 2]
+            }
+            one => [self.number(&format!("{at}.{key}"), one, 1.0, from, to); 2],
+        };
+        let (stiff, damping) = (pair("stiff", 0.5, 5.0), pair("damping", 0.1, 5.0));
+        let mut on = Vec::new();
+        for (name, n) in self.object(&format!("{at}.on"), v.get("on"), &[]) {
+            let at = format!("{at}.on.{name}");
+            match kinds.iter().position(|k| k.name == name) {
+                Some(k) => on.push((k, self.number(&at, Some(n), 1.0, 0.01, 2.0))),
+                None => self.say(&at, unknown("kind", name, kinds.iter().map(|k| k.name.as_str()))),
+            }
+        }
         Some(Wheels {
             kind,
-            places: [z].iter().chain(&axles).flat_map(|z| sides.iter().map(move |side| [x * side, y, *z])).collect(),
+            ways: places.iter().map(way).collect(),
+            places,
             radius: radius?,
-            speed: self.number(&format!("{at}.speed"), v.get("speed"), 25.0, 1.0, 200.0),
-            grip: self.number(&format!("{at}.grip"), v.get("grip"), 1.0, 0.1, 5.0),
+            speed: gears.last().copied().unwrap_or_else(|| self.number(&format!("{at}.speed"), v.get("speed"), 25.0, 1.0, 200.0)),
+            grip,
+            gears,
+            pull: self.number(&format!("{at}.pull"), v.get("pull"), 10.0 * grip, 0.5, 100.0),
+            springs: [0, 1].map(|n| [stiff[n], damping[n]]),
+            on,
         })
     }
 
