@@ -32,7 +32,11 @@ async function load(url) {
 /** The game is in the link itself, or lies beside the page. */
 async function game() {
   const link = location.hash.slice(1);
-  if (!link) return load('game.bin').catch(() => { throw new Error('This page needs a link that holds a game.'); });
+  if (!link) {
+    const bytes = await load('game.bin').catch(() => { throw new Error('This page needs a link that holds a game.'); });
+    // An export is packed. One from the computer next door is not, and begins with the short length of a name.
+    return bytes[0] === 0x78 && bytes[1] ? unzip(bytes, 'deflate', 200 << 20) : bytes;
+  }
   // The first and the last letter, as in src/pack.rs.
   if (link[0] !== '1') throw new Error('This link is not for this version of the player.');
   try {

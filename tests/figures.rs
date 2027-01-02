@@ -469,9 +469,11 @@ fn faces_move_as_rules_and_movements_say() {
     assert!(says("face(me, \"opens\");").contains("open"), "{}", says("face(me, \"opens\");"));
 
     // What the browser gets has the same faces.
-    let light = smolengine::model::lighter(&head(false), &["Nod"].into()).unwrap();
+    let light = smolengine::squeeze::lighter(&head(false), &["Nod"].into()).unwrap();
     let [light, whole] = [light, head(false)].map(|f| smolengine::model::read(&f).unwrap().bones.unwrap());
-    assert!(light.faces.list == whole.faces.list && light.faces.names == whole.faces.names);
+    let same = |(a, b): (&[f32; 8], &[f32; 8])| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+    assert!(light.faces.list.len() == whole.faces.list.len() && light.faces.names == whole.faces.names);
+    assert!(light.faces.list.iter().zip(&whole.faces.list).all(same));
 
     // A file with broken faces can still be seen, without them.
     let mut odd = head(false);

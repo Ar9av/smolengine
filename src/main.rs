@@ -340,6 +340,29 @@ fn player() -> Result<Vec<(&'static str, Vec<u8>)>, Vec<String>> {
 /// Longer ones are cut by too many of the programs that a link goes through.
 const LONGEST_LINK: usize = 32_000;
 
+/// Pictures and models as people get them who wait for them.
+fn lighten(game: &Game, files: &mut pack::Files) {
+    let moves =
+        game.kinds.iter().filter_map(|k| k.figure.as_ref()).flat_map(|f| &f.moves).map(|m| m.clip.name.as_str()).collect();
+    // A picture of the HUD keeps its shape, and one of heights its heights.
+    let flat = |path: &str| game.exact.iter().any(|p| p == path) || game.icons.iter().any(|i| i.path == path);
+    for (_, file) in files.iter_mut().filter(|f| !flat(f.0)) {
+        let size = |b: &[u8]| miniz_oxide::deflate::compress_to_vec(b, 6).len();
+        let small = smolengine::texture::smaller(file).or_else(|| smolengine::squeeze::lighter(file, &moves));
+        if let Some(small) = small.filter(|small| size(small) < size(file)) {
+            *file = small;
+        }
+    }
+}
+
+/// What the player gets is played here once more, exactly as it travels.
+fn replay(folder: &str, files: &pack::Files) -> Result<(), Vec<String>> {
+    let text = |name: &str| String::from_utf8_lossy(&files[name]).into_owned();
+    let load = |path: &str| files.get(path).cloned().ok_or_else(|| "it is missing".to_string());
+    let game = Rc::new(Game::open(&text("game.json"), &text("game.rhai"), &load)?);
+    check_game(&game, &read(folder)?.plays).map(|_| ())
+}
+
 /// Says a link that holds the whole game.
 fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
     if !at.starts_with("http://") && !at.starts_with("https://") {
@@ -347,15 +370,12 @@ fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
             "--at needs the address of a page with the player, like https://example.com/play/, not \"{at}\""
         )]);
     }
-    let (_, mut files) = finished(folder, out)?;
+    let (game, mut files) = finished(folder, out)?;
     for (name, file) in files.iter_mut().filter(|f| f.0.ends_with(".json") || f.0 == "game.rhai") {
         *file = pack::shorter(&String::from_utf8_lossy(file), name != "game.rhai").into_bytes();
     }
-    // What the player gets is played here once more, exactly as it travels.
-    let text = |name: &str| String::from_utf8_lossy(&files[name]).into_owned();
-    let load = |path: &str| files.get(path).cloned().ok_or_else(|| "it is missing".to_string());
-    let game = Rc::new(Game::open(&text("game.json"), &text("game.rhai"), &load)?);
-    check_game(&game, &read(folder)?.plays)?;
+    lighten(&game, &mut files);
+    replay(folder, &files)?;
     let whole = pack::pack(&files).len();
     if whole > pack::LARGEST {
         let why = format!("as a link this game would unpack to {whole} bytes, and {} are the limit", pack::LARGEST);
@@ -382,26 +402,19 @@ fn share(folder: &str, at: &str, out: &mut Out) -> Result<(), Vec<String>> {
 /// Writes a folder with a web page that plays the game.
 fn export_web(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> {
     let (game, mut files) = finished(folder, out)?;
-    let moves =
-        game.kinds.iter().filter_map(|k| k.figure.as_ref()).flat_map(|f| &f.moves).map(|m| m.clip.name.as_str()).collect();
     let mut all = player()?;
-    let size = |files: &pack::Files| files.values().map(Vec::len).sum::<usize>() >> 10;
+    let size = |files: &pack::Files| miniz_oxide::deflate::compress_to_vec(&pack::pack(files), 6).len() >> 10;
     let before = size(&files);
-    // A picture of the HUD keeps its shape, and one of heights its heights.
-    let flat = |path: &str| game.exact.iter().any(|p| p == path) || game.icons.iter().any(|i| i.path == path);
-    for (_, file) in files.iter_mut().filter(|f| !flat(f.0)) {
-        if let Some(small) = smolengine::texture::smaller(file).or_else(|| smolengine::model::lighter(file, &moves)) {
-            *file = small;
-        }
-    }
+    lighten(&game, &mut files);
+    replay(folder, &files)?;
     let after = size(&files);
     if after < before {
         say!(
             out,
-            "made smaller for the web, with pictures up to 512 x 512 and only the movements it uses: the game has {after} KB instead of {before}"
+            "made smaller for the web, with pictures up to 512 x 512, packed models and only the movements it uses: the game has {after} KB instead of {before}"
         );
     }
-    all.push(("game.bin", pack::pack(&files)));
+    all.push(("game.bin", miniz_oxide::deflate::compress_to_vec_zlib(&pack::pack(&files), 9)));
     let to = Path::new(to);
     // It is not for us to replace what is there.
     if let Some((name, _)) = all.iter().find(|(name, _)| to.join(name).exists()) {

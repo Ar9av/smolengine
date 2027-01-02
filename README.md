@@ -66,7 +66,7 @@ smolengine export games/last-light page --web
 smolengine share games/last-light --at https://example.com/page/
 ```
 
-The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 4,000 characters, and [stroll](games/stroll) with a figure that walks and has a face 30,000. The large world of [valley-run](games/valley-run) takes 4,200. A game with photographed surfaces is too large for that, but not for the folder: `export --web` makes its pictures smaller by itself, and leaves out movements of models that the game does not use. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
+The game itself comes after the `#` of the link, so it never reaches a server. Small games need 1,000 to 4,000 characters, and [stroll](games/stroll) with a figure that walks and has a face 19,000. The large world of [valley-run](games/valley-run) takes 4,200. A game with photographed surfaces is too large for that, but not for the folder: `export --web` makes its pictures smaller by itself, packs its models, and leaves out movements that the game does not use. Discord takes 2,000 in a message, and Telegram 4,096; `share` says when a link is longer. Keys, touch, sound, pause and mute come with the page, and a play ends in the same world as on a Mac.
 
 A link can come from a stranger: a game cannot reach the page, your files or the network, and has limits for memory. One that computes without end can still make its tab hang until you close it.
 
@@ -110,7 +110,7 @@ Unreal was not installed or run for this table: its numbers come from the linked
 | What it can do | 3D games of simple shapes and `.glb` models, with people or animals that walk, run, jump, act while they walk, carry things, look at others, find steps with their feet, fall limp, smile, blink and move their mouths, and take movements from another file with the same bones. Hills up to 40 km wide with roads, rivers and ridges, from one line of text or from a height picture, and millions of trees and stones, of which up to 100,000 around the player are there at once. Levels put together from several files, sounds that come from a place, music, camera shots, cars and bikes, joints with motors, water to swim in, walls that break, cloth, jelly, aiming with the mouse, a gamepad in the browser, menus and lists, tables of values, cooldowns and effects that wear off, saved progress in several slots, and chasers that find a way around walls. A simple editor for levels, and a game that one can stop and let go on tick by tick | **Far more**: a full editor for everything, characters with skin, hair and far richer faces, whose movements blend far better, worlds larger still and far richer, consoles, a store with ready-made things |
 | Games in a browser | The main way to play, with WebGL 2 | [Experimental](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes), for projects with C++, with [WebGPU](https://forums.unrealengine.com/t/web-platform-experimental/2852880) |
 | Download before you play | **1.9 MB**, with the game | [26 MB](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the engine file of the Third Person template. Its content comes on top; Epic gives no number for that |
-| Making the web page | 53 s once, to compile the player. Then **less than 0.1 s** for each game, or 1.3 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
+| Making the web page | 53 s once, to compile the player. Then **less than 0.1 s** for each game, or 2 s with six photographs to make smaller | [About 15 minutes](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) for the first package of that template, with compiling; the page does not say on which computer |
 | Where the page can live | Any web host, and a small game fits into the link | A host with HTTPS that sends [three special headers](https://dev.epicgames.com/documentation/unreal-engine/packaging-your-project-for-webassembly) |
 | Program without a browser | **5.8 to 6.0 MB** | For an empty project, reports go from [under 80 MB to over 321 MB](https://www.strayspark.studio/blog/ue5-packaging-shipping-build-size-optimization), by version and settings; [173 MB](https://forums.unrealengine.com/t/unreal-engine-5-6-build-size-is-too-much-for-my-budget/2685311) for one user of 5.6 |
 | Computer to make games with | `check` and `play` need no graphics card, and 13 MB of memory for 500 busy things | [32 GB of memory and 8 GB of graphics memory](https://dev.epicgames.com/documentation/en-us/unreal-engine/hardware-and-software-specifications-for-unreal-engine) are recommended |
@@ -147,11 +147,22 @@ A game has 16.7 ms for each tick and its picture.
 
 The last column is from the day before, when the player was smaller and surfaces had no relief. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time: those within about a kilometer, drawn up to 900 units away. A thick forest close to the camera costs the most: 11.8 ms and 400 MB in [tests/forest](tests/forest).
 
-A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 162 KB, with twelve movements and five faces.
+A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 0.13 MB of it for a game that uses few of them. The [own figure](games/stroll/figure.py) of this repository has 162 KB, with twelve movements and five faces.
 
 Light that bounces and mirrors together add about 3 ms to each picture of the pier. The light also takes about 0.13 s at the start of each level.
 
-The six pictures of the last column (Poly Haven, not in this repository) have 28 MB as they come, and `export --web` makes 2 MB of them.
+The six pictures of the last column (Poly Haven, not in this repository) have 28 MB as they come, and `export --web` makes 0.6 MB of them.
+
+**What becomes of models on the way to a browser**, for files as people make them. Sizes are what travels; "zipped" is the same file with gzip. Drawn in the browser both ways they look the same side by side, though pictures have at most 512 x 512 pixels after that, half of what the engine could show.
+
+| | Triangles | The file | Zipped | `export --web` |
+|---|---|---|---|---|
+| A seated man, no pictures | 162,608 | 2.98 MB | 1.92 MB | **0.50 MB** |
+| A table with benches, photographed wood | 105,600 | 8.72 MB | 7.04 MB | **1.04 MB** |
+| A monster with three pictures of 2048 x 2048 | 23,775 | 2.22 MB | 1.94 MB | **0.56 MB** |
+| A telephone with a small picture | 26,648 | 1.23 MB | 0.67 MB | **0.15 MB** |
+
+Triangles are written as the edges that they share with those before them, as in [Edgebreaker](https://faculty.cc.gatech.edu/~jarek/papers/EdgeBreaker.pdf) and in the open format [EXT_meshopt_compression](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Vendor/EXT_meshopt_compression/README.md), so other programs can unpack them too. Corners keep 15 bits for the size of a mesh, and movements only the keys that they need. In the figure of this repository no hand or foot is more than 3 mm off in the three movements tested, [measured where it is seen](https://nfrechette.github.io/2016/11/01/anim_compression_accuracy/) and not at each joint.
 
 **Against three.js**, which many agents know by heart. In [tests/cost](tests/cost) a first game costs an agent about as much with both (1.05 times the tokens), and so does a change (0.90 times). In a later test two agents on each side built the same new game, the three.js side inside a website with a lot of ready-made game code:
 

@@ -268,6 +268,10 @@ fn a_link_holds_the_whole_game() {
     }
 }
 
+fn unzipped(file: &str) -> Vec<u8> {
+    miniz_oxide::inflate::decompress_to_vec_zlib(&std::fs::read(file).unwrap()).unwrap()
+}
+
 /// For the browser, the folder has the player and the packed game.
 #[test]
 fn exports_a_page_for_the_browser() {
@@ -278,7 +282,7 @@ fn exports_a_page_for_the_browser() {
         assert!(said.contains("run once: sh "), "{said}");
         return;
     }
-    let files = pack::unpack(&std::fs::read(format!("{to}/game.bin")).unwrap()).unwrap();
+    let files = pack::unpack(&unzipped(&format!("{to}/game.bin"))).unwrap();
     assert_eq!(files.keys().collect::<Vec<_>>(), ["game.json", "game.rhai"]);
     let (said, good) = run(&["export", "games/last-light", to, "--web"]);
     assert!(!good && said.contains("is already there"), "{said}");
@@ -286,7 +290,7 @@ fn exports_a_page_for_the_browser() {
     let to = concat!(env!("CARGO_TARGET_TMPDIR"), "/drawn");
     let _ = std::fs::remove_dir_all(to);
     assert!(run(&["export", "tests/drawn", to, "--web"]).1);
-    let files = pack::unpack(&std::fs::read(format!("{to}/game.bin")).unwrap()).unwrap();
+    let files = pack::unpack(&unzipped(&format!("{to}/game.bin"))).unwrap();
     for name in ["assets/island.png", "assets/woods.png"] {
         assert!(files[name] == std::fs::read(format!("tests/drawn/{name}")).unwrap(), "{name}");
     }

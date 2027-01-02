@@ -417,17 +417,20 @@ fn models_bend_as_their_file_says() {
     let steps = with_moves(&bending("STEP"), "").unwrap();
     assert_eq!(stands(&steps, 30, false), stands(&steps, 0, false));
     // Without what the game does not use, it is the same.
-    let light = smolengine::model::lighter(&bending("LINEAR"), &["Idle"].into()).unwrap();
-    assert_eq!(
-        stands(&with_moves(&light, "").unwrap(), 30, false),
-        stands(&with_moves(&bending("LINEAR"), "").unwrap(), 30, false)
-    );
+    let light = smolengine::squeeze::lighter(&bending("LINEAR"), &["Idle"].into()).unwrap();
+    // The corners may come in another order, and a little off.
+    let close = |a: &[f32; 3], b: &[f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.002);
+    let same = |a: &[[f32; 3]], b: &[[f32; 3]]| a.len() == b.len() && a.iter().all(|v| b.iter().any(|w| close(v, w)));
+    assert!(same(
+        &stands(&with_moves(&light, "").unwrap(), 30, false),
+        &stands(&with_moves(&bending("LINEAR"), "").unwrap(), 30, false)
+    ));
     // A movement without a name is used as well.
     let mut nameless = bending("LINEAR");
     let at = nameless.windows(6).position(|w| w == b"\"name\"").unwrap();
     nameless[at + 1] = b'N';
-    let light_too = smolengine::model::lighter(&nameless, &[""].into()).unwrap();
-    assert_eq!(stands(&with_moves(&light_too, r#""idle": "0""#).unwrap(), 30, false), stands(&g, 30, false));
+    let light_too = smolengine::squeeze::lighter(&nameless, &[""].into()).unwrap();
+    assert!(same(&stands(&with_moves(&light_too, r#""idle": "0""#).unwrap(), 30, false), &stands(&g, 30, false)));
     assert!(with_moves(&light, r#""wave": "Wave""#).unwrap_err()[0].contains("nothing that is drawn moves in it"));
     let wrong = with_moves(&bending("LINEAR"), r#""wave": "Wove""#).unwrap_err().join("\n");
     assert!(wrong.contains("did you mean \"Wave\""), "{wrong}");
@@ -452,7 +455,7 @@ fn models_bend_as_their_file_says() {
         let mut odd = good.clone();
         odd[n] ^= 0x55;
         let _ = with_moves(&odd, r#""wave": "Wave""#).map(|g| stands(&g, 30, true));
-        let _ = smolengine::model::lighter(&odd, &["Idle"].into());
+        let _ = smolengine::squeeze::lighter(&odd, &["Idle"].into());
     }
 }
 

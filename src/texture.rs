@@ -116,6 +116,9 @@ pub fn smaller(png: &[u8]) -> Option<Vec<u8>> {
     let head = [&long[..], &long, &[8, if grey { 0 } else { 2 }, 0, 0, 0]].concat();
     let data = miniz_oxide::deflate::compress_to_vec_zlib(&rows, 9);
     let new = [b"\x89PNG\r\n\x1a\n".to_vec(), part(b"IHDR", &head), part(b"IDAT", &data)].concat();
+    // A photograph is much smaller without what nobody sees of it. Drawn ones keep their edges.
+    let photo = jpeg::write(side, side, &pixels, 90);
+    let new = if photo.len() * 2 < new.len() { photo } else { new };
     (new.len() < png.len()).then_some(new)
 }
 
@@ -305,8 +308,10 @@ impl Layers {
         let mut now: Vec<[Image; 2]> = Vec::new();
         // The sizes come from the heads, so no more than one texture is open at its full size.
         for f in all.iter().flat_map(|t| t.files.iter().flatten()) {
-            let long = |at: usize| f.get(at..at + 4).map_or(1, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
-            side = side.max(long(16).max(long(20)).next_power_of_two().min(most));
+            let number = |at: usize| f.get(at..at + 4).map_or(1, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
+            let photo = f.starts_with(&[0xff, 0xd8]);
+            let long = if photo { jpeg::long(f).unwrap_or(most) } else { number(16).max(number(20)) };
+            side = side.max(long.min(most).next_power_of_two());
         }
         for t in all {
             let [color, normal, rough] = read(t).map(|i| i.map(|i| i.square(side).pixels));
@@ -434,8 +439,13 @@ mod tests {
         assert_eq!(read(&large).unwrap().square(512).pixels, read(&small).unwrap().pixels);
         // It is as small as it gets now, and a grey picture stays grey.
         assert_eq!(smaller(&small), None);
+        // Soft colors, as a photograph has them, are written as one.
+        let soft = |y: u32| (0..1024).flat_map(move |x: u32| [x / 5, y / 6, (x * y) >> 13].map(|v| v as u8 + noise(x, y, v) / 8));
+        let soft: Vec<u8> = (0..1024).flat_map(|y| [0].into_iter().chain(soft(y))).collect();
+        assert!(smaller(&png(1024, 1024, 8, 2, &soft)).unwrap().starts_with(&[0xff, 0xd8]));
         let rows: Vec<u8> = (0..1024).flat_map(|y| [0].into_iter().chain((0..1024).map(move |x| noise(x, y, 0)))).collect();
-        assert_eq!(smaller(&png(1024, 1024, 8, 0, &rows)).unwrap()[25], 0);
+        let grey = read(&smaller(&png(1024, 1024, 8, 0, &rows)).unwrap()).unwrap();
+        assert!(grey.pixels.iter().all(|p| p[0] == p[1] && p[1] == p[2]));
         assert_eq!(smaller(b"RIFF"), None);
     }
 
@@ -455,6 +465,9 @@ mod tests {
         let l = Layers::new(&[one(png(4, 2, 8, 0, &[0, 0, 0, 100, 100, 0, 0, 0, 100, 100])), Texture::default()]);
         assert_eq!((l.side, l.count, l.color.len()), (4, 2, (16 + 4 + 1) * 2 * 4));
         assert_eq!(l.color[l.color.len() - 8..], [50, 50, 50, 255, 255, 255, 255, 255]);
+        // A photograph says its size in another place, and is as sharp as a picture of any other kind.
+        let photo = jpeg::write(64, 40, &[[10, 200, 30, 255]; 64 * 40], 90);
+        assert_eq!((Layers::new(&[one(photo)]).side, jpeg::long(include_bytes!("../tests/pictures/finer.jpg"))), (64, Some(45)));
         // Rough and metal: equal numbers mean nothing special unless the whole picture is grey.
         let metal =
             |rows: &[u8]| Layers::new(&[Texture { files: [None, None, Some(png(2, 2, 8, 2, rows))], size: 1.0 }]).relief[2];

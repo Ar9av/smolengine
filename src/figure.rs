@@ -192,6 +192,11 @@ pub enum Path {
 }
 
 impl Clip {
+    /// Where the joints are, one frame after the other.
+    pub fn places(&self, rig: &Rig) -> Vec<Mat4> {
+        self.frames.chunks(rig.joints.len()).flat_map(|own| rig.stand(own)).collect()
+    }
+
     /// How long it takes.
     pub fn ticks(&self) -> u32 {
         (self.seconds * TICKS_PER_SECOND as f32).ceil() as u32
