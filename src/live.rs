@@ -56,6 +56,8 @@ pub struct Live {
     /// Which way the player looks, for a camera that turns, since this tick at which the level began.
     look: Option<([f32; 2], u32)>,
     pub paused: bool,
+    /// The time stands still, except for so many ticks that somebody asked for one by one.
+    pub steps: Option<u32>,
     pub muted: bool,
     /// What was given to keep the last time.
     kept: String,
@@ -105,6 +107,7 @@ impl Live {
             pointer: None,
             look: None,
             paused: false,
+            steps: None,
             muted: false,
             kept: String::new(),
             once: String::new(),
@@ -148,7 +151,11 @@ impl Live {
 
     /// Whether the mouse turns the player now, so that it needs no pointer and no edge of the screen.
     pub fn steers(&self) -> bool {
-        let on = self.game.aims && self.game.look.view != View::Fixed && !self.paused && self.mistake.is_empty();
+        let on = self.game.aims
+            && self.game.look.view != View::Fixed
+            && !self.paused
+            && self.steps.is_none()
+            && self.mistake.is_empty();
         let w = self.sim.world();
         on && w.over.is_none() && !w.menu.is_some_and(|m| m.1) && w.followed(&self.game, self.player()).is_some()
     }
@@ -205,7 +212,7 @@ impl Live {
     pub fn welcome(&mut self, link: crate::link::Link, level: usize, seed: u64, saved: &str) {
         // What the host has reached is not for the guest to keep.
         self.lent |= link.second;
-        (self.link, self.seed) = (Some(link), seed);
+        (self.link, self.seed, self.steps) = (Some(link), seed, None);
         self.start(self.game.clone(), level, saved);
     }
 
@@ -229,7 +236,7 @@ impl Live {
 
     /// Whether nothing should be heard. Loops go on in silence.
     pub fn quiet(&self) -> bool {
-        self.paused || self.muted || !self.mistake.is_empty()
+        self.paused || self.steps.is_some() || self.muted || !self.mistake.is_empty()
     }
 
     /// What is wrong, in red over the game.
@@ -250,6 +257,15 @@ impl Live {
     pub fn pause(&mut self) {
         self.paused = self.link.is_none() && self.sim.world().over.is_none() && self.mistake.is_empty();
         self.moment += 1;
+    }
+
+    /// Stops the time, and from then on lets one tick pass each time. Keys that are down count in it.
+    pub fn step(&mut self) {
+        if self.link.is_none() {
+            self.steps = Some(self.steps.map_or(0, |n| n + 1));
+            self.paused = false;
+            self.moment += 1;
+        }
     }
 
     pub fn toggle_pause(&mut self) {
@@ -332,7 +348,10 @@ impl Live {
 
     /// Lets time pass, and gives what happened in it.
     pub fn advance(&mut self, seconds: f64) -> Vec<Event> {
-        let ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
+        let mut ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
+        if let Some(asked) = &mut self.steps {
+            (ticks, self.due) = (f64::from(std::mem::take(asked)), 0.0);
+        }
         #[cfg(not(target_family = "wasm"))]
         if let Some(door) = self.door.as_ref().filter(|_| self.link.is_none()) {
             door.offer(self.now_saved());
@@ -706,6 +725,22 @@ mod tests {
         }
         tap(&mut l, "Enter");
         assert_eq!((l.sim.world().over.is_none(), numbers(&l).0), (true, 0));
+
+        // One tick after the other, with the keys that are down.
+        let mut l = Live::new(JSON, RULES, None).unwrap();
+        l.advance(TICK);
+        l.step();
+        l.key("Space", true);
+        l.advance(TICK * 9.0);
+        assert_eq!((numbers(&l), l.quiet()), ((1, "0".into(), "0".into()), true));
+        for tick in 2..4 {
+            l.step();
+            l.advance(TICK * 9.0);
+            assert_eq!(numbers(&l), (tick, "0".into(), "1".into()));
+        }
+        l.steps = None;
+        l.advance(TICK);
+        assert_eq!(numbers(&l).0, 4);
 
         // A game that uses these keys keeps them.
         let mut l = Live::new(&JSON.replace("\"Space\"", "[\"P\", \"Enter\"]"), RULES, None).unwrap();

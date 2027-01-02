@@ -104,6 +104,8 @@ pub struct Extra {
     pub chosen: Option<usize>,
     /// Somebody changes the level.
     pub edit: Option<Edit>,
+    /// A thing with a frame.
+    pub marked: Option<usize>,
 }
 
 /// What one sees while changing a level.
@@ -1323,6 +1325,28 @@ pub(crate) fn through(eye: Vec3, target: Vec3, size: (u32, u32), (x, y): (f32, f
     (back.project_point3(on_screen) - eye).normalize_or(Vec3::NEG_Y)
 }
 
+/// The thing at a pixel: the first solid one, or what has no body, or is a trigger, in front of it.
+pub fn thing_at(
+    game: &Game,
+    shapes: &crate::sim::Shapes,
+    w: &World,
+    look: (usize, Option<[f32; 2]>),
+    at: ((f32, f32), (u32, u32)),
+) -> Option<usize> {
+    let (eye, target) = camera(game, w, look.0, look.1);
+    let way = through(eye, target, at.1, at.0) * 2000.0;
+    let solid = w.first_on(game, shapes, eye, way, None);
+    let (sizes, ray) = (sizes(game), Ray::new(eye, way));
+    let soft =
+        w.things.iter().enumerate().filter(|(_, t)| t.alive && matches!(game.kinds[t.kind].body, Body::None | Body::Trigger));
+    let soft = soft.filter_map(|(i, t)| {
+        let size = sizes[t.kind].max(Vec3::splat(0.15));
+        // What surrounds the eye is not meant.
+        Aabb::from_half_extents(Vec3::ZERO, size).cast_ray(&t.pose(), &ray, 1.0, true).filter(|p| *p > 0.0).map(|p| (i, p))
+    });
+    soft.chain(solid).min_by(|a, b| a.1.total_cmp(&b.1)).map(|h| h.0)
+}
+
 /// Where a player points whose pointer is at this pixel, when the camera does not turn with the player.
 pub fn pointed(game: &Game, shapes: &crate::sim::Shapes, w: &World, size: (u32, u32), (x, y): (f32, f32), player: usize) -> Aim {
     let (eye, target) = camera(game, w, player, None);
@@ -1349,6 +1373,9 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
     let (wide, high, d) = (size.0 as f32, size.1 as f32, flat.dot);
     if extra.labels {
         labels(game, w.things.iter().filter(|t| t.alive).collect(), target, view, (wide, high), &mut flat);
+    }
+    if let Some(t) = extra.marked.and_then(|i| w.things.get(i)).filter(|_| !extra.labels) {
+        labels(game, vec![t], target, view, (wide, high), &mut flat);
     }
     let edge = 5.0 * d;
     if let Some(edit) = &extra.edit {
@@ -1426,8 +1453,9 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
     if !extra.labels {
         end(game, w, size, extra, &mut flat);
     }
-    for (i, line) in extra.caption.lines().rev().enumerate() {
-        flat.plate(edge, high - edge - 7.0 * d - i as f32 * (HIGH + 1.0) * d, line, WHITE);
+    let fits = ((wide - 2.0 * edge) / flat.width("n")) as usize;
+    for (i, line) in extra.caption.lines().flat_map(|l| wrap(l, fits)).rev().enumerate() {
+        flat.plate(edge, high - edge - 7.0 * d - i as f32 * (HIGH + 1.0) * d, &line, WHITE);
     }
     if !extra.alarm.is_empty() {
         let lines = wrap(&extra.alarm, ((wide - 2.0 * edge) / flat.width(" ")) as usize);

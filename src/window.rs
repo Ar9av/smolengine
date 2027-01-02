@@ -1,8 +1,10 @@
 //! The window: shows the renderer's picture, passes on keys, and looks for changed files.
 
 use crate::audio::{Mixer, load};
+use crate::describe::stopped;
 use crate::edit::Editor;
 use crate::live::Live;
+use crate::picture::thing_at;
 use crate::render::{Extra, Renderer, button_at, instance, open};
 use crate::sim::{Event, What, World};
 use crate::speaker;
@@ -424,6 +426,13 @@ impl App {
         }
     }
 
+    /// The values of a game whose time stands still, and the thing under the pointer.
+    fn stopped(&self, size: (u32, u32)) -> (String, Option<usize>) {
+        let (live, w) = (&self.live, self.live.sim.world());
+        let marked = thing_at(&live.game, &live.sim.shared.shapes, &w, (live.player(), live.looked()), (self.mouse, size));
+        (stopped(&live.game, &w, marked), marked)
+    }
+
     /// Hides the pointer and keeps it in the window while the mouse turns the player, or gives it back.
     fn catch(&mut self, wanted: bool) {
         let (Some(s), wanted) = (&self.screen, wanted && self.live.steers()) else { return };
@@ -452,8 +461,16 @@ impl App {
         self.catch(self.caught);
         let alarm = self.live.alarm().len();
         let moment = self.editor.as_ref().map_or_else(|| self.live.moment(), Editor::moment);
-        let caption = self.times.as_ref().map_or_else(String::new, |t| t.text.clone());
+        let mut caption = self.times.as_ref().map_or_else(String::new, |t| t.text.clone());
         let size = self.screen.as_ref().map(|s| (s.config.width, s.config.height));
+        let marked = match size {
+            Some(size) if self.live.steps.is_some() && self.editor.is_none() => {
+                let (values, marked) = self.stopped(size);
+                caption = format!("{caption}\n{values}").trim_start().to_string();
+                marked
+            }
+            _ => None,
+        };
         let now = size.map(|size| (moment, size, self.labels, alarm, caption.clone()));
         let new = now != self.drawn;
         let (live, labels) = (&self.live, self.labels);
@@ -470,6 +487,7 @@ impl App {
                     look: live.looked(),
                     chosen: live.chosen(),
                     caption,
+                    marked,
                     ..Extra::default()
                 };
                 s.draw(&live.game, &live.sim.world(), extra, new)
@@ -519,6 +537,11 @@ impl ApplicationHandler for App {
                 event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::F3), state: ElementState::Pressed, repeat: false, .. },
                 ..
             } => self.times = if self.times.is_some() { None } else { Some(Times::default()) },
+            // Held down, it goes on slowly.
+            WindowEvent::KeyboardInput {
+                event: KeyEvent { physical_key: PhysicalKey::Code(KeyCode::F4), state: ElementState::Pressed, .. },
+                ..
+            } if self.editor.is_none() => self.live.step(),
             // The rest is for the game.
             _ if self.editor.is_some() => {}
             WindowEvent::Focused(false) => {
@@ -558,6 +581,7 @@ impl ApplicationHandler for App {
                 let down = state == ElementState::Pressed;
                 match code {
                     KeyCode::F5 if down => self.live.restart(),
+                    KeyCode::F6 if down => self.live.steps = None,
                     _ => {
                         self.live.key(&name(code), down);
                     }
@@ -637,6 +661,25 @@ mod tests {
             all.iter().all(|f| f[0] >= 0.02 && f[1] + f[2] < f[0]) && all.iter().any(|f| f[1] > 0.0 && f[2] > 0.0),
             "{all:?}"
         );
+    }
+
+    /// F4: the time stands still, and one reads the values of the game and of what is under the pointer.
+    #[test]
+    fn shows_values_while_the_time_stands_still() {
+        let (mut app, _) = app();
+        let json = ONE
+            .replace("\"kinds\"", "\"game\": { \"score\": 7 }, \"kinds\"")
+            .replace("\"body\"", "\"fields\": { \"hp\": 3 }, \"body\"");
+        app.live = Live::new(&json, "fn one_tick(g, me) { me.hp += 1; }", None).unwrap();
+        app.live.step();
+        app.live.step();
+        app.before -= Duration::from_secs(1);
+        app.pass();
+        app.mouse = (160.0, 90.0);
+        let (says, marked) = app.stopped((320, 180));
+        assert_eq!((says.as_str(), marked), ("tick 1. F4: one tick, F6: go on\ngame: score 7\none: at (0, 0, 0), hp 4", Some(0)));
+        app.mouse = (2.0, 2.0);
+        assert!(app.stopped((320, 180)).0.ends_with("Point at a thing to see its values"));
     }
 
     #[test]

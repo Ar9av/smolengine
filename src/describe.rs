@@ -37,29 +37,49 @@ pub fn describe(game: &Game, w: &World) -> String {
             1 => format!("{}{shape}:", kind.name),
             n => format!("{}{shape}: {n}\n", kind.name),
         };
-        let names: Vec<&str> = kind.fields.iter().map(|f| f.0.as_str()).collect();
         for t in all.iter().take(LISTED) {
-            let mut text = format!(" at {}", point(t.at));
-            if let Some(h) = hero.filter(|h| h.id != t.id) {
-                text += &format!(", {} from {}", point([0, 1, 2].map(|k| t.at[k] - h.at[k])), game.kinds[h.kind].name);
-            }
-            if t.vel.iter().any(|v| v.abs() > 0.005) {
-                text += &format!(", moving {}", point(t.vel));
-            }
-            if t.turn.abs() > 0.005 {
-                text += &format!(", turn {:.0}", t.turn);
-            }
-            if kind.body == Body::Character {
-                text += if t.grounded { ", on the ground" } else { ", in the air" };
-            }
-            if !names.is_empty() {
-                text += &format!(", {}", pairs(&names, &t.fields));
-            }
-            out += &format!("{}{text}\n", if all.len() > 1 { " " } else { "" });
+            out += &format!("{}{}\n", if all.len() > 1 { " " } else { "" }, one(game, hero, t));
         }
         if all.len() > LISTED {
             out += &format!("  and {} more\n", all.len() - LISTED);
         }
+    }
+    out
+}
+
+/// A thing in one line, after its name.
+fn one(game: &Game, hero: Option<&Thing>, t: &Thing) -> String {
+    let kind = &game.kinds[t.kind];
+    let mut text = format!(" at {}", point(t.at));
+    if let Some(h) = hero.filter(|h| h.id != t.id) {
+        text += &format!(", {} from {}", point([0, 1, 2].map(|k| t.at[k] - h.at[k])), game.kinds[h.kind].name);
+    }
+    if t.vel.iter().any(|v| v.abs() > 0.005) {
+        text += &format!(", moving {}", point(t.vel));
+    }
+    if t.turn.abs() > 0.005 {
+        text += &format!(", turn {:.0}", t.turn);
+    }
+    if kind.body == Body::Character {
+        text += if t.grounded { ", on the ground" } else { ", in the air" };
+    }
+    if !kind.fields.is_empty() {
+        let names: Vec<&str> = kind.fields.iter().map(|f| f.0.as_str()).collect();
+        text += &format!(", {}", pairs(&names, &t.fields));
+    }
+    text
+}
+
+/// What one reads in the window while the time stands still: the values of the game, and of one thing.
+pub fn stopped(game: &Game, w: &World, which: Option<usize>) -> String {
+    let mut out = format!("tick {}. F4: one tick, F6: go on\n", w.tick);
+    if !game.fields.is_empty() {
+        let names: Vec<&str> = game.fields.iter().map(|f| f.0.as_str()).collect();
+        out += &format!("game: {}\n", pairs(&names, &w.game));
+    }
+    match which.map(|i| &w.things[i]) {
+        Some(t) => out += &format!("{}:{}", game.kinds[t.kind].name, one(game, w.player(game), t)),
+        None => out += "Point at a thing to see its values",
     }
     out
 }

@@ -200,6 +200,28 @@ impl Write for Pipe {
 
 impl Wire for Pipe {}
 
+/// Somebody who looks at values with the pointer does not change how the game goes on.
+#[test]
+fn tick_by_tick_a_game_ends_as_it_does_at_once() {
+    let end = |one_by_one: bool| {
+        let mut l = Live::new(EYES, SEES, None).unwrap();
+        l.advance(TICK);
+        l.steer(-45.0, 10.0);
+        l.key("W", true);
+        for i in 0..60 {
+            if one_by_one {
+                l.steps = Some(1);
+                l.point((i as f32 * 5.0, 90.0), (320, 180));
+                l.steer(40.0, 5.0);
+            }
+            l.advance(TICK);
+        }
+        let w = l.sim.world();
+        (w.tick, w.hash())
+    };
+    assert_eq!(end(true), end(false));
+}
+
 #[test]
 fn two_computers_point_each_with_its_own_mouse() {
     let json = EYES

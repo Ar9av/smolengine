@@ -709,6 +709,38 @@ fn a_model_is_shown_with_all_its_movements() {
     assert!(movements(b"nothing", None).unwrap_err()[0].contains(".glb"));
 }
 
+/// While the time stands still, the thing under the pointer has a frame and a name, and nothing else has.
+#[test]
+fn a_thing_under_the_pointer_gets_a_frame() {
+    let json = r##"{ "smolengine": 1, "name": "T", "look": { "camera": [0, 0, 10] }, "kinds": { "one": { "shape": "box 2 2 2", "body": "fixed" },
+        "air": { "shape": "box 2 2 2", "body": "trigger", "color": "#ff0000" } },
+        "levels": { "a": [{ "kind": "one", "at": [-3, 0, 0] }, { "kind": "air", "at": [3, 0, 0] }] } }"##;
+    let game = Rc::new(Game::parse(json, "").unwrap());
+    let sim = Sim::new(&game, 1, 0).unwrap();
+    let w = sim.world();
+    let size = (640, 360);
+    let at = |x: f32| smolengine::picture::thing_at(&game, &sim.shared.shapes, &w, (0, None), ((x, 180.0), size));
+    assert_eq!([at(190.0), at(320.0), at(450.0)], [Some(0), None, Some(1)]);
+    let mut r = match pollster::block_on(Renderer::offscreen(&game)) {
+        Ok(r) => r,
+        Err(e) if cfg!(target_os = "macos") => panic!("{e}"),
+        Err(_) => return,
+    };
+    let mut see = |marked| {
+        r.draw(&game, &w, size, &Extra { marked, ..Extra::default() });
+        r.pixels().unwrap()
+    };
+    let (plain, left, right) = (see(None), see(Some(0)), see(Some(1)));
+    // How many pixels are new on each side.
+    let new = |all: &[u8]| {
+        let differ = |i: &usize| plain[i * 4..i * 4 + 3] != all[i * 4..i * 4 + 3];
+        let (a, b): (Vec<usize>, Vec<usize>) = (0..640 * 360).filter(differ).partition(|i| i % 640 < 320);
+        [a.len(), b.len()]
+    };
+    assert!(new(&left)[0] > 300 && new(&left)[1] == 0, "{:?}", new(&left));
+    assert!(new(&right)[1] > 300 && new(&right)[0] == 0, "{:?}", new(&right));
+}
+
 /// Each of them lights its own part of a wall, in its own color.
 #[test]
 fn many_lamps_shine_at_once() {
