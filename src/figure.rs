@@ -13,6 +13,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[path = "layers.rs"]
+pub mod layers;
+
 /// As many as one byte can name.
 pub const MOST_BONES: usize = 256;
 /// Movements in one file.
@@ -169,6 +172,8 @@ pub struct Move {
     pub root: Option<(Vec<[f32; 3]>, bool)>,
     /// How far it goes ahead in all, if that is not as in the file.
     pub far: Option<f32>,
+    /// It goes over the others, instead of being the one that is seen.
+    pub layer: Option<layers::Layer>,
 }
 
 /// What a thing shows by itself in one of its stances.
@@ -791,6 +796,8 @@ pub struct Figure {
     by: Vec3,
     /// How its bones follow those of `limp::rig`, if it has a body like that.
     falls: Option<Fit>,
+    /// The other way round: how those follow its bones, when it falls with some strength left.
+    strong: Option<Fit>,
 }
 
 impl Figure {
@@ -832,9 +839,11 @@ impl Figure {
         // One that closes both eyes, or else one for each.
         let both = words.iter().position(|n| ["blink", "eyesclosed", "eyes_closed"].contains(&n.as_str()));
         let blinks = both.map_or_else(|| (0..words.len()).filter(|i| words[*i].contains("blink")).collect(), |i| vec![i]);
-        let falls = Fit::new(&rig, &crate::limp::rig()).ok().map(|f| f.0);
+        let body = Arc::new(crate::limp::rig());
+        let [falls, strong] = [(&rig, &body), (&body, &rig)].map(|(a, b)| Fit::new(a, b).ok().map(|f| f.0));
         Ok(Self {
             falls,
+            strong,
             moves,
             sets,
             rig,
@@ -1002,10 +1011,16 @@ impl Figure {
         if found.iter().all(|f| f.0.abs() * self.scale < 0.002 && f.1.y > 0.9999) {
             return;
         }
-        let feet: Vec<Vec<Mat4>> = legs.iter().map(|l| at[self.rig.part(l[2])].to_vec()).collect();
         // The body goes with the lowest foot, and a little with the others, which are on their way up.
         let all = found.iter().map(|f| f.0);
         let low = all.clone().fold(f32::MAX, f32::min) * 0.65 + all.sum::<f32>() / legs.len() as f32 * 0.35;
+        self.lower(at, low, found);
+    }
+
+    /// Moves the body up so far, and each foot by its own number, and leans it.
+    fn lower(&self, at: &mut [Mat4], low: f32, found: Vec<(f32, Vec3)>) {
+        let legs = &self.rig.legs;
+        let feet: Vec<Vec<Mat4>> = legs.iter().map(|l| at[self.rig.part(l[2])].to_vec()).collect();
         at.iter_mut().for_each(|m| m.w_axis.y += low);
         for (([hip, knee, foot], (up, way)), kept) in legs.iter().copied().zip(found).zip(feet) {
             let (goal, was) = (place(&kept[0]) + Vec3::Y * up, place(&kept[0]));
@@ -1053,6 +1068,11 @@ impl Figure {
         plain.chain(acts)
     }
 
+    /// Of a movement of these bones, or of another file for them.
+    pub fn rig_of<'a>(bones: &'a Bones, fit: Option<&'a Fit>) -> &'a Rig {
+        fit.map_or(&bones.rig, |f| &f.rig)
+    }
+
     /// How much is seen of each of its faces. What a rule said counts more than its movements.
     pub fn feels(&self, m: &Motion, after: u32, out: &mut Vec<f32>) {
         let from = out.len();
@@ -1077,16 +1097,17 @@ impl Figure {
     }
 
     /// The same for one that is limp, as `World::lies` says.
-    pub fn pose_limp(&self, m: &Motion, after: u32, ground: Option<Ground>, lies: Option<(Vec<Mat4>, f32)>, out: &mut Vec<f32>) {
+    pub fn pose_limp(&self, m: &Motion, after: u32, ground: Option<Ground>, lies: Option<(Vec<Mat4>, f32, f32)>, out: &mut Vec<f32>) {
         let mut own = self.rig.rest();
         let upper = self.rig.waist.map_or(0..own.len(), |w| self.rig.part(w));
         for (clip, part, share, asked) in self.playing(m, after) {
             let legs = if asked { share * (1.0 - m.apart) } else { share };
             clip.mix(part, &mut own, |i| if upper.contains(&i) { share } else { legs });
         }
-        let mut awake = 1.0;
-        if let (Some(fit), Some((lies, share))) = (&self.falls, lies) {
-            awake = 1.0 - share;
+        self.over(m, after, &mut own);
+        let (mut awake, mut squats) = (1.0, 0.0);
+        if let (Some(fit), Some((lies, share, low))) = (&self.falls, lies) {
+            (awake, squats) = (1.0 - share, low);
             own.iter_mut().zip(fit.bring(&lies)).for_each(|(now, lies)| *now = now.toward(&lies, share));
         }
         let (aside, look) = (m.aside * awake, m.look.map(|l| l * awake));
@@ -1098,6 +1119,12 @@ impl Figure {
             for (joint, part) in [(waist, 0.5), (self.rig.chest.unwrap_or(waist), 0.4)] {
                 turn(&mut at, self.rig.part(joint), Quat::from_rotation_y(-aside * part));
             }
+        }
+        if squats > 0.0
+            && let Some([hip, _, foot]) = self.rig.legs.first()
+        {
+            let low = (place(&at[*hip]).y - place(&at[*foot]).y).max(0.0) * squats;
+            self.lower(&mut at, -low, vec![(0.0, Vec3::Y); self.rig.legs.len()]);
         }
         if let Some(ground) = ground.filter(|_| m.planted * awake > 0.0) {
             self.plant(&mut at, m.planted * awake, ground);
@@ -1111,13 +1138,15 @@ impl Figure {
                 turn(&mut at, self.rig.part(joint), Quat::from_rotation_y(side * part) * Quat::from_rotation_x(-up * part));
             }
         }
+        self.hang(m, &mut at, awake);
         for (side, hold) in m.hands.iter().enumerate() {
-            self.reach(&mut at, side, (Vec3::from(hold.goal) - self.by) / self.scale, hold.share * awake);
+            let goal = (Vec3::from(hold.goal) - self.by) / self.scale;
+            self.reach(&mut at, side, goal, hold.share * awake * m.strength(side));
         }
         for (side, item, place) in self.second.iter().filter(|s| m.bare >> s.1 & 1 == 0) {
             let (joint, held) = self.bones[self.bones.len() - self.carried.len() + item];
             let goal = (at[joint] * held).transform_point3(*place * self.ratio / self.scale);
-            self.reach(&mut at, *side, goal, awake * (1.0 - m.hands[*side].share));
+            self.reach(&mut at, *side, goal, awake * (1.0 - m.hands[*side].share) * m.strength(*side));
         }
         out.extend(self.rows(&at, m.bare).iter().flatten().flat_map(|r| r.to_array()));
     }
@@ -1137,6 +1166,8 @@ struct Act {
     /// It is not over, or stays as it ends.
     on: bool,
     stay: bool,
+    /// How much of it should be seen, for layers.
+    much: f32,
 }
 
 /// A face that a rule asked for.
@@ -1180,6 +1211,8 @@ pub struct Motion {
     backs: bool,
     /// What a rule asked for goes over these, and then what it asked for before.
     acts: [Act; 2],
+    over: Vec<Act>,
+    slack: Vec<layers::Slack>,
     /// Not more than it has faces, and mostly none.
     feels: Vec<Feel>,
     /// How much the legs go on by themselves meanwhile.
@@ -1221,6 +1254,8 @@ impl Motion {
             aside: 0.0,
             backs: false,
             acts: [Act::default(); 2],
+            over: Vec::new(),
+            slack: Vec::new(),
             feels: Vec::new(),
             apart: 0.0,
             planted: 1.0,
@@ -1442,6 +1477,7 @@ impl Motion {
         } else if !now.on {
             near(&mut before.share, 0.0, fade);
         }
+        self.step_layers(figure, went);
     }
 }
 

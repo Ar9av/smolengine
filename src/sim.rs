@@ -516,6 +516,8 @@ pub struct World {
     /// How everything turned before this tick, in games where things break.
     spins: Vec<(usize, Vector)>,
     pub(crate) limps: Vec<Limp>,
+    /// Layers of figures that have moments: of which thing, since when, and which.
+    pub(crate) deeds: Vec<(u32, u32, usize)>,
     /// The menu that is open, and whether the game waits until one of its buttons is pressed.
     pub menu: Option<(usize, bool)>,
     pub(crate) physics: Physics,
@@ -559,6 +561,7 @@ impl World {
             touches: BTreeSet::new(),
             spins: Vec::new(),
             limps: Vec::new(),
+            deeds: Vec::new(),
             menu: None,
             physics: Physics(PhysicsWorld::default()),
         };
@@ -579,6 +582,7 @@ impl World {
         self.cars.clear();
         self.touches.clear();
         self.limps.clear();
+        self.deeds.clear();
         self.menu = None;
         (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
         self.entered = self.tick;
@@ -796,6 +800,7 @@ impl World {
         }
         self.push(game, shapes);
         self.near_tiles(game);
+        self.strain(game);
         self.step();
         self.place_wheels();
         self.place_soft(game);
@@ -855,6 +860,7 @@ impl World {
         self.later.iter_mut().for_each(|l| l.0 += 1);
         self.runs_wait();
         self.limps.iter_mut().for_each(|l| l.since += 1);
+        self.deeds.iter_mut().for_each(|d| d.1 += 1);
         self.waits.values_mut().flatten().for_each(|end| *end += 1);
         self.stood += 1;
         for t in self.things.awake_mut() {
@@ -877,6 +883,7 @@ impl World {
             all.extend(now.map(|e| (i, e.1.as_str())));
             t.deed = t.deed.filter(|_| stay || wanted.is_some_and(|m| tick - since < m.clip.ticks()));
         }
+        self.layer_moments(game, &mut all);
         all
     }
 
@@ -1437,6 +1444,9 @@ impl World {
         if !self.runs.is_empty() {
             b.extend(self.hash_runs().bytes());
         }
+        if !self.deeds.is_empty() {
+            b.extend(format!("{:?}", self.deeds).bytes());
+        }
         if !self.told.is_empty() {
             b.extend(format!("{:?}", self.told).bytes());
         }
@@ -1482,6 +1492,7 @@ impl World {
             if let Some(d) = &t.deed {
                 b.extend(format!("{d:?}").bytes());
             }
+            b.extend(t.motion.hanging());
             if let Some(p) = &t.part {
                 b.extend(format!("{} {}", p.piece.key, p.held).bytes());
             }

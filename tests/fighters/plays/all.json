@@ -1,0 +1,2 @@
+{ "input": "wait 20; tap shoot; wait 30; tap hurt; hold right 60; tap shoot; hold left 60; wait 20; hold right,up 20; tap fall; wait 150; tap fall; wait 90",
+  "expect": ["shots == 2", "down == 2", "hero.y < 1", "hero.arm"] }

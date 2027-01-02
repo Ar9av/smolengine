@@ -343,6 +343,10 @@ impl World {
         let (now, t) = (self.tick, &mut self.things[i]);
         let Some(figure) = &game.kinds[t.kind].figure else { return };
         let Some(wanted) = figure.moves.get(which) else { return };
+        if wanted.layer.is_some() {
+            self.begin_layer(game, i, which, 1.0);
+            return;
+        }
         let counts = !wanted.events.is_empty() || wanted.root.is_some();
         let goes_on = t.deed.filter(|d| d.1 == which && (d.2 || now - d.0 < wanted.clip.ticks()));
         if counts && goes_on.is_none() {

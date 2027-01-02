@@ -1,5 +1,6 @@
 //! The rules language: Rhai, with the world behind checked handles, and every rule read before any of them runs.
 
+use crate::figure::layers::SLACK;
 use crate::play::{Keys, TICKS_PER_SECOND};
 use crate::saved;
 use crate::sim::{Event, Fade, MOST_SCENE, Over, SCENE, Shapes, Shot, What, World, focus, leap};
@@ -903,7 +904,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.log(What::Squash(kind));
         Ok(())
     });
-    let act = |c: &Shared, m: Me, name: &str, stay: bool| -> Res<()> {
+    let act = |c: &Shared, m: Me, name: &str, how: Dynamic| -> Res<()> {
         let kind = c.world.borrow().things[m.0].kind;
         let k = &c.game.kinds[kind];
         let Some(figure) = &k.figure else {
@@ -912,14 +913,28 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let Some(which) = figure.moves.iter().position(|known| known.name == name) else {
             return Err(no_move(k, name).into());
         };
-        c.world.borrow_mut().begin(&c.game, m.0, which, stay);
+        let (much, layer) = (how.as_bool().map_or_else(|_| within("act", &how, -2.0, 2.0), |stay| Ok(f32::from(u8::from(stay))))?, figure.layer(which));
+        match layer {
+            // Who leans says so on every tick.
+            Some(_) if !c.world.borrow_mut().begin_layer(&c.game, m.0, which, much) => return Ok(()),
+            Some(_) => {}
+            None if how.is_bool() => c.world.borrow_mut().begin(&c.game, m.0, which, much > 0.0),
+            None => {
+                let says = "how much of it is seen is for movements that go over the others, with \"only\", \"adds\" or \"turns\"";
+                return Err(format!("act(me, \"{name}\", true) lets it stay as it ends: {says}").into());
+            }
+        }
         c.log(What::Act(kind, name.into()));
         Ok(())
     };
     let c = s.clone();
-    e.register_fn("act", move |m: Me, name: &str| act(&c, m, name, false));
+    e.register_fn("act", move |m: Me, name: &str| {
+        let figure = c.game.kinds[c.world.borrow().things[m.0].kind].figure.as_ref();
+        let over = figure.is_some_and(|f| f.moves.iter().any(|m| m.name == name && m.layer.is_some()));
+        act(&c, m, name, over.into())
+    });
     let c = s.clone();
-    e.register_fn("act", move |m: Me, name: &str, stay: bool| act(&c, m, name, stay));
+    e.register_fn("act", move |m: Me, name: &str, how: Dynamic| act(&c, m, name, how));
     let carry = |c: &Shared, m: Me, name: &str, there: bool| -> Res<()> {
         let (kind, t) = (c.kind(name)?, &mut c.world.borrow_mut().things[m.0]);
         let k = &c.game.kinds[t.kind];
@@ -1037,17 +1052,45 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("menu", move |name: &str, waits: bool| menu(&c, name, waits));
     let c = s.clone();
     e.register_fn("menu", move || c.world.borrow().menu.and_then(|m| c.game.menus.get(m.0)).cloned().unwrap_or_default());
-    let limp = |c: &Shared, m: Me, falls: bool| -> Res<bool> {
+    let limp = |c: &Shared, m: Me, falls: bool, drive: Option<(usize, f32)>| -> Res<bool> {
         let was = c.world.borrow().things[m.0].limp;
-        let now = c.world.borrow_mut().limp(&c.game, &c.shapes, m.0, falls)?;
+        let now = c.world.borrow_mut().limp(&c.game, &c.shapes, m.0, falls, drive)?;
         // Eleven bodies and their joints are made or taken away.
         c.steps.set(c.steps.get() + if was == now { 0 } else { 110 });
         Ok(now)
     };
     let c = s.clone();
-    e.register_fn("limp", move |m: Me| limp(&c, m, true));
+    e.register_fn("limp", move |m: Me| limp(&c, m, true, None));
     let c = s.clone();
-    e.register_fn("limp", move |m: Me, falls: bool| limp(&c, m, falls));
+    // Whether all of it falls, only an arm, or all of it with some strength left, which brings it toward a movement.
+    let some = move |c: &Shared, m: Me, what: Dynamic, more: Option<Dynamic>| -> Res<bool> {
+        let kind = &c.game.kinds[c.world.borrow().things[m.0].kind];
+        let more = more.as_ref();
+        if let (Ok(falls), None) = (what.as_bool(), more) {
+            return limp(c, m, falls, None);
+        }
+        if let (Ok(part), Some(falls)) = (what.as_immutable_string_ref(), more.map_or(Some(true), |m| m.as_bool().ok())) {
+            let known = (0..SLACK.len()).filter(|n| kind.figure.as_ref().is_some_and(|f| f.can_hang(*n)));
+            let Some(part) = known.clone().find(|n| SLACK[*n] == part.as_str()) else {
+                return Err(unknown(&format!("limb of {}", kind.name), &part, known.map(|n| SLACK[n])).into());
+            };
+            c.world.borrow_mut().things[m.0].motion.hangs(part, falls);
+            if falls {
+                c.log(What::Act(c.world.borrow().things[m.0].kind, format!("limp {}", SLACK[part])));
+            }
+            return Ok(falls);
+        }
+        let strength = within("limp", &what, 0.0, 1.0)?;
+        let name = more.map(|m| m.clone().into_immutable_string()).transpose();
+        let name = name.map_err(|_| "write limp(me, 0.5, \"cower\") with the name of a movement, or limp(me, \"left arm\", false)")?;
+        let moves = kind.figure.iter().flat_map(|f| &f.moves);
+        let which = name.map_or(Some(0), |name| moves.clone().position(|m| m.name == name.as_str()));
+        let which = which.ok_or_else(|| no_move(kind, more.map(|m| m.to_string()).unwrap_or_default().as_str()))?;
+        limp(c, m, true, Some((which, strength)))
+    };
+    let c2 = c.clone();
+    e.register_fn("limp", move |m: Me, what: Dynamic| some(&c, m, what, None));
+    e.register_fn("limp", move |m: Me, what: Dynamic, more: Dynamic| some(&c2, m, what, Some(more)));
     let c = s.clone();
     e.register_fn("shake", move |far: Dynamic| -> Res<()> {
         let far = within("shake", &far, 0.0, 5.0)?;
@@ -1767,7 +1810,7 @@ const CALLS: [(&str, &str, &[Names]); 77] = [
     ("burst", "burst(me)", &[Any]),
     ("flash", "flash(me)", &[Any]),
     ("squash", "squash(me, 0.6)", &[Any, Any]),
-    ("act", "act(me, \"wave\", true)", &[Any, Names::Move, Any]),
+    ("act", "act(me, \"wave\", true) or act(me, \"lean\", 0.5)", &[Any, Names::Move, Any]),
     ("carry", "carry(me, \"sword\", false)", &[Any, Names::Kind, Any]),
     ("gaze", "gaze(me, other)", &[Any, Any]),
     (
@@ -1801,7 +1844,7 @@ const CALLS: [(&str, &str, &[Names]); 77] = [
     ("look", "look(\"sky\", \"#ffb070\", 3)", &[Any, Any, Any]),
     ("win", "win(\"a new record\")", &[Any]),
     ("lose", "lose(\"fell\")", &[Any]),
-    ("limp", "limp(me) or limp(me, false)", &[Any, Any]),
+    ("limp", "limp(me), limp(me, false), limp(me, \"left arm\") or limp(me, 0.5, \"cower\")", &[Any, Any, Any]),
     ("menu", "menu(\"shop\", true) or menu(\"\") or menu()", &[Names::Menu, Any]),
     ("tick", "tick()", &[]),
     ("random", "random()", &[]),
@@ -2183,13 +2226,13 @@ impl<'a> Reading<'a> {
         };
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
         let shorter = [
-            "look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "limp",
-            "rumble",
+            "look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "rumble",
         ]
         .contains(&name)
             && given + 1 == args.len()
             || ["join", "route"].contains(&name) && given == 3
             || name == "menu" && given < 2
+            || name == "limp" && (1..3).contains(&given)
             || name == "shatter" && given < 3
             || name == "reach" && [3, 5].contains(&given)
             || ["face", "motor"].contains(&name) && (2..4).contains(&given)
