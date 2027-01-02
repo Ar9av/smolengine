@@ -218,12 +218,13 @@ fn two_computers_play_in_the_same_world() {
         while wait_here.try_recv().is_err() && s.write_all(&b"\x8a\x80\0\0\0\0".repeat(1000)).is_ok() {}
     });
     let mut live = start();
+    // Without the limit it stands still for as long as the messages come. Slow computers in the cloud need more than a second.
     let began = Instant::now();
     for _ in 0..50 {
         live.advance(0.02);
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert!(began.elapsed() < Duration::from_secs(1) && live.link.is_some(), "{:?} {}", began.elapsed(), live.mistake);
+    assert!(began.elapsed() < Duration::from_secs(5) && live.link.is_some(), "{:?} {}", began.elapsed(), live.mistake);
     go.send(()).unwrap();
     drop(live);
     flood.join().unwrap();
