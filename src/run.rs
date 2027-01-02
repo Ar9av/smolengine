@@ -541,6 +541,7 @@ fn events(game: &Game, sim: &Sim, loud: &Loud) -> Vec<String> {
             What::Shake => "shake".to_string(),
             What::Rumble(..) => "rumble".to_string(),
             What::Shot => "shot".to_string(),
+            What::Timeline(text) => text.clone(),
             What::Level(i) => format!("level \"{}\"", game.levels[*i].0),
             What::Print(text) => {
                 printed.push(format!("printed at tick {}: {text}", e.tick));

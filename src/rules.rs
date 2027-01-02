@@ -107,6 +107,24 @@ impl Shared {
         }
     }
 
+    /// Lets a sound begin, from a thing or from nowhere. One that goes on is changed.
+    pub(crate) fn sound(&self, i: Option<usize>, which: usize, how: [f32; 2]) -> Result<(), String> {
+        let sound = &self.game.sounds[which];
+        let (from, new) = {
+            let w = &mut *self.world.borrow_mut();
+            let t = i.map(|i| &w.things[i]);
+            let new = !sound.loops || w.show.loops.insert((t.map(|t| t.id), which), how).is_none();
+            (t.map(|t| (t.kind, t.at)), new)
+        };
+        if self.world.borrow().show.loops.len() > MOST_LOOPS {
+            return Err(format!("more than {MOST_LOOPS} loops are on: end some with hush(me, \"{}\")", sound.name));
+        }
+        if new {
+            self.log(What::Sound(which, from, how));
+        }
+        Ok(())
+    }
+
     /// Finds a kind to look through all its things. Looking counts as script steps, or a loop around it could run for minutes.
     fn search(&self, name: &str) -> Res<usize> {
         let kind = self.kind(name)?;
@@ -818,19 +836,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let (which, [high, loud]) = (named(c, name)?, how);
         // An engine that runs a little too fast is no mistake.
         let how = [(number(&high)? as f32).clamp(0.1, 8.0), (number(&loud)? as f32).clamp(0.0, 4.0)];
-        let (from, new) = {
-            let w = &mut *c.world.borrow_mut();
-            let t = m.map(|m| &w.things[m.0]);
-            let new = !c.game.sounds[which].loops || w.show.loops.insert((t.map(|t| t.id), which), how).is_none();
-            (t.map(|t| (t.kind, t.at)), new)
-        };
-        if c.world.borrow().show.loops.len() > MOST_LOOPS {
-            return Err(format!("more than {MOST_LOOPS} loops are on: end some with hush(me, \"{name}\")").into());
-        }
-        if new {
-            c.log(What::Sound(which, from, how));
-        }
-        Ok(())
+        Ok(c.sound(m.map(|m| m.0), which, how)?)
     };
     // How high and how loud may be left out.
     let usual = || Dynamic::from(1_i64);
@@ -1090,7 +1096,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
             }
         };
         let ticks = (seconds * TICKS_PER_SECOND as f32).round() as u32;
-        w.show.shot[player] = Some(Shot { from, to, start: w.tick, ticks });
+        w.show.shot[player] = Some(Shot { from, to, start: w.tick, ticks, fixed: None });
         drop(w);
         c.log(What::Shot);
         Ok(())
@@ -1175,10 +1181,39 @@ fn engine(s: &Rc<Shared>) -> Engine {
         if w.later.len() >= MOST_LATER {
             return Err(format!("{MOST_LATER} rules already wait for their time: call after() once, not on every tick").into());
         }
-        let new = (w.tick + ticks, w.things[m.0].id, rule.chars().take(100).collect());
-        w.later.push(new);
+        w.put_off(ticks, m.0, rule.chars().take(100).collect());
         Ok(())
     });
+    // Of a thing, or of the whole game: then it is left out.
+    let timeline = |c: &Shared, what: &str, m: Option<Me>, name: &Dynamic, speed: &Dynamic| -> Res<Dynamic> {
+        let name = name.as_immutable_string_ref().map_err(|t| format!("{what} needs the name of a timeline, not {t}"))?;
+        let (who, speed) = (m.map(|m| m.0), within(what, speed, -100.0, 100.0)?);
+        let w = &mut *c.world.borrow_mut();
+        let kind = who.map(|i| w.things[i].kind);
+        let Some(which) = c.game.timelines.iter().position(|t| t.kind == kind && t.name == name.as_str()) else {
+            let known = c.game.timelines.iter().filter(|t| t.kind == kind).map(|t| t.name.as_str());
+            let of = kind.map_or("the game", |k| &c.game.kinds[k].name);
+            return Err(unknown(&format!("timeline of {of}"), &name, known).into());
+        };
+        match what {
+            "playing" => return Ok(w.playing(which, who).into()),
+            "skip" => w.skip_timeline(which, who),
+            _ => w.begin_timeline(&c.game, which, who, speed.into())?,
+        }
+        Ok(Dynamic::UNIT)
+    };
+    for what in ["timeline", "playing", "skip"] {
+        let c = s.clone();
+        e.register_fn(what, move |name: Dynamic| timeline(&c, what, None, &name, &1_i64.into()));
+        let c = s.clone();
+        e.register_fn(what, move |a: Dynamic, b: Dynamic| match a.clone().try_cast::<Me>() {
+            None if what == "timeline" => timeline(&c, what, None, &a, &b),
+            None => Err(format!("write {what}(me, \"open\") or {what}(\"intro\")").into()),
+            me => timeline(&c, what, me, &b, &1_i64.into()),
+        });
+    }
+    let c = s.clone();
+    e.register_fn("timeline", move |m: Me, name: Dynamic, speed: Dynamic| timeline(&c, "timeline", Some(m), &name, &speed));
     // All fields and slots are gone through, whether that helps or not.
     let carry = |c: &Shared| {
         let w = c.world.borrow();
@@ -1547,7 +1582,7 @@ impl Rules {
             CALLS.iter().any(|c| c.0 == *u)
                 && ![
                     "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
-                    "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint",
+                    "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint", "playing",
                 ]
                 .contains(&u.as_str())
         }) {
@@ -1682,12 +1717,13 @@ enum Names {
     Rule(&'static str),
     /// What this function began somewhere.
     Wait(&'static str),
+    Timeline,
     Any,
 }
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 74] = [
+const CALLS: [(&str, &str, &[Names]); 77] = [
     ("amount", "amount(\"right\")", &[Control]),
     ("rumble", "rumble(0.5, 0.2)", &[Any, Any, Any]),
     ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
@@ -1749,6 +1785,9 @@ const CALLS: [(&str, &str, &[Names]); 74] = [
     ("sees", "sees(me, other, 90)", &[Any, Any, Any]),
     ("every", "every(0.5)", &[Any]),
     ("after", "after(me, 2, \"explode\")", &[Any, Any, Names::Rule("(g, me)")]),
+    ("timeline", "timeline(me, \"open\"), timeline(\"intro\") or timeline(me, \"open\", -1)", &[Names::Timeline, Names::Timeline, Any]),
+    ("playing", "playing(me, \"open\") or playing(\"intro\")", &[Names::Timeline, Names::Timeline]),
+    ("skip", "skip(me, \"open\") or skip(\"intro\")", &[Names::Timeline, Names::Timeline]),
     ("tell", "tell(other, \"hurt\", 5)", &[Any, Names::Rule("(g, me, value)"), Any]),
     ("noise", "noise(me, 10)", &[Any, Any]),
     ("toward", "toward(me.x, 5, 0.1)", &[Any, Any, Any]),
@@ -1895,6 +1934,13 @@ impl<'a> Reading<'a> {
                 });
             }
             body.statements().iter().for_each(|s| self.walk(s, &roles));
+        }
+        for (kind, rule) in self.game.timelines.iter().flat_map(|t| t.calls()) {
+            let name = format!("{}_{rule}", self.game.kinds[kind].name);
+            if self.functions.get(&name).is_none_or(|n| !n.contains(&2)) {
+                self.out.push(format!("game.rhai: a timeline in game.json has a \"call\" for this: write fn {name}(g, me)"));
+            }
+            self.used.push(name);
         }
         for k in &self.game.kinds {
             for (_, event) in k.figure.iter().flat_map(|f| &f.moves).flat_map(|m| &m.events) {
@@ -2147,7 +2193,7 @@ impl<'a> Reading<'a> {
             || name == "reach" && [3, 5].contains(&given)
             || ["face", "motor"].contains(&name) && (2..4).contains(&given)
             || name == "shot" && [0, 1, 7].contains(&given)
-            || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
+            || ["sound", "hush", "timeline", "playing", "skip"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.
         if args.len() != given && !shorter && !(name == "push" && given == 2) {
             // Lists have their own `remove` and `all`, which take more.
@@ -2212,6 +2258,7 @@ impl<'a> Reading<'a> {
                 self.used.extend(all);
                 return;
             }
+            Names::Timeline => ("timeline", g.timelines.iter().map(|t| t.name.as_str()).collect()),
             Names::Wait(by) => return self.waits.push((by, text.to_string(), at)),
             Level => ("level", g.levels.iter().map(|l| l.0.as_str()).collect()),
         };

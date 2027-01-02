@@ -105,6 +105,7 @@ pub mod stance;
 pub mod text;
 pub mod texture;
 pub mod things;
+pub mod timeline;
 pub mod tree;
 #[cfg(not(target_family = "wasm"))]
 pub mod vary;

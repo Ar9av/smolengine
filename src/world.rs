@@ -13,6 +13,7 @@ use crate::soft::{self, Soft};
 use crate::sow::{self, Sown};
 use crate::stance::{self, Low, Stance, When};
 use crate::texture::{self, Grey, Icon, Texture};
+use crate::timeline::{self, Timeline};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::Aabb;
@@ -569,6 +570,7 @@ pub struct Game {
     pub look: Look,
     pub budget: Budget,
     pub kinds: Vec<Kind>,
+    pub timelines: Vec<Timeline>,
     pub textures: Vec<Texture>,
     /// What lies on surfaces over their first look. Each thing knows its own by how metal it is, see `COVERED`.
     pub covers: Vec<Cover>,
@@ -972,7 +974,7 @@ impl Reader {
     }
 
     /// The members of an object, after reporting any that are not in `known`.
-    fn object<'a>(&mut self, at: &str, v: Option<&'a Json>, known: &[&str]) -> Vec<(&'a str, &'a Json)> {
+    pub(crate) fn object<'a>(&mut self, at: &str, v: Option<&'a Json>, known: &[&str]) -> Vec<(&'a str, &'a Json)> {
         let Some(v) = v else { return Vec::new() };
         let Json::Object(map) = v else {
             self.say(at, "must be { ... }");
@@ -1782,7 +1784,8 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 19] = [
+        const KNOWN: [&str; 20] = [
+            "timelines",
             "pictures",
             "theme",
             "materials",
@@ -1974,6 +1977,13 @@ impl Reader {
             self.say("kinds", "a game needs at least one kind of thing");
         }
 
+        let mut timelines = Vec::new();
+        let known = timeline::Known { kinds: &kinds, fields: &fields, sounds: &sounds, controls: &controls };
+        self.timelines("timelines", get("timelines"), None, &known, &mut timelines);
+        for (i, (name, v)) in members.iter().enumerate() {
+            self.timelines(&format!("kinds.{name}.timelines"), v.get("timelines"), Some(i), &known, &mut timelines);
+        }
+
         let look = self.look(get("look"), &kinds);
 
         // Only things on hills need to know where their feet are.
@@ -2082,6 +2092,7 @@ impl Reader {
             look,
             budget,
             kinds,
+            timelines,
             textures: std::mem::take(&mut self.textures).into_iter().map(|t| t.1).collect(),
             covers: std::mem::take(&mut self.covers),
             masks: std::mem::take(&mut self.masks),
@@ -2517,7 +2528,8 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 43] = [
+        const KNOWN: [&str; 44] = [
+            "timelines",
             "label", "stances", "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size",
             "opacity", "arc", "metal", "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels",
             "emits", "grass", "fields", "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges",

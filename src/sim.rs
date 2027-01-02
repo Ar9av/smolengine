@@ -14,6 +14,7 @@ use crate::rules::{HIT, LEAVE, Rules, Shared};
 use crate::sow::Grown;
 use crate::stance::{Climb, Mood};
 use crate::things::Things;
+use crate::timeline::Run;
 use crate::world::{Body, Game, Kind, Paint, Place, Value, linear};
 use rapier3d::parry::query::{
     ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher, Ray, ShapeCastOptions, cast_shapes, contact, distance,
@@ -284,11 +285,16 @@ pub struct Shot {
     pub to: Option<[[f32; 3]; 2]>,
     pub start: u32,
     pub ticks: u32,
+    /// How much of the way a timeline says that it is, instead.
+    pub fixed: Option<f32>,
 }
 
 impl Shot {
     /// From 0 to 1, slow where it begins and ends.
     pub fn part(&self, now: u32) -> f32 {
+        if let Some(part) = self.fixed {
+            return part;
+        }
         let t = (now.saturating_sub(self.start) as f32 / self.ticks.max(1) as f32).min(1.0);
         if self.ticks == 0 { 1.0 } else { t * t * (3.0 - 2.0 * t) }
     }
@@ -478,7 +484,7 @@ pub struct World {
     pub aim: [Option<Aim>; 2],
     /// When this level began.
     pub entered: u32,
-    next_id: u32,
+    pub(crate) next_id: u32,
     /// The id of the first thing of this level. The others of its list follow. Only for pictures.
     pub first: u32,
     /// The ids of all hills.
@@ -495,6 +501,11 @@ pub struct World {
     pub(crate) waits: BTreeMap<(u32, bool, String), Vec<u32>>,
     /// What `after` put off: when, for which thing, and the name of the rule.
     pub(crate) later: Vec<(u32, u32, String)>,
+    /// The timelines that are under way, and the one whose rule runs now.
+    pub(crate) runs: Vec<Run>,
+    pub(crate) scene: Option<u32>,
+    /// How many ticks a timeline that is skipped is ahead of the world.
+    pub(crate) ahead: u32,
     /// What things were told in this tick: which thing, the name of its rule, and a value for it.
     pub(crate) told: Vec<(u32, String, Option<Value>)>,
     /// The tick, and the places looked at in it to find ways.
@@ -539,6 +550,9 @@ impl World {
             grown: Grown::default(),
             waits: BTreeMap::new(),
             later: Vec::new(),
+            runs: Vec::new(),
+            scene: None,
+            ahead: 0,
             told: Vec::new(),
             searched: (0, 0),
             cars: Vec::new(),
@@ -560,6 +574,7 @@ impl World {
         self.grown = Grown::default();
         self.waits.clear();
         self.later.clear();
+        self.runs.clear();
         self.told.clear();
         self.cars.clear();
         self.touches.clear();
@@ -838,6 +853,7 @@ impl World {
     fn wait(&mut self) {
         self.tick += 1;
         self.later.iter_mut().for_each(|l| l.0 += 1);
+        self.runs_wait();
         self.limps.iter_mut().for_each(|l| l.since += 1);
         self.waits.values_mut().flatten().for_each(|end| *end += 1);
         self.stood += 1;
@@ -1418,6 +1434,9 @@ impl World {
         if !self.later.is_empty() {
             b.extend(format!("{:?}", self.later).bytes());
         }
+        if !self.runs.is_empty() {
+            b.extend(self.hash_runs().bytes());
+        }
         if !self.told.is_empty() {
             b.extend(format!("{:?}", self.told).bytes());
         }
@@ -1510,6 +1529,8 @@ pub enum What {
     Created(usize),
     Removed(usize),
     Print(String),
+    /// What a timeline does.
+    Timeline(String),
     /// A level began, by a rule.
     Level(usize),
 }
@@ -1609,19 +1630,15 @@ impl Sim {
         for (now, new) in s.world.borrow_mut().aim.iter_mut().zip(keys.aim) {
             *now = new.or(*now);
         }
-        *s.keys.borrow_mut() = keys;
+        let holds = s.world.borrow_mut().holds(&s.game, &keys);
+        *s.keys.borrow_mut() = if holds { Keys::default() } else { keys };
         s.steps.set(0);
         let alive = |i: usize| s.world.borrow().things.get(i).is_some_and(|t| t.alive);
-        let due = {
-            let w = &mut *s.world.borrow_mut();
-            let (due, still): (Vec<_>, Vec<_>) = std::mem::take(&mut w.later).into_iter().partition(|l| l.0 <= w.tick);
-            w.later = still;
-            due
-        };
-        for (_, id, name) in due {
+        let due = s.world.borrow_mut().due();
+        for (run, id, name) in due {
             let i = s.world.borrow().find(id);
             if let Some(i) = i {
-                self.rules.later(i, &name)?;
+                self.scene(run, i, &name)?;
             }
         }
         let moments = s.world.borrow_mut().moments(&s.game);
@@ -1644,6 +1661,7 @@ impl Sim {
             }
             from = i + 1;
         }
+        self.timelines()?;
         let changed = s.world.borrow_mut().stances(&s.game, &s.shapes);
         for (kind, to) in changed {
             s.log(What::Act(kind, s.game.kinds[kind].stances[to].name.clone()));
