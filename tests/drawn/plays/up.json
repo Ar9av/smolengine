@@ -1,0 +1,1 @@
+{ "input": "hold ahead 0-900; hold right 300-340", "ticks": 900, "expect": ["trees > 1000", "high > 60", "shore < 0"] }

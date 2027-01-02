@@ -3,6 +3,7 @@
 
 use crate::land::{Land, chance};
 use crate::sim::{Shapes, World};
+use crate::texture::Grey;
 use crate::things::SQUARE;
 use crate::world::{Body, Game, Paint, Place};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +35,8 @@ pub struct Sown {
     /// One thing tries to grow in each cell of this size.
     pub cell: f32,
     pub high: [f32; 2],
+    /// How many of them grow in each place.
+    pub only: Option<Arc<Grey>>,
     pub sizes: [f32; 2],
     pub feet: [f32; 3],
     /// Places where something was put by hand, and how wide that is.
@@ -102,7 +105,8 @@ impl Sown {
             let free = |t: &&[f32; 3]| (t[0] - x).powi(2) + (t[1] - z).powi(2) > (t[2] + self.apart).powi(2);
             let high = land.at(x, z).is_some_and(|h| (self.high[0]..=self.high[1]).contains(&(h + self.up)));
             let around = (-1..=1).flat_map(|i| (-1..=1).map(move |k| (i, k)));
-            if !high || !taken.iter().all(free) || around.into_iter().any(loses) || !land.grows(x, z) {
+            let here = self.only.as_ref().is_none_or(|g| number(5, c, r) < g.over(land.size(), x, z));
+            if !high || !here || !taken.iter().all(free) || around.into_iter().any(loses) || !land.grows(x, z) {
                 continue;
             }
             let size = self.sizes[0] + (self.sizes[1] - self.sizes[0]) * number(4, c, r);
@@ -219,13 +223,26 @@ mod tests {
         let like = Place { kind: 0, at: [0.0; 3], turn: 0.0, fields: Vec::new(), paint: None, scattered: true };
         let (area, cell) = ([-9000.0, -9000.0, 9000.0, 9000.0], cell(many, apart).unwrap());
         let (high, sizes) = ([-1e4, 1e4], [1.0, 2.0]);
-        Sown { like, paint, seed: 7, up: 0.0, area, apart, cell, high, sizes, feet: [1.0, 0.2, 0.2], taken: Arc::default() }
+        Sown {
+            like,
+            paint,
+            seed: 7,
+            up: 0.0,
+            area,
+            apart,
+            cell,
+            high,
+            only: None,
+            sizes,
+            feet: [1.0, 0.2, 0.2],
+            taken: Arc::default(),
+        }
     }
 
     #[test]
     fn as_many_grow_as_asked_for_and_never_too_close() {
         // Hills that are nearly level, so that nothing is too steep.
-        let land = Land::new(&parse("hills 20480 1 20480 3").unwrap());
+        let land = Land::new(&parse("hills 20480 1 20480 3").unwrap(), None);
         for (many, apart) in [(1.0 / 150.0, 6.0), (1.0 / 1500.0, 12.0), (1.0 / 450.0, 4.0), (0.02, 4.0), (0.0001, 1.0)] {
             let (s, mut all) = (sown(many, apart), Vec::new());
             for square in (-12..12).flat_map(|x| (100..124).map(move |z| [x, z])) {

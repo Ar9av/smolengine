@@ -10,7 +10,7 @@ use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, MOST_SCENE, Rng, SCENE};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown};
-use crate::texture::{self, Icon, Texture};
+use crate::texture::{self, Grey, Icon, Texture};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::Aabb;
@@ -370,6 +370,8 @@ pub struct Game {
     pub budget: Budget,
     pub kinds: Vec<Kind>,
     pub textures: Vec<Texture>,
+    /// Pictures that the world follows from. Made smaller, they would give another one.
+    pub exact: Vec<String>,
     pub levels: Vec<(String, Vec<Place>)>,
     /// For each level what grows on hills that are too wide to hold all of it.
     pub sown: Vec<Vec<Sown>>,
@@ -480,6 +482,8 @@ const MOST_CORNERS: usize = 1_000_000;
 /// Kinds of hills in a game, and things in all levels together.
 const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
+/// Pictures for heights and for where things grow. Each can take 8 MB.
+const MOST_GREYS: usize = 8;
 /// How deep files with things for a level can lie in each other.
 const DEEPEST: usize = 4;
 /// Maps in maps and lists in a field.
@@ -546,6 +550,8 @@ pub(crate) struct Reader {
     corners: usize,
     /// What each was called in the game, and what it is.
     textures: Vec<(String, Texture)>,
+    /// Pictures for heights and for where things grow, by their files. None: something was wrong with it.
+    greys: BTreeMap<String, Option<Arc<Grey>>>,
     /// By their files. None: something was wrong with it.
     models: BTreeMap<String, Option<model::Model>>,
     /// The bones of files that only give movements.
@@ -608,6 +614,7 @@ impl Reader {
             said: Vec::new(),
             corners: 0,
             textures: Vec::new(),
+            greys: BTreeMap::new(),
             models: BTreeMap::new(),
             movers: BTreeMap::new(),
             clips: BTreeMap::new(),
@@ -773,6 +780,24 @@ impl Reader {
             }
         }
         Texture { files, size: self.number(&format!("{at}.size"), v.get("size"), 1.0, 0.01, 1000.0) }
+    }
+
+    /// A picture that says something about each place on hills. Each is read only once, however often it is named.
+    fn grey(&mut self, at: &str, v: Option<&Json>, load: Load) -> Option<Arc<Grey>> {
+        let path = self.text(at, Some(v?)).to_string();
+        if let Some(known) = self.greys.get(&path) {
+            return known.clone();
+        }
+        if self.greys.len() == MOST_GREYS {
+            self.say(at, format!("a game can have up to {MOST_GREYS} pictures for heights and for where things grow"));
+            return None;
+        }
+        let bytes = Some(&path).filter(|p| !p.is_empty()).and_then(|p| self.file(at, p, load));
+        let new = bytes.and_then(|b| {
+            self.pages = self.pages.rotate_left(1) ^ sim::hash(&b);
+            Grey::new(&b).map_err(|e| self.say(at, format!("{path}: {e}"))).ok()
+        });
+        self.greys.entry(path).or_insert(new.map(Arc::new)).clone()
     }
 
     /// The pattern that stands for a texture. Each is read only once: a small game could name a large picture very often.
@@ -1399,6 +1424,7 @@ impl Reader {
             budget,
             kinds,
             textures: std::mem::take(&mut self.textures).into_iter().map(|t| t.1).collect(),
+            exact: self.greys.keys().cloned().collect(),
             levels,
             sown: std::mem::take(&mut self.sown),
             first,
@@ -1518,11 +1544,11 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 38] = [
+        const KNOWN: [&str; 39] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
             "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid",
-            "clips",
+            "clips", "heights",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1545,8 +1571,13 @@ impl Reader {
         self.lands += usize::from(hills.is_some());
         let lines = self.lines(&at, v, hills.is_some());
         let worn = self.color(&format!("{at}.worn"), v.get("worn")).unwrap_or(WORN);
+        let from = self.grey(&format!("{at}.heights"), v.get("heights"), load);
+        if v.get("heights").is_some() && hills.is_none() {
+            self.say(&format!("{at}.heights"), "needs a shape with hills, like \"hills 400 30 400 0\"");
+        }
+        let steps = hills.as_ref().zip(from.as_ref()).filter(|(_, g)| !g.fine).map(|(n, _)| n[1] / 255.0).filter(|h| *h > 0.1);
         let land = hills.filter(|_| self.lands <= MOST_LANDS).map(|n| {
-            let mut land = Land::new(&n);
+            let mut land = Land::new(&n, from);
             if !lines.is_empty() {
                 land.lay(lines).unwrap_or_else(|e| self.say(&at, e));
             }
@@ -1560,7 +1591,10 @@ impl Reader {
             self.say(&at, format!("hills wider than {} must be the only kind of hills in a game", land::STORED));
         }
         if let Some(land) = &land {
-            note = Some(format!("note: {name}: {:.0}% of these hills can be walked on", land.walkable() * 100.0));
+            let coarse = steps.map_or_else(String::new, |h| {
+                format!("; its picture has 8 bits, so heights come in steps of {h:.1}: save it with 16 bits for smooth ground")
+            });
+            note = Some(format!("note: {name}: {:.0}% of these hills can be walked on{coarse}", land.walkable() * 100.0));
             if v.get("parts").or(v.get("model")).is_some() {
                 self.say(&at, "hills are drawn as they are: leave out \"parts\" and \"model\"");
             }
@@ -1697,6 +1731,13 @@ impl Reader {
             }
             (None, Some(b)) if b != "none" && solid.is_empty() => self.say(&at, "a body needs a \"shape\", like \"box 1 1 1\""),
             _ => {}
+        }
+        let sea = |s: &String| mesh::parse(s).is_ok_and(|(name, n)| name == "plane" && n.iter().any(|n| *n > mesh::LARGEST));
+        if solid.iter().map(|s| &s.1).chain(&shape).any(sea) && !matches!(body, None | Some(Body::None | Body::Trigger)) {
+            self.say(
+                &at,
+                format!("a plane wider than {} cannot be solid: its body must be \"none\" or \"trigger\"", mesh::LARGEST),
+            );
         }
         let ground = shape.as_ref().is_some_and(|s| ["hills", "box", "plane"].iter().any(|g| s.starts_with(g)));
         if v.get("grass").is_some() && !(ground && body == Some(Body::Fixed)) {
@@ -1992,7 +2033,7 @@ impl Reader {
         }
         let (files, mut all) = (std::mem::take(&mut self.files), Vec::new());
         self.entries(at, list, &files, None, &mut Vec::new(), &mut all);
-        let places = self.filled(at, &all, kinds, feet);
+        let places = self.filled(at, &all, kinds, feet, load);
         self.files = files;
         places
     }
@@ -2048,7 +2089,7 @@ impl Reader {
     }
 
     /// The things of a level. What has only `[x, z]` stands on the hills there, and `scatter` puts many things on them.
-    fn filled(&mut self, at: &str, list: &[Entry], kinds: &[Kind], feet: &[[f32; 3]]) -> Vec<Place> {
+    fn filled(&mut self, at: &str, list: &[Entry], kinds: &[Kind], feet: &[[f32; 3]], load: Load) -> Vec<Place> {
         let (mut written, mut places) = (Vec::new(), Vec::new());
         // Those of game.json first: the editor counts them.
         let single = || list.iter().filter(|e| e.json.get("scatter").is_none());
@@ -2115,7 +2156,9 @@ impl Reader {
             let (at, v) = (e.name.as_str(), e.json);
             let mut one = v.clone();
             let members = one.as_object_mut().into_iter();
-            members.for_each(|o| ["scatter", "in", "apart", "high", "seed", "size"].iter().for_each(|k| drop(o.remove(*k))));
+            members.for_each(|o| {
+                ["scatter", "in", "apart", "high", "seed", "size", "where"].iter().for_each(|k| drop(o.remove(*k)))
+            });
             one["at"] = serde_json::json!([0, 0, 0]);
             let Some(like) = self.place(at, &one, kinds) else { continue };
             let Some((pose, land)) = lands.first() else {
@@ -2146,11 +2189,24 @@ impl Reader {
             };
             let apart = self.number(&format!("{at}.apart"), v.get("apart"), 2.0, 0.1, 1000.0);
             let seed = self.number(&format!("{at}.seed"), v.get("seed"), i as f32, 0.0, 1e6);
+            let between = |from: f32, to: f32, part: f32| from + (to - from) * part;
+            let only = self.grey(&format!("{at}.where"), v.get("where"), load);
+            // How much of the area has room for them, so that as many grow as asked for.
+            let room = only.as_ref().map_or(1.0, |g| {
+                let on = |i: usize| ((i % 64) as f32 + 0.5) / 64.0;
+                let at = |i| Vector::new(between(area[0], area[2], on(i)), 0.0, between(area[1], area[3], on(i / 64)));
+                let one = |p: Vector| g.over(land.size(), p.x, p.z);
+                (0..4096).map(|i| one(pose.inverse_transform_point(at(i)))).sum::<f32>() / 4096.0
+            });
+            if room < 0.001 {
+                self.say(&format!("{at}.where"), "is black in all of this area, so nothing grows there");
+                continue;
+            }
             if land.wide() {
                 let mut area = area;
                 (0..4).for_each(|n| area[n] = area[n].clamp(whole[n % 2], whole[n % 2 + 2]));
                 let area = [area[0].min(area[2]), area[1].min(area[3]), area[0].max(area[2]), area[1].max(area[3])];
-                let (many, size) = (many as f32, ((area[2] - area[0]) * (area[3] - area[1])).max(1.0));
+                let (many, size) = (many as f32, ((area[2] - area[0]) * (area[3] - area[1])).max(1.0) * room);
                 let Some(cell) = sow::cell(many / size, apart) else {
                     self.say(at, "so many never find a place: less \"apart\" or a larger \"in\" makes room");
                     continue;
@@ -2168,15 +2224,14 @@ impl Reader {
                 let (paint, feet) = (kinds[like.kind].paint, feet.get(like.kind).copied().unwrap_or_default());
                 let (seed, taken) = (seed as u32, taken.clone());
                 dense.push((sow::nearby(many, size), many / size, like.kind));
-                let sown = Sown { like, paint, seed, up: middle.y, area, apart, cell, high, sizes, feet, taken };
+                let sown = Sown { like, paint, seed, up: middle.y, area, apart, cell, high, only, sizes, feet, taken };
                 self.sown.last_mut().expect("each level has one").push(sown);
                 continue;
             }
             let mut rng = Rng(seed as u64);
             let mut near: BTreeMap<(i32, i32), Vec<[f32; 2]>> = BTreeMap::new();
             let (before, side) = (places.len(), |n: f32| (n / apart).floor() as i32);
-            let between = |from: f32, to: f32, part: f32| from + (to - from) * part;
-            for _ in 0..many * 12 {
+            for _ in 0..(many as f32 * 12.0 / room) as usize {
                 let [a, b, c, d] = [(); 4].map(|()| rng.unit());
                 let (x, z) = (between(area[0], area[2], a), between(area[1], area[3], b));
                 self.looking += 50 + taken.len();
@@ -2187,6 +2242,9 @@ impl Reader {
                 let far = |t: &[f32; 3]| (t[0] - x).powi(2) + (t[1] - z).powi(2) > (t[2] + apart).powi(2);
                 let high = land.at(p.x, p.z).is_some_and(|h| (high[0]..=high[1]).contains(&(h + middle.y)));
                 if !high || !land.grows(p.x, p.z) || !taken.iter().all(far) {
+                    continue;
+                }
+                if only.as_ref().is_some_and(|g| rng.unit() >= g.over(land.size(), p.x, p.z)) {
                     continue;
                 }
                 let cell = (side(x), side(z));

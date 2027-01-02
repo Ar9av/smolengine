@@ -456,3 +456,42 @@ fn a_river_carries_water_and_a_road_goes_over_it() {
         assert!(value("dry") == 0.0);
     }
 }
+
+/// Two pictures give the land its form and say where plants grow, on hills that are stored and on wide ones.
+#[test]
+fn hills_and_plants_follow_pictures() {
+    let load = |path: &str| std::fs::read(format!("tests/drawn/{path}")).map_err(|e| e.to_string());
+    let open = |size: u32, land: &str, plant: &str, many: u32| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "drawn", "kinds": {{
+              "land": {{ "shape": "hills {size} 200 {size} 7", "body": "fixed"{land} }},
+              "hero": {{ "shape": "capsule .4 1.6", "body": "character" }}, "tree": {{ "shape": "cylinder .6 6", "body": "fixed" }} }},
+            "levels": {{ "one": [ {{ "kind": "land", "at": [0, 0, 0] }}, {{ "kind": "hero", "at": [0, 0] }},
+              {{ "kind": "tree", "scatter": {many}, "apart": 4{plant} }} ] }} }}"#
+        );
+        Game::open(&json, "", &load)
+    };
+    let island = r#", "heights": "assets/island.png""#;
+    let woods = r#", "where": "assets/woods.png""#;
+    let grey = |path| smolengine::texture::Grey::new(&load(path).unwrap()).unwrap();
+    let (high, grows) = (grey("assets/island.png"), grey("assets/woods.png"));
+    for (size, many) in [(1200, 2000), (8192, 200_000)] {
+        let game = open(size, island, woods, many).unwrap_or_else(|e| panic!("{e:#?}"));
+        let side = size as f32;
+        let s = Sim::new(&Rc::new(game), 1, 0).unwrap();
+        let (w, all) = (s.world(), [side, 200.0, side]);
+        for (x, z) in (0..400).map(|i| ((i % 20) as f32 / 20.0 - 0.48, (i / 20) as f32 / 20.0 - 0.48)) {
+            let (x, z) = (x * side, z * side);
+            let (is, wanted) = (w.height(&s.shared.game, x, z).unwrap(), (high.over(all, x, z) - 0.5) * 200.0);
+            assert!((is - wanted).abs() < 1.5, "{size} at {x} {z}: {is}, not {wanted}");
+        }
+        let trees: Vec<[f32; 3]> = w.things.iter().filter(|t| t.kind == 2).map(|t| t.at).collect();
+        assert!(trees.iter().all(|t| grows.over(all, t[0], t[2]) > 0.0));
+        // Of wide hills only those around the player are there.
+        assert!(if size == 1200 { trees.len() == 2000 } else { (1000..100_000).contains(&trees.len()) }, "{}", trees.len());
+    }
+    let says = |land: &str, plant: &str| open(1200, land, plant, 100).unwrap_err().join("\n");
+    assert!(says(r#", "heights": "assets/none.png""#, "").contains("cannot read assets/none.png"));
+    assert!(says(r#", "heights": "game.json""#, "").contains("not a PNG"));
+    assert!(says(island, r#", "in": [-599, -599, -590, -590], "where": "assets/woods.png""#).contains("black"));
+}

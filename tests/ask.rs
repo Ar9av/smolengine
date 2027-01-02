@@ -282,6 +282,14 @@ fn exports_a_page_for_the_browser() {
     assert_eq!(files.keys().collect::<Vec<_>>(), ["game.json", "game.rhai"]);
     let (said, good) = run(&["export", "games/last-light", to, "--web"]);
     assert!(!good && said.contains("is already there"), "{said}");
+    // Pictures get smaller for the web, but not those that the world follows from.
+    let to = concat!(env!("CARGO_TARGET_TMPDIR"), "/drawn");
+    let _ = std::fs::remove_dir_all(to);
+    assert!(run(&["export", "tests/drawn", to, "--web"]).1);
+    let files = pack::unpack(&std::fs::read(format!("{to}/game.bin")).unwrap()).unwrap();
+    for name in ["assets/island.png", "assets/woods.png"] {
+        assert!(files[name] == std::fs::read(format!("tests/drawn/{name}")).unwrap(), "{name}");
+    }
 }
 
 /// The exported folder holds only what the game uses, and nothing that was there is replaced.

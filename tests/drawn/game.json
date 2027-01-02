@@ -1,0 +1,23 @@
+{
+  "smolengine": 1, "name": "An island from two pictures", "first": "island",
+  "controls": { "ahead": "W", "back": "S", "left": "A", "right": "D" },
+  "game": { "high": 0, "trees": 0, "shore": 0 },
+  "look": { "view": "behind", "camera": [0, 5, 13], "follow": "walker", "style": "real", "fog": 900, "sun": [-3, 1.7, 1], "sunlight": "#ffdcb0", "sky": "#6fa3d8" },
+  "budget": { "draws": 400, "triangles": 3000000 },
+  "kinds": {
+    "land": { "shape": "hills 6000 500 6000 0", "heights": "assets/island.png", "color": "#5d8a3a", "body": "fixed" },
+    "sea": { "shape": "plane 9000 9000", "color": "#1f5f80", "pattern": "water", "rough": 0.1, "body": "trigger" },
+    "walker": { "shape": "capsule .4 1", "color": "#d84030", "body": "character" },
+    "ball": { "shape": "sphere .5", "color": "#e8e0c0", "body": "dynamic" },
+    "pine": { "shape": "cylinder .35 7", "body": "fixed", "parts": [
+      { "shape": "cylinder .3 3", "at": [0, -2, 0], "color": "#6a4a30" },
+      { "shape": "cone 2.1 4", "at": [0, 1, 0], "color": "#3f6f3a", "pattern": "leaves" }, { "shape": "cone 1.5 3.4", "at": [0, 3, 0], "color": "#4a7d42", "pattern": "leaves" }] }
+  },
+  "levels": {
+    "island": [
+      { "kind": "land", "at": [0, 190, 0] }, { "kind": "sea", "at": [0, 0, 0] },
+      { "kind": "walker", "at": [-450, 1000], "turn": 168 }, { "kind": "ball", "at": [-435, 1010] },
+      { "kind": "pine", "scatter": 60000, "where": "assets/woods.png", "apart": 5, "size": [0.8, 1.6] }
+    ]
+  }
+}

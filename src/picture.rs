@@ -382,7 +382,7 @@ impl Shapes {
             let (Vec3 { x: r, y: g, z: b }, seen) = (color / whole, seen * (a * a + a * b + b * b) / 6.0 * s.many());
             [r, g, b, (seen.x + seen.z) / 2.0, s.area[0], s.area[1], s.area[2], s.area[3], s.high[0], s.high[1], seen.y, 0.0]
         };
-        let mut all: Vec<_> = all.iter().map(one).collect();
+        let mut all: Vec<_> = all.iter().filter(|s| s.only.is_none()).map(one).collect();
         all.sort_by(|a, b| b[3].total_cmp(&a[3]));
         std::array::from_fn(|i| all.get(i).copied().unwrap_or_default())
     }
@@ -1583,7 +1583,7 @@ mod tests {
     #[test]
     fn only_what_is_behind_a_hill_is_hidden() {
         let dice = |n: u32| (hash(&n.to_le_bytes()) >> 20 & 0xffff) as f32 / 65536.0;
-        let land = Land::new(&crate::land::parse("hills 2000 120 2000 5").unwrap());
+        let land = Land::new(&crate::land::parse("hills 2000 120 2000 5").unwrap(), None);
         let mut many = 0;
         for eye in 0..6 {
             let [x, z] = [0, 1].map(|k| (dice(eye * 2 + k) - 0.5) * 1000.0);

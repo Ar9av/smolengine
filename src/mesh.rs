@@ -95,7 +95,7 @@ pub const SHAPES: [(&str, &[&str]); 16] = [
 ];
 
 /// Small things fall through shapes that are 1,000 wide, because the physics engine counts in 32-bit numbers.
-const LARGEST: f32 = 500.0;
+pub const LARGEST: f32 = 500.0;
 /// Places along the side of something turned.
 const MOST_PLACES: usize = 16;
 
@@ -112,7 +112,9 @@ pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
     if *name == "turned" {
         return turned(words).map(|n| (*name, n)).map_err(|e| format!("\"{text}\": {e}"));
     }
-    let given: Vec<Option<f32>> = words.map(|w| w.parse().ok().filter(|v| (0.001..=LARGEST).contains(v))).collect();
+    // A sea goes as far as hills do. Nothing can stand on one this wide, see `kind` in world.rs.
+    let most = if *name == "plane" { land::WIDEST } else { LARGEST };
+    let given: Vec<Option<f32>> = words.map(|w| w.parse().ok().filter(|v| (0.001..=most).contains(v))).collect();
     match given.iter().copied().collect::<Option<Vec<f32>>>() {
         Some(n) if *name == "capsule" && n.len() == 2 && n[1] < n[0] * 2.0 => {
             Err(format!("\"{text}\": a capsule's height must be at least twice its radius"))
@@ -127,7 +129,7 @@ pub fn parse(text: &str) -> Result<(&'static str, Vec<f32>), String> {
         _ => {
             let example = if *name == "prism" { "6 1 .5".into() } else { ["1", "2", "1"][..sizes.len()].join(" ") };
             Err(format!(
-                "\"{text}\": {name} takes {}, each from 0.001 to {LARGEST}, with spaces between: \"{name} {example}\"",
+                "\"{text}\": {name} takes {}, each from 0.001 to {most}, with spaces between: \"{name} {example}\"",
                 sizes.join(", ")
             ))
         }

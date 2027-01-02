@@ -103,12 +103,65 @@ pub fn smaller(png: &[u8]) -> Option<Vec<u8>> {
     (new.len() < png.len()).then_some(new)
 }
 
-fn read(png: &[u8]) -> Result<Image, String> {
+/// What a picture says about places, by how bright each pixel is: how high hills are, or how much grows there.
+#[derive(Debug)]
+pub struct Grey {
+    wide: usize,
+    high: usize,
+    /// From black to white, row by row from above.
+    values: Vec<u16>,
+    /// Whether it has 16 bits for each pixel. With 8, hills have steps.
+    pub fine: bool,
+}
+
+impl Grey {
+    pub fn new(png: &[u8]) -> Result<Self, String> {
+        let raw = unpacked(png, LARGEST + 1)?;
+        let value = |p: &[u8]| match raw.color {
+            3 => raw.palette.get(usize::from(p[0]) * 3).map(|v| u16::from(*v) * 257),
+            _ => Some(if raw.bytes == 2 { u16::from_be_bytes([p[0], p[1]]) } else { u16::from(p[0]) * 257 }),
+        };
+        let values: Option<Vec<u16>> = raw.data.chunks(raw.step).map(value).collect();
+        Ok(Self { wide: raw.wide, high: raw.high, values: values.ok_or(BROKEN)?, fine: raw.bytes == 2 })
+    }
+
+    /// From 0 to 1, for a place on ground of this size, seen from its middle. The picture covers all of it, with its upper side at
+    /// the back. In between it goes smoothly and never further than the pixels around, with sums and products only.
+    /// ponytail: where many pixels are in one cell of the ground, most of them do not count.
+    pub fn over(&self, size: [f32; 3], x: f32, z: f32) -> f32 {
+        let [(c, a), (r, b)] = [(x / size[0], self.wide), (z / size[2], self.high)].map(|(p, n)| {
+            let at = (p + 0.5).clamp(0.0, 1.0) * (n - 1) as f32;
+            let (i, t) = (at as usize, at - at.floor());
+            let (s, t2) = (1.0 - t, t * t);
+            let parts = [s * s * s, (3.0 * t - 6.0) * t2 + 4.0, ((3.0 - 3.0 * t) * t + 3.0) * t + 1.0, t2 * t];
+            ([0, 1, 2, 3].map(|k| (i + k).clamp(1, n) - 1), parts.map(|p| p / 6.0))
+        });
+        let row = |k: usize| (0..4).map(|i| f32::from(self.values[r[k] * self.wide + c[i]]) * a[i]).sum::<f32>();
+        ((0..4).map(|k| row(k) * b[k]).sum::<f32>() / 65535.0).clamp(0.0, 1.0)
+    }
+}
+
+const BROKEN: &str = "it is cut off or broken";
+
+/// The pixels of a file as they are in it.
+struct Raw<'a> {
+    wide: usize,
+    high: usize,
+    color: u8,
+    /// For each color of a pixel, and for the pixel.
+    bytes: usize,
+    step: usize,
+    palette: &'a [u8],
+    clear: &'a [u8],
+    data: Vec<u8>,
+}
+
+fn unpacked(png: &[u8], most: usize) -> Result<Raw<'_>, String> {
     if png.starts_with(&[0xff, 0xd8]) {
         return Err("this is a JPEG picture: save it as PNG".into());
     }
     let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n").ok_or("this is not a PNG picture")?;
-    let broken = "it is cut off or broken";
+    let broken = BROKEN;
     let (mut head, mut palette, mut clear, mut data): (&[u8], &[u8], &[u8], Vec<u8>) = (&[], &[], &[], Vec::new());
     while let Some((start, after)) = rest.split_first_chunk::<8>() {
         let long = u32::from_be_bytes([start[0], start[1], start[2], start[3]]) as usize;
@@ -125,8 +178,8 @@ fn read(png: &[u8]) -> Result<Image, String> {
     }
     let &[a, b, c, d, e, f, g, h, depth, color, _, _, laced] = head else { return Err(broken.into()) };
     let (wide, high) = (u32::from_be_bytes([a, b, c, d]) as usize, u32::from_be_bytes([e, f, g, h]) as usize);
-    if wide.min(high) == 0 || wide.max(high) > LARGEST {
-        return Err(format!("it has {wide} x {high} pixels, and {LARGEST} x {LARGEST} is the limit"));
+    if wide.min(high) == 0 || wide.max(high) > most {
+        return Err(format!("it has {wide} x {high} pixels, and {most} x {most} is the limit"));
     }
     let parts = match color {
         0 | 3 => 1,
@@ -145,7 +198,7 @@ fn read(png: &[u8]) -> Result<Image, String> {
         return Err(broken.into());
     }
     let mut above = vec![0; row];
-    let mut pixels = Vec::with_capacity(wide * high);
+    let mut data = Vec::with_capacity(row * high);
     for line in all.chunks_mut(row + 1) {
         let (how, line) = line.split_first_mut().ok_or(broken)?;
         for i in 0..row {
@@ -153,22 +206,29 @@ fn read(png: &[u8]) -> Result<Image, String> {
             line[i] = line[i].wrapping_add(guess(*how, left, above[i], corner).ok_or(broken)?);
         }
         above.copy_from_slice(line);
-        for p in line.chunks(step) {
-            // Of two bytes the first one is enough.
-            let v = |i: usize| p[i * bytes];
-            pixels.push(match color {
-                0 => [v(0), v(0), v(0), 255],
-                4 => [v(0), v(0), v(0), v(1)],
-                3 => {
-                    let c = palette.get(usize::from(v(0)) * 3..).and_then(|c| c.first_chunk::<3>()).ok_or(broken)?;
-                    [c[0], c[1], c[2], clear.get(usize::from(v(0))).copied().unwrap_or(255)]
-                }
-                6 => [v(0), v(1), v(2), v(3)],
-                _ => [v(0), v(1), v(2), 255],
-            });
-        }
+        data.extend_from_slice(line);
     }
-    Ok(Image { wide, high, pixels })
+    Ok(Raw { wide, high, color, bytes, step, palette, clear, data })
+}
+
+fn read(png: &[u8]) -> Result<Image, String> {
+    let Raw { wide, high, color, bytes, step, palette, clear, data } = unpacked(png, LARGEST)?;
+    let pixel = |p: &[u8]| {
+        // Of two bytes the first one is enough.
+        let v = |i: usize| p[i * bytes];
+        Some(match color {
+            0 => [v(0), v(0), v(0), 255],
+            4 => [v(0), v(0), v(0), v(1)],
+            3 => {
+                let c = palette.get(usize::from(v(0)) * 3..)?.first_chunk::<3>()?;
+                [c[0], c[1], c[2], clear.get(usize::from(v(0))).copied().unwrap_or(255)]
+            }
+            6 => [v(0), v(1), v(2), v(3)],
+            _ => [v(0), v(1), v(2), 255],
+        })
+    };
+    let pixels: Option<Vec<[u8; 4]>> = data.chunks(step).map(pixel).collect();
+    Ok(Image { wide, high, pixels: pixels.ok_or(BROKEN)? })
 }
 
 impl Image {
@@ -296,6 +356,12 @@ mod tests {
         let rows = [0, 10, 30, 1, 10, 20, 2, 0, 0, 3, 5, 10, 4, 0, 0];
         let i = read(&png(2, 5, 8, 0, &rows)).unwrap();
         assert!(i.pixels.chunks(2).all(|p| p[0][0] == 10 && p[1][0] == 30), "{:?}", i.pixels);
+        // All 16 bits count for heights, each pixel has its place, and nothing is higher than the highest.
+        let g = Grey::new(&png(3, 2, 16, 0, &[0, 0, 0, 1, 0, 255, 255, 0, 1, 2, 0, 0, 255, 255])).unwrap();
+        assert!(g.fine && g.values == [0, 256, 65535, 258, 0, 65535]);
+        let at = |x: f32, z: f32| g.over([20.0, 1.0, 10.0], x, z);
+        assert!(at(10.0, 5.0) > 0.8 && at(0.0, 5.0) < 0.35 && at(-10.0, -5.0) < 0.01, "{}", at(0.0, 5.0));
+        assert!((0..=40).all(|i| (0.0..=1.0).contains(&at(i as f32 - 20.0, 3.0))));
         assert_eq!(read(&png(1, 1, 16, 2, &[0, 1, 9, 2, 9, 3, 9])).unwrap().pixels, [[1, 2, 3, 255]]);
     }
 

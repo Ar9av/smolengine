@@ -2,6 +2,7 @@
 //! Only whole-number hashes, sums, products and roots, so the ground is the same on every computer.
 
 use crate::mesh::{Mesh, Vertex};
+use crate::texture::Grey;
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::utils::Array2;
 use rapier3d::prelude::SharedShape;
@@ -101,6 +102,8 @@ struct Far {
     seed: u32,
     /// How far it is from one hill to the next.
     apart: f32,
+    /// The picture that they follow instead.
+    from: Option<Arc<Grey>>,
     /// The height of each level place.
     to: Vec<f32>,
     /// Some heights that were asked for, by square. It only saves time.
@@ -349,7 +352,8 @@ pub fn parse(text: &str) -> Result<Vec<f32>, String> {
 }
 
 impl Land {
-    pub fn new(n: &[f32]) -> Self {
+    /// With a picture, black is as low as they get, white as high, and the seed says nothing.
+    pub fn new(n: &[f32], from: Option<Arc<Grey>>) -> Self {
         let size = [n[0], n[1], n[2]];
         let seed = n[3] as u32;
         let stored = n[0].max(n[2]) <= STORED;
@@ -358,7 +362,7 @@ impl Land {
         // High hills are wide ones, or nobody could walk up.
         let wide = (size[1] * 4.0).clamp(12.0, (n[0].max(n[2]) / 2.0).max(12.0));
         if !stored {
-            let far = Far { seed, apart: wide, to: Vec::new(), known: Mutex::default() };
+            let far = Far { seed, apart: wide, from, to: Vec::new(), known: Mutex::default() };
             let mut land = Self {
                 size,
                 cells,
@@ -384,12 +388,12 @@ impl Land {
         for r in 0..=cells[1] {
             for c in 0..=cells[0] {
                 let [x, z] = place(c, r);
-                heights.push(hills(seed, wide, x, z));
+                heights.push(from.as_ref().map_or_else(|| hills(seed, wide, x, z), |g| (g.over(size, x, z) - 0.5) * size[1]));
             }
         }
         let low = heights.iter().copied().fold(f32::MAX, f32::min);
         let high = heights.iter().copied().fold(f32::MIN, f32::max);
-        for h in &mut heights {
+        for h in heights.iter_mut().filter(|_| from.is_none()) {
             let t = (*h - low) / (high - low).max(1e-6);
             // Wide valleys and narrow tops.
             *h = (t * (0.35 + 0.65 * t) - 0.5) * size[1];
@@ -571,12 +575,18 @@ impl Land {
     /// How high the ground is without lines.
     fn bare(&self, x: f32, z: f32) -> f32 {
         let Some(far) = &self.far else { return self.at(x, z).unwrap_or(0.0) };
-        let t = ((hills(far.seed, far.apart, x, z) - 0.25) / 1.3).clamp(0.0, 1.0);
-        // Plains and mountains, some of each.
-        let step = 0.11 / far.apart;
-        let most = noise(far.seed.wrapping_add(7001), x * step + 5.3, z * step + 7.9);
-        let most = 0.15 + 0.85 * ((most - 0.2) / 0.6).clamp(0.0, 1.0);
-        let h = (t * (0.35 + 0.65 * t) * most - 0.5) * self.size[1];
+        let part = far.from.as_ref().map_or_else(
+            || {
+                let t = ((hills(far.seed, far.apart, x, z) - 0.25) / 1.3).clamp(0.0, 1.0);
+                // Plains and mountains, some of each.
+                let step = 0.11 / far.apart;
+                let most = noise(far.seed.wrapping_add(7001), x * step + 5.3, z * step + 7.9);
+                let most = 0.15 + 0.85 * ((most - 0.2) / 0.6).clamp(0.0, 1.0);
+                t * (0.35 + 0.65 * t) * most
+            },
+            |g| g.over(self.size, x, z),
+        );
+        let h = (part - 0.5) * self.size[1];
         self.level.iter().zip(&far.to).fold(h, |h, (f, to)| h + (to - h) * level(x - f[0], z - f[1], f[2]))
     }
 
@@ -970,7 +980,7 @@ mod tests {
     use rapier3d::parry::query::Ray;
 
     fn land(text: &str) -> Land {
-        Land::new(&parse(text).unwrap())
+        Land::new(&parse(text).unwrap(), None)
     }
 
     /// Rules ask for the height, things stand on the shape, and players see the mesh.

@@ -381,8 +381,9 @@ fn export_web(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> 
     let mut all = player()?;
     let size = |files: &pack::Files| files.values().map(Vec::len).sum::<usize>() >> 10;
     let before = size(&files);
-    // A picture of the HUD keeps its shape.
-    let flat = |path: &str| game.hud.iter().flat_map(|h| &h.picture).any(|p| p.0.path == path);
+    // A picture of the HUD keeps its shape, and one of heights its heights.
+    let flat =
+        |path: &str| game.exact.iter().any(|p| p == path) || game.hud.iter().flat_map(|h| &h.picture).any(|p| p.0.path == path);
     for (_, file) in files.iter_mut().filter(|f| !flat(f.0)) {
         if let Some(small) = smolengine::texture::smaller(file).or_else(|| smolengine::model::lighter(file, &moves)) {
             *file = small;

@@ -72,11 +72,12 @@ fn recorded_plays_end_in_the_same_worlds_everywhere() {
         ("games/moth-watch", "win", "755dfde831d5a385"),
         ("tests/forest", "all", "322634444730cc40"),
         ("tests/wide", "corner", "e24cd17df1b2cee6"),
+        ("tests/drawn", "up", "5914bd8c33b11a30"),
         ("tests/powers", "all", "f24441ed35e8bccd"),
         ("tests/roads", "all", "953a42f8681535f8"),
     ] {
-        let read = |file: &str| fs::read_to_string(format!("{}/{game}/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let load = |file: &str| Ok(read(file).into_bytes());
+        let load = |file: &str| fs::read(format!("{}/{game}/{file}", env!("CARGO_MANIFEST_DIR"))).map_err(|e| e.to_string());
+        let read = |file: &str| String::from_utf8(load(file).unwrap()).unwrap();
         let world = Rc::new(Game::open(&read("game.json"), &read("game.rhai"), &load).unwrap());
         let script = Play::parse(name, &read(&format!("plays/{name}.json"))).unwrap();
         assert_eq!(format!("{:016x}", play(&world, &script).unwrap().hash), hash, "{game} {name}");
