@@ -414,6 +414,35 @@ fn maps_and_tables_stay_within_their_limits() {
     assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
 
+/// Work that costs little script, on large tables, fields and slots.
+#[test]
+fn slots_and_names_are_counted() {
+    let short = (0..2_000).map(|i| format!(r#""{i}":1"#)).collect::<Vec<_>>().join(",");
+    let keys = (0..7_000).map(|i| format!(r#""a_rather_long_name_of_a_row_{i}":1"#)).collect::<Vec<_>>().join(",");
+    let fields = (0..60).map(|i| format!(r#""f{i}":[{}]"#, vec!["1000000"; 200].join(","))).collect::<Vec<_>>().join(",");
+    let names = (0..60).map(|i| format!(r#""f{i}""#)).collect::<Vec<_>>().join(",");
+    let json = format!(
+        r#"{{ "smolengine": 1, "name": "T", "game": {{ {fields} }}, "saved": [{names}], "tables": {{ "t": {{ {keys} }}, "short": {{ {short} }} }},
+        "kinds": {{ "a": {{ "body": "none" }} }}, "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
+    );
+    let start = std::time::Instant::now();
+    for rule in [
+        "while true { tables().short.keys(); }",
+        "let n = \"a_rather_long_name_of_a_rwo\"; while true { try { tables().t[n]; } catch {} }",
+        "while true { save(\"a\"); }",
+        "while true { load(\"a\"); }",
+        "while true { slot(\"a\"); }",
+        "let i = 0; while true { i += 1; ready(me, `${i}`, 9); cooldown(me, `${i}`); }",
+    ] {
+        let before = start.elapsed();
+        let sim = Sim::new(&Rc::new(Game::parse(&json, &format!("fn a_tick(g, me) {{ {rule} }}")).unwrap()), 1, 0).unwrap();
+        let said = sim.step(Keys::default()).unwrap_err();
+        assert!(said.contains("never ends") || said.contains("already 10000"), "{rule}: {said:.300}");
+        println!("{rule}: {:?}", start.elapsed() - before);
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
 /// Solid parts that are large, tiny, far away or inside each other, in a heap of things that fall.
 #[test]
 fn solid_parts_stay_within_their_limits() {
@@ -451,6 +480,13 @@ fn solid_parts_stay_within_their_limits() {
         let sim = Sim::new(&Rc::new(Game::parse(&json, &rule).unwrap()), 1, 0).unwrap();
         let said = sim.step(Keys::default()).unwrap_err();
         assert!(said.contains("never ends") || said.contains("too large"), "{way}: {said}");
+    }
+    // Every shape there is.
+    let all = "box 1 1 1,sphere .5,capsule .3 1,cylinder .4 1,cone .4 1,plane 1 1,cloth 1 1,sheet 1 1,dome .5,rock 1 1 1,wedge 1 1 1,roof 1 1 1,prism 6 1 .5,\
+               turned .3 0 .5 .4 .2 1.2,turned 0.1 0 0.1 0.01,box .01 .01 .01";
+    for shape in all.split(',') {
+        let said = open(&format!(r#"{{ "shape": "{shape}", "copies": 3, "step": [1, 0, 0], "turn": [20, 30, 40] }}"#));
+        assert!(said.is_ok(), "{shape}: {said:?}");
     }
     for parts in [
         r#"{ "shape": "hills 9 9 9 1" }"#,

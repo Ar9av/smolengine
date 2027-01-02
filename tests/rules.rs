@@ -359,6 +359,7 @@ fn waits_and_effects_end_by_themselves() {
     wrong(r#"if ready(me, "slow", 3) { } if left(me, "slow") > 0 { }"#, "no effect(...) begins this");
     wrong(r#"let n = "slow"; effect(me, n, 3); if left(me, "slow") > 0 { }"#, "");
     wrong(r#"ready(me, "a", -1);"#, "takes a number from 0.01");
+    wrong(r#"let n = ""; for i in 0..200 { n += "x"; } ready(me, n, 3); if ready(me, n, 3) { throw "twice"; }"#, "");
     wrong(r#"effect(me, "a", 3, 1000);"#, "stacks from 1 to 100");
     wrong(r#"effect(me, "a", 0.0 / 0.0);"#, "not finite");
     wrong(r#"ready(me, "a");"#, "write ready(me, \"dash\", 2)");

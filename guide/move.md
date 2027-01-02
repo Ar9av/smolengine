@@ -115,7 +115,7 @@ fn door_touch(g, me, other) { g.x = 0.0; g.reached = "cave"; level("cave"); }
 ```
 
 - A slot holds those fields and nothing else: where things are and what was broken goes into fields too, as above. `load` is false when there is no such slot, and fields that the slot does not have stay as they are.
-- Up to 8 slots. They are kept together with the saved fields, in 16 KB for all; `save` is false when that is too little.
+- Up to 8 slots. They are kept together with the saved fields, in 16 KB for all; `save` is false when that is too little. Fields that grow after that can fill it as well, and then nothing new is kept when the game is closed, so leave room.
 - Numbers, texts, true or false, lists and maps can be saved, up to 16 KB. Things cannot.
 - Plays, `find` and links begin with nothing saved, so they give the same result for everybody. To test a later day, a play can have `"saved": { "coins": 40 }`.
 - It stays on the player's own computer: in the browser for each page, or in the folder for programs' data, under the `name` of the game. `smolengine run <folder> --fresh` forgets it.
@@ -157,7 +157,7 @@ fn bat_hit(g, me, other, speed) { if other.kind == "sword" { me.hp -= tables().s
 - `bag.gold` is an error when there is no gold: ask `"gold" in me.bag`, or `me.bag.get("gold")`, which is `()` then. `me.bag.remove("gold")`, `me.bag.len()`, and `for name in me.bag.keys() { ... }`, in the order of the names.
 - A field holds up to 200 values in all, maps and lists up to 3 deep, and no list directly in a list. Each look into a map costs as many script steps as it has values. `saved` keeps maps too.
 - `{bag}` on the screen shows `gold 3, iron sharp 1`.
-- `tables()` can only be read: by name, and with `keys()`, `values()`, `len()`, `get(name)` and `in`. It holds up to 10,000 values, 8 deep, lists in lists too. `check` finds names that are not there, as far as they are written out. To change a row, copy it into a field: `me.sword = tables().swords.iron;`.
+- `tables()` can only be read: by name, and with `keys()`, `values()`, `len()`, `get(name)` and `in`. It holds up to 10,000 values, 8 deep, lists in lists too; `keys()` only works while the names have up to 10,000 letters together. `check` finds names that are not there, as far as they are written out. To change a row, copy it into a field: `me.sword = tables().swords.iron;`.
 
 ## Remembering and waiting
 

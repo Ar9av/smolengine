@@ -465,7 +465,7 @@ const MOST_SOWN: usize = 100;
 fn crowded(kinds: &[Kind], dense: &[(f32, f32, usize)]) -> bool {
     let wide = |k: usize| {
         let k = &kinds[k];
-        let around = sim::solid(Some(k).filter(|k| k.body == Body::Fixed)?)?.compute_local_bounding_sphere();
+        let around = sim::solid((k.body == Body::Fixed).then_some(k)?)?.compute_local_bounding_sphere();
         Some(around.radius * 2.0)
     };
     let all: Vec<[f32; 3]> = dense.iter().filter_map(|d| Some([d.0, d.1, wide(d.2)?])).collect();
@@ -1444,6 +1444,9 @@ impl Reader {
         match v.get("solid") {
             Some(Json::Bool(true)) if solid.is_empty() => {
                 self.say(&at_solid, "needs \"parts\" that can be touched; a ring is only drawn")
+            }
+            Some(Json::Bool(true)) if solid.iter().any(|(_, part)| sim::shape(part).is_none()) => {
+                self.say(&at_solid, "has a part that is too thin or too small to be touched");
             }
             Some(Json::Bool(true)) if solid.len() > MOST_SOLID => {
                 self.say(

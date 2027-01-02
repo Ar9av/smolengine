@@ -225,6 +225,11 @@ fn row(v: &Value, w: &World) -> Dynamic {
     }
 }
 
+/// The name of an effect, as it is kept.
+fn cut(name: &str) -> String {
+    name.chars().take(100).collect()
+}
+
 fn no_row(all: &Table, name: &str) -> String {
     format!("{} (tables are in game.json under tables)", unknown("row", name, all.keys().map(String::as_str)))
 }
@@ -482,8 +487,13 @@ fn engine(s: &Rc<Shared>) -> Engine {
         Some(row(v, &c.world.borrow()))
     };
     let get = read.clone();
+    let c = s.clone();
     e.register_indexer_get(move |t: &mut Rows, name: ImmutableString| -> Res<Dynamic> {
-        Ok(get(t, &name).ok_or_else(|| no_row(&t.0, &name))?)
+        Ok(get(t, &name).ok_or_else(|| {
+            // It looks for a name that is close.
+            c.steps.set(c.steps.get() + t.0.len() as u64 * 10);
+            no_row(&t.0, &name)
+        })?)
     });
     e.register_fn("get", move |t: Rows, name: &str| read(&t, name).unwrap_or(Dynamic::UNIT));
     let c = s.clone();
@@ -498,7 +508,11 @@ fn engine(s: &Rc<Shared>) -> Engine {
     });
     e.register_fn("contains", |t: Rows, name: &str| t.0.contains_key(name));
     e.register_fn("len", |t: Rows| t.0.len() as i64);
-    e.register_fn("keys", |t: Rows| t.0.keys().map(|k| k.clone().into()).collect::<rhai::Array>());
+    let c = s.clone();
+    e.register_fn("keys", move |t: Rows| {
+        c.steps.set(c.steps.get() + t.0.len() as u64);
+        t.0.keys().map(|k| k.clone().into()).collect::<rhai::Array>()
+    });
     let c = s.clone();
     e.register_fn("values", move |t: Rows| {
         c.steps.set(c.steps.get() + Value::Map(t.0.clone()).many() as u64);
@@ -995,18 +1009,24 @@ fn engine(s: &Rc<Shared>) -> Engine {
         w.later.push(new);
         Ok(())
     });
+    // All fields and slots are gone through, whether that helps or not.
+    let carry = |c: &Shared| {
+        let w = c.world.borrow();
+        let fields: usize = w.game.iter().map(|v| 1 + v.many() + letters(v) / 8).sum();
+        let slots: usize = w.slots.values().map(|t| t.len() / 8).sum();
+        c.steps.set(c.steps.get() + (fields + slots) as u64);
+    };
     let c = s.clone();
     e.register_fn("save", move |name: &str| -> Res<bool> {
+        carry(&c);
         let w = &mut *c.world.borrow_mut();
-        let fits = saved::save(&c.game, &w.game, &mut w.slots, name)?;
-        c.steps.set(c.steps.get() + w.slots.values().map(String::len).sum::<usize>() as u64 / 8);
-        Ok(fits)
+        Ok(saved::save(&c.game, &w.game, &mut w.slots, name)?)
     });
     // The fields as they are with what is in a slot. What does not fit the game any more stays as it is.
-    let slot = |c: &Shared, name: &str| {
+    let slot = move |c: &Shared, name: &str| {
+        carry(c);
         let w = c.world.borrow();
         let text = w.slots.get(name)?;
-        c.steps.set(c.steps.get() + text.len() as u64 / 8);
         let mut values = w.game.clone();
         saved::put(&c.game, text, &mut values, &mut BTreeMap::new());
         Some(values)
@@ -1026,7 +1046,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     // With `most`, one more of the same. Without, the same one again, which never makes it shorter.
     let wait = move |c: &Shared, m: Me, which: (bool, &str), seconds: Dynamic, most: Option<i64>| -> Res<()> {
         let w = &mut *c.world.borrow_mut();
-        let key = (w.things[m.0].id, which.0, which.1.chars().take(100).collect());
+        let key = (w.things[m.0].id, which.0, cut(which.1));
         if number(&seconds)? == 0.0 {
             w.waits.remove(&key);
             return Ok(());
@@ -1053,7 +1073,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     });
     let ends = |c: &Shared, m: Me, ready: bool, name: &str| -> (usize, f64) {
         let w = c.world.borrow();
-        let all = w.waits.get(&(w.things[m.0].id, ready, name.into()));
+        let all = w.waits.get(&(w.things[m.0].id, ready, cut(name)));
         let last = all.and_then(|all| all.last()).map_or(0, |end| end - w.tick);
         (all.map_or(0, Vec::len), f64::from(last) / f64::from(TICKS_PER_SECOND))
     };
