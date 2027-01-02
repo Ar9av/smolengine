@@ -58,7 +58,9 @@ if floor != () && floor.normal.y > 0.9 { create("shadow", floor.x, floor.y, floo
 for bat in around(me, 5, "bat") { bat.hp -= 1; }
 ```
 
-`sweep(me, x, y, z)` tells the same of the whole shape of `me`: what it would bump into on this way, and after what `distance`. A ray goes through a gap that is too narrow for the thing. `let wall = sweep(me, 0, 0, 3); me.z += if wall == () { 3 } else { wall.distance - 0.01 };` is a dash that stops at walls. What it stands on or slides along is not in the way. On `hills` wider than 300 it knows the ground some 12 units around what moves.
+`sweep(me, x, y, z)` tells the same of the whole shape of `me`: what it would bump into on this way, and after what `distance`. A ray goes through a gap that is too narrow for the thing. `let wall = sweep(me, 0, 0, 3); me.z += if wall == () { 3 } else { wall.distance - 0.01 };` is a dash that stops at walls. What it stands on or slides along is not in the way. `sweep(me, 0, 0, 5, "sphere 1.5")` sends another shape from the middle of `me` instead, like a wide beam or a fat bullet. On `hills` wider than 300 it knows the ground some 12 units around what moves.
+
+`overlaps(me, "box 2 1 2", x, y, z)` is the list of what is solid in this shape at a place, the closest to `me` first: who a hammer hits, or whether there is room to build: `if overlaps(me, "box 2 2 2", x, 1.1, z).is_empty() { create("hut", x, 1, z); }`. What it only touches does not count. The box is turned like `me`. With a kind at the end it finds only these, also when they are triggers: `overlaps(me, "sphere 3", me.x, me.y, me.z, "coin")`. Both take a `box`, `sphere`, `capsule`, `cylinder` or `cone`, up to 100.
 
 `sees(me, p)` is true when nothing solid is between them, `sees(me, p, 90)` only within 90 degrees around where `me` looks.
 
@@ -213,6 +215,7 @@ fn door_leave(g, me, other) { me.inside -= 1; }
 ```
 
 - `hit` runs when a touch begins, for solid things and triggers. `speed` is how fast the two came together where they met, in units a second: 14 for a fall of 5 units, about 0 to 2 for a step onto the next piece of floor. The speed of something that only turns does not count. Both things can have the rule; it runs before `touch`.
+- `blow(me, other, speed)` in such a rule is how hard it was: the speed times the mass, as physics counts it for two things that meet. `fn bell_hit(g, me, other, speed) { if blow(me, other, speed) > 14 { sound(me, "ring"); } }` rings for a crate with the mass 5 at a speed of 3, and not for a pebble with 0.1 at 50. On what is `fixed` the whole mass of the other counts, and a character has 80.
 - `leave` runs when the touch ends, also because `other` was removed, which can still be asked where it was. It does not run for a thing that is gone itself, nor when a new level begins.
 - Things that stand on each other when the level begins hit in the first tick, with a speed near 0.
 

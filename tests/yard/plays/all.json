@@ -1,0 +1,1 @@
+{ "input": "hold right 62; tap hammer; wait 40; hold lift 120; wait 30; hold lower 90; wait 120; hold left 50; hold up 90; wait 120", "expect": ["rung == 1", "heaviest > 20", "all(\"crate\").all(|c| c.x > 0)", "joint(nearest(player, \"gate\")).at.abs() > 55"] }

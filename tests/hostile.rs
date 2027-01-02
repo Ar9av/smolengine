@@ -16,13 +16,36 @@ fn the_strongest_pushes_and_joints_do_not_stop_the_physics() {
     let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "a": { "shape": "sphere .01", "body": "dynamic", "mass": 0.001, "gravity": -10 },
         "b": { "shape": "box 500 500 500", "body": "trigger", "liquid": 100, "flow": [30, -30, 30] }, "h": { "shape": "box 1 1 1", "body": "character", "gravity": 10 } },
         "gravity": 1000, "levels": { "l": [{ "kind": "a", "at": [0, 0, 0] }, { "kind": "a", "at": [1, 0, 0] }, { "kind": "h", "at": [3, 0, 0] }, { "kind": "b", "at": [0, 0, 0] }] } }"#;
-    let rules = r#"fn a_start(g, me) { let o = nearest(me, "a"); join(me, o, "hinge x break 1000000"); join(me, o, "ball 1"); motor(me, 1000, "to"); }
-        fn a_tick(g, me) { for i in 0..1000 { push(me, 1000000, 1000000, -1000000); } } fn a_break(g, me, other) { join(me, other, "rope 1000 break 0.001"); }"#;
+    let rules = r#"fn a_start(g, me) { let o = nearest(me, "a"); join(me, o, "hinge x break 1000000"); join(me, o, "ball 1"); join(me, o, "hinge x 0 0 soft 30"); join(me, o, "rope 0.001 soft 30"); join(me, o, "ball 1 soft 0.1"); motor(me, 1000, "to"); }
+        fn a_tick(g, me) { if joint(me) != () { limit(me, if tick() % 2 == 0 { 1000 } else { 0 }); } for i in 0..1000 { push(me, 1000000, 1000000, -1000000); } } fn a_break(g, me, other) { join(me, other, "rope 1000 break 0.001"); }"#;
     let sim = Sim::new(&Rc::new(Game::parse(json, rules).unwrap()), 1, 0).unwrap();
     for _ in 0..200 {
         sim.step(Keys::default()).unwrap();
     }
     assert!(sim.world().things.iter().all(|t| t.at.iter().chain(&t.vel).all(|n| n.is_finite())), "{:?}", sim.world().things);
+}
+
+/// Each of these looks at many things, which the limit for a tick has to count.
+#[test]
+fn looking_with_large_shapes_ends_in_time() {
+    for look in [
+        "overlaps(me, \"sphere 100\", 0, 0, 0)",
+        "sweep(me, 1000, 0, 0, \"cylinder 100 100\")",
+        "overlaps(me, \"cone 100 100\", 0, 0, 0, \"a\")",
+    ] {
+        let all = (0..4900).map(|i| format!(r#", {{ "kind": "a", "at": [{}, 0, {}] }}"#, i % 70, i / 70)).collect::<String>();
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "a": {{ "shape": "turned 0 0 1 .5 .5 1 1 2 .2 3", "body": "fixed" }}, "b": {{ "body": "none" }} }},
+            "levels": {{ "l": [{{ "kind": "b", "at": [0, 0, 0] }}{all}] }} }}"#
+        );
+        let rules = format!("fn b_tick(g, me) {{ if tick() > 1 {{ while true {{ {look}; }} }} }}");
+        let sim = Sim::new(&Rc::new(Game::parse(&json, &rules).unwrap_or_else(|e| panic!("{e:?}"))), 1, 0).unwrap();
+        (0..2).for_each(|_| sim.step(Keys::default()).unwrap());
+        let start = std::time::Instant::now();
+        let e = sim.step(Keys::default()).unwrap_err();
+        assert!(e.contains("never ends"), "{e}");
+        assert!(start.elapsed().as_secs_f32() < 3.0, "{look} {:?}", start.elapsed());
+    }
 }
 
 #[test]

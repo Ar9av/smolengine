@@ -43,7 +43,11 @@ pub struct Engine {
 }
 
 /// How to write each joint, for messages.
-const JOINTS: &str = "\"weld\", \"ball\", \"ball 40\" or \"hinge y -90 90\" (degrees), \"hinge y\", \"slide x\", \"slide x 0 4\", \"rope 3\" or \"spring 3\", and \"weld break 50\" for one that breaks";
+const JOINTS: &str = "\"weld\", \"ball\", \"ball 40\" or \"hinge y -90 90\" (degrees), \"hinge y\", \"slide x\", \"slide x 0 4\", \"rope 3\" or \"spring 3\", \"hinge y 0 90 soft 3\" for soft ends, and \"weld break 50\" for one that breaks";
+/// How soon soft ends stop swinging. At 1 they would not swing back.
+const SOFT: f32 = 0.3;
+/// How the library knows a ball that leans only so far.
+const LEAN: JointAxesMask = JointAxesMask::ANG_X.union(JointAxesMask::ANG_Z);
 
 /// Things that flow, the boxes around them, and the speeds of what is in them.
 pub(crate) type Flows = Vec<(usize, Aabb, Vector)>;
@@ -82,6 +86,19 @@ impl Car {
         let top = top(next.max(1) as usize);
         if self.shifts > 0 { 0.0 } else { torque(fast / top) * gears[0] / top }
     }
+}
+
+/// How much a joint has to move. The library forgets how much heavier something is to turn at the end of an arm, so this works it out.
+fn heavy(bodies: &RigidBodySet, joint: &ImpulseJoint, turns: bool, way: Option<Vector>) -> f32 {
+    let light = [(joint.body1(), joint.data.local_frame1), (joint.body2(), joint.data.local_frame2)].map(|(b, frame)| {
+        let Some(b) = bodies.get(b).filter(|b| b.is_dynamic()) else { return 0.0 };
+        let (place, mass) = (b.position() * frame, b.mass());
+        let way = way.unwrap_or(place.rotation * Vector::X);
+        let own = way.dot(b.mass_properties().effective_world_inv_inertia * way).max(1e-9).recip();
+        let arm = way.cross(b.center_of_mass() - place.translation).length_squared();
+        if turns { (own + mass * arm).recip() } else { mass.max(1e-9).recip() }
+    });
+    (light[0] + light[1]).max(1e-9).recip()
 }
 
 impl World {
@@ -419,6 +436,8 @@ impl World {
         let wrong = || format!("\"{how}\" is no joint: write {JOINTS}");
         let (joint, holds) = how.split_once("break").map_or((how, None), |(joint, n)| (joint, Some(n.trim().parse::<f32>())));
         let holds = holds.map(|n| n.ok().filter(|n| (0.001..=1e6).contains(n)).ok_or_else(wrong)).transpose()?;
+        let (joint, soft) = joint.split_once("soft").map_or((joint, None), |(joint, n)| (joint, Some(n.trim().parse::<f32>())));
+        let soft = soft.map(|n| n.ok().filter(|n| (0.1..=30.0).contains(n)).ok_or_else(wrong)).transpose()?;
         let words: Vec<&str> = joint.split_whitespace().collect();
         let numbers: Option<Vec<f32>> =
             words.iter().skip(1).filter(|w| !["x", "y", "z"].contains(w)).map(|w| w.parse().ok()).collect();
@@ -451,8 +470,7 @@ impl World {
             // It may turn around the axis that points up, and lean so far to all sides.
             ("ball", None, [most]) if (1.0..=170.0).contains(most) => {
                 let joint = seen(Rotation::IDENTITY)(GenericJointBuilder::new(JointAxesMask::LOCKED_SPHERICAL_AXES));
-                let lean = JointAxesMask::ANG_X | JointAxesMask::ANG_Z;
-                joint.coupled_axes(lean).limits(JointAxis::AngX, [-1.0, most.to_radians()]).build()
+                joint.coupled_axes(LEAN).limits(JointAxis::AngX, [-1.0, most.to_radians()]).build()
             }
             ("hinge", Some(axis), _) => {
                 let joint = seen(axis)(GenericJointBuilder::new(JointAxesMask::LOCKED_REVOLUTE_AXES));
@@ -472,14 +490,79 @@ impl World {
             _ => return Err(wrong()),
         };
         joint.user_data = holds.map_or(0, |n| n.to_bits().into());
+        if let Some(swings) = soft {
+            if words[0] == "spring" || numbers.is_empty() {
+                return Err(wrong());
+            }
+            // The library can only make all of a joint soft, and not its ends. So it does not hear of these, and `soften` does the work.
+            joint.limit_axes = JointAxesMask::empty();
+            joint.user_data |= u128::from(swings.to_bits()) << 64;
+        }
         self.physics.0.insert_impulse_joint(to, body, joint);
         Ok(())
     }
 
+    /// Pushes back what is past the soft ends of its joint, as a spring that swings so many times a second would.
+    fn soften(&mut self) {
+        let PhysicsWorld { bodies, impulse_joints, .. } = &mut self.physics.0;
+        for (_, j) in impulse_joints.iter().filter(|j| j.1.data.user_data >> 64 != 0) {
+            let (Some(a), Some(b)) = (bodies.get(j.body1()), bodies.get(j.body2())) else { continue };
+            if a.is_sleeping() && b.is_sleeping() {
+                continue;
+            }
+            let (one, two) = (a.position() * j.data.local_frame1, b.position() * j.data.local_frame2);
+            let now = one.inverse() * two;
+            let limits = &j.data.limits;
+            let rope = j.data.coupled_axes == JointAxesMask::LIN_AXES;
+            let slides = rope || j.data.locked_axes == JointAxesMask::LOCKED_PRISMATIC_AXES;
+            // Along or around what, and how far past the end.
+            let past = |at: f32, [from, to]: [f32; 2]| at - at.clamp(from, to);
+            let (way, past) = if rope {
+                let long = now.translation.length();
+                (one.rotation * now.translation / long.max(1e-6), (long - limits[0].max).max(0.0))
+            } else if slides {
+                (one.rotation * Vector::X, past(now.translation.x, [limits[0].min, limits[0].max]))
+            } else if j.data.coupled_axes == LEAN {
+                let up = now.rotation * Vector::Y;
+                let Some(way) = Vector::Y.cross(up).try_normalize() else { continue };
+                (one.rotation * way, (libm::acosf(up.y.clamp(-1.0, 1.0)) - limits[3].max).max(0.0))
+            } else {
+                // Counted from the middle between both ends, so that it goes back the way it came.
+                let (middle, half) = ((limits[3].min + limits[3].max) / 2.0, (limits[3].max - limits[3].min) / 2.0);
+                let full = std::f32::consts::TAU;
+                let at = 2.0 * libm::atan2f(now.rotation.x, now.rotation.w) - middle;
+                let at = (at + full * 1.5).rem_euclid(full) - full / 2.0;
+                (one.rotation * Vector::X, if half < full / 2.0 { past(at, [-half, half]) } else { 0.0 })
+            };
+            if past == 0.0 {
+                continue;
+            }
+            let fast = if slides {
+                b.velocity_at_point(two.translation) - a.velocity_at_point(one.translation)
+            } else {
+                b.angvel() - a.angvel()
+            };
+            // Worked out for the end of the tick, or a strong one would throw it further each time.
+            let swings = f32::from_bits((j.data.user_data >> 64) as u32) * std::f32::consts::TAU * DT;
+            let back = (swings * swings * past / DT + (swings * swings + 2.0 * SOFT * swings) * fast.dot(way))
+                / (1.0 + 2.0 * SOFT * swings + swings * swings);
+            let push = way * back * heavy(bodies, j, !slides, Some(way));
+            let at = [if rope { one.translation } else { two.translation }, two.translation];
+            for (h, at, push) in [(j.body1(), at[0], push), (j.body2(), at[1], -push)] {
+                match bodies.get_mut(h) {
+                    Some(b) if slides => b.apply_impulse_at_point(push, at, true),
+                    Some(b) => b.apply_torque_impulse(push, true),
+                    None => {}
+                }
+            }
+        }
+    }
+
     /// One step of the physics engine. Joints that were pulled too hard in it break, and both things hear of that.
     pub fn step(&mut self) {
+        self.soften();
         let p = &mut self.physics.0;
-        if p.impulse_joints.iter().all(|j| j.1.data.user_data == 0) {
+        if p.impulse_joints.iter().all(|j| j.1.data.user_data as u32 == 0) {
             return p.step();
         }
         // The engine takes a step in parts, and only tells what joints did in the last one, which misses most blows. So each part is a step here.
@@ -502,11 +585,11 @@ impl World {
         }
         (p.integration_parameters.dt, p.integration_parameters.num_solver_iterations) = (DT, parts);
         let mut all = Vec::new();
-        for ((h, j), felt) in p.impulse_joints.iter_mut().zip(felt).filter(|j| j.0.1.data.user_data > 0) {
+        for ((h, j), felt) in p.impulse_joints.iter_mut().zip(felt).filter(|j| j.0.1.data.user_data as u32 > 0) {
             let holds = j.data.user_data as u32;
             let strain = felt.iter().map(|n| n * n).sum::<f32>().sqrt() / DT / f32::from_bits(holds);
             // Beside the force that breaks it, for `held_by`.
-            j.data.user_data = u128::from(holds) | u128::from(strain.to_bits()) << 32;
+            j.data.user_data = j.data.user_data >> 64 << 64 | u128::from(holds) | u128::from(strain.to_bits()) << 32;
             if strain > 1.0 {
                 all.push((h, [j.body1(), j.body2()]));
             }
@@ -544,6 +627,40 @@ impl World {
         p.impulse_joints.iter().filter(|j| j.1.body2() == body).find_map(|j| of(j.1))
     }
 
+    /// Changes how far the joints of a thing let it go: from and to for a hinge and a slide, and the most for the others.
+    /// False: it has none that takes as many numbers.
+    pub fn limit(&mut self, i: usize, from: Option<f32>, to: f32) -> bool {
+        let Some(body) = self.things[i].body else { return false };
+        let joints = &mut self.physics.0.impulse_joints;
+        let all: Vec<_> = joints.attached_joints(body).filter(|j| j.1 == body).map(|j| j.2).collect();
+        let mut any = false;
+        for h in all {
+            let Some(joint) = joints.get_mut(h, true).map(|j| &mut j.data) else { continue };
+            match from {
+                Some(from) if joint.locked_axes == JointAxesMask::LOCKED_REVOLUTE_AXES => {
+                    joint.set_limits(JointAxis::AngX, [from, to].map(f32::to_radians));
+                }
+                Some(from) if joint.locked_axes == JointAxesMask::LOCKED_PRISMATIC_AXES => {
+                    joint.set_limits(JointAxis::LinX, [from, to]);
+                }
+                None if joint.coupled_axes == JointAxesMask::LIN_AXES && !joint.motor_axes.is_empty() => {
+                    joint.motors[0].target_pos = to;
+                }
+                None if joint.coupled_axes == JointAxesMask::LIN_AXES => _ = joint.set_limits(JointAxis::LinX, [0.0, to]),
+                None if joint.locked_axes == JointAxesMask::LOCKED_SPHERICAL_AXES => {
+                    joint.coupled_axes = LEAN;
+                    joint.set_limits(JointAxis::AngX, [-1.0, to.clamp(1.0, 170.0).to_radians()]);
+                }
+                _ => continue,
+            }
+            if joint.user_data >> 64 != 0 {
+                joint.limit_axes = JointAxesMask::empty();
+            }
+            any = true;
+        }
+        any
+    }
+
     /// Turns or slides a thing along its joints, at a speed or else `to` a place, with no more force than `strength` if there is one.
     /// False: it has none that move so.
     pub fn motor(&mut self, i: usize, speed: f32, to: bool, strength: Option<f32>) -> bool {
@@ -559,17 +676,7 @@ impl World {
                 let (axis, speed) = if turns { (JointAxis::AngX, speed.to_radians()) } else { (JointAxis::LinX, speed) };
                 let (mut model, mut most) = (MotorModel::AccelerationBased, JointMotor::default().max_force);
                 if let Some(strength) = strength {
-                    // The library forgets how much heavier something is to turn at the end of an arm, so this works it out.
-                    let light =
-                        [(joint.body1(), joint.data.local_frame1), (joint.body2(), joint.data.local_frame2)].map(|(b, frame)| {
-                            let Some(b) = bodies.get(b).filter(|b| b.is_dynamic()) else { return 0.0 };
-                            let (place, mass) = (b.position() * frame, b.mass());
-                            let way = place.rotation * Vector::X;
-                            let own = way.dot(b.mass_properties().effective_world_inv_inertia * way).max(1e-9).recip();
-                            let arm = way.cross(b.center_of_mass() - place.translation).length_squared();
-                            if turns { (own + mass * arm).recip() } else { mass.max(1e-9).recip() }
-                        });
-                    let heavy = (light[0] + light[1]).max(1e-9).recip();
+                    let heavy = heavy(bodies, joint, turns, None);
                     // Stiff enough for what it carries too: it gives in by a tenth of a unit at most before its strength is used up.
                     let stiff = (heavy * 400.0).max(strength * 10.0);
                     joint.data.set_motor_position(axis, speed, stiff, 2.0 * (stiff * heavy).sqrt());

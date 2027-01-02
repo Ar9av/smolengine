@@ -572,6 +572,14 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let map = |at: [f32; 3]| -> rhai::Map {
         ["x", "y", "z"].into_iter().zip(at).map(|(n, v)| (n.into(), f64::from(v).into())).collect()
     };
+    let met = move |hit: Option<(usize, [f32; 3], [f32; 3], f32)>| {
+        hit.map_or(Dynamic::UNIT, |(i, at, faces, far)| {
+            let mut all = map(at);
+            all.extend([("thing".into(), Dynamic::from(Me(i))), ("normal".into(), map(faces).into())]);
+            all.insert("distance".into(), f64::from(far).into());
+            all.into()
+        })
+    };
     for (name, whole) in [("probe", false), ("sweep", true)] {
         let c = s.clone();
         e.register_fn(name, move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
@@ -580,25 +588,63 @@ fn engine(s: &Rc<Shared>) -> Engine {
             if whole && c.shapes[kind].is_none() {
                 return Err(format!("{} has no shape for sweep: probe is a ray from its middle", c.game.kinds[kind].name).into());
             }
-            let find = if whole { World::sweep } else { World::probe };
-            let hit = c.look(1, || find(&c.world.borrow(), &c.game, &c.shapes, m.0, way));
-            Ok(hit.map_or(Dynamic::UNIT, |(i, at, faces, far)| {
-                let mut all = map(at);
-                all.extend([("thing".into(), Dynamic::from(Me(i))), ("normal".into(), map(faces).into())]);
-                all.insert("distance".into(), f64::from(far).into());
-                all.into()
-            }))
+            let w = c.world.borrow();
+            Ok(met(c.look(1, || {
+                if whole { w.sweep(&c.game, &c.shapes, m.0, way, None) } else { w.probe(&c.game, &c.shapes, m.0, way) }
+            })))
         });
     }
-    let around = |c: &Shared, m: Me, radius: Dynamic, kind: Option<usize>| -> Res<rhai::Array> {
-        let radius = within("around", &radius, 0.0, 1e6)?;
-        let mut all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| kind.is_none_or(|k| k == t.kind)));
+    // Simple shapes only: a rule can ask for a new one each time, and others take long to make.
+    let form = |text: &str| -> Res<rapier3d::prelude::SharedShape> {
+        let well = |(name, n): &(&str, Vec<f32>)| {
+            ["box", "sphere", "capsule", "cylinder", "cone"].contains(name) && n.iter().all(|n| (0.02..=100.0).contains(n))
+        };
+        crate::mesh::parse(text).ok().filter(well).and_then(|_| crate::sim::shape(text)).ok_or_else(|| {
+            format!("\"{text}\" is no shape to look with: write a box, sphere, capsule, cylinder or cone with sizes from 0.02 to 100, like \"box 2 1 2\"").into()
+        })
+    };
+    let c = s.clone();
+    e.register_fn("sweep", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic, shape: &str| -> Res<Dynamic> {
+        let (way, shape) = ([coordinate(&x)?, coordinate(&y)?, coordinate(&z)?], form(shape)?);
+        Ok(met(c.look(1, || c.world.borrow().sweep(&c.game, &c.shapes, m.0, way, Some(shape)))))
+    });
+    let c = s.clone();
+    e.register_fn("blow", move |m: Me, other: Me, speed: Dynamic| -> Res<f64> {
+        let w = c.world.borrow();
+        // What nothing moves is as heavy as can be, and two of these give no blow.
+        let light: f32 = [m, other].map(|m| w.heavy(&c.game, m.0).recip()).iter().sum();
+        Ok(if light > 1e-9 { number(&speed)? / f64::from(light) } else { 0.0 })
+    });
+    // Of two that are equally close, the older one stays first.
+    let near_first = |c: &Shared, m: Me, mut all: Vec<usize>, what: &str| -> Res<rhai::Array> {
         c.steps.set(c.steps.get() + all.len() as u64 / 8);
         let w = c.world.borrow();
-        // Of two that are equally close, the older one stays first.
         all.sort_by(|a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
         let many = all.len();
-        Shared::list(all, &format!("around finds {many} things: use a smaller distance"))
+        Shared::list(
+            all,
+            &format!("{what} finds {many} things: use a smaller {}", if what == "around" { "distance" } else { "shape" }),
+        )
+    };
+    let overlaps = move |c: &Shared, m: Me, shape: &str, at: [Dynamic; 3], kind: Option<usize>| -> Res<rhai::Array> {
+        let (shape, at) = (form(shape)?, [coordinate(&at[0])?, coordinate(&at[1])?, coordinate(&at[2])?]);
+        if let Some(k) = kind.map(|k| &c.game.kinds[k]).filter(|k| k.body == Body::None) {
+            return Err(format!("{} has the body \"none\", and nothing overlaps that: use \"trigger\", or around", k.name).into());
+        }
+        near_first(c, m, c.look(1, || c.world.borrow().overlaps(&c.game, &c.shapes, m.0, &shape, at, kind)), "overlaps")
+    };
+    let c = s.clone();
+    e.register_fn("overlaps", move |m: Me, shape: &str, x: Dynamic, y: Dynamic, z: Dynamic| {
+        overlaps(&c, m, shape, [x, y, z], None)
+    });
+    let c = s.clone();
+    e.register_fn("overlaps", move |m: Me, shape: &str, x: Dynamic, y: Dynamic, z: Dynamic, kind: &str| {
+        overlaps(&c, m, shape, [x, y, z], Some(c.kind(kind)?))
+    });
+    let around = move |c: &Shared, m: Me, radius: Dynamic, kind: Option<usize>| -> Res<rhai::Array> {
+        let radius = within("around", &radius, 0.0, 1e6)?;
+        let all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| kind.is_none_or(|k| k == t.kind)));
+        near_first(c, m, all, "around")
     };
     let c = s.clone();
     e.register_fn("around", move |m: Me, radius: Dynamic| around(&c, m, radius, None));
@@ -706,6 +752,18 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("motor", move |m: Me, place: Dynamic, to: &str| motor_to(&c, m, place, to, None));
     let c = s.clone();
     e.register_fn("motor", move |m: Me, place: Dynamic, to: &str, most: Dynamic| motor_to(&c, m, place, to, Some(most)));
+    let limit = |c: &Shared, m: Me, from: Option<Dynamic>, to: Dynamic| -> Res<()> {
+        let to = within("limit", &to, if from.is_some() { -1000.0 } else { 0.0 }, 1000.0)?;
+        let from = from.map(|n| within("limit", &n, -1000.0, to)).transpose()?;
+        if c.world.borrow_mut().limit(m.0, from, to) {
+            return Ok(());
+        }
+        Err("limit(me, -10, 90) is for what was joined with a \"hinge\" or a \"slide\", and limit(me, 3) for a \"ball\", \"rope\" or \"spring\"".into())
+    };
+    let c = s.clone();
+    e.register_fn("limit", move |m: Me, from: Dynamic, to: Dynamic| limit(&c, m, Some(from), to));
+    let c = s.clone();
+    e.register_fn("limit", move |m: Me, to: Dynamic| limit(&c, m, None, to));
     let c = s.clone();
     e.register_fn("joint", move |m: Me| -> Dynamic {
         let Some((other, at, strain)) = c.look(1, || c.world.borrow().held_by(m.0)) else { return Dynamic::UNIT };
@@ -1661,7 +1719,7 @@ pub(crate) fn changes(name: &str) -> bool {
     CALLS.iter().any(|c| c.0 == name)
         && ![
             "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
-            "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint",
+            "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint", "overlaps", "blow",
         ]
         .contains(&name)
 }
@@ -1733,11 +1791,17 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 75] = [
+const CALLS: [(&str, &str, &[Names]); 78] = [
     ("volume", "volume(\"music\", 0.3)", &[Names::Group, Any]),
     ("amount", "amount(\"right\")", &[Control]),
     ("rumble", "rumble(0.5, 0.2)", &[Any, Any, Any]),
-    ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
+    ("sweep", "sweep(me, 0, 0, 2) or sweep(me, 0, 0, 2, \"sphere 1\")", &[Any, Any, Any, Any, Any]),
+    (
+        "overlaps",
+        "overlaps(me, \"box 2 1 2\", x, y, z) or overlaps(me, \"box 2 1 2\", x, y, z, \"bat\")",
+        &[Any, Any, Any, Any, Any, Names::Kind],
+    ),
+    ("blow", "blow(me, other, speed)", &[Any, Any, Any]),
     ("save", "save(\"one\")", &[Any]),
     ("load", "load(\"one\")", &[Any]),
     ("slot", "slot(\"one\")", &[Any]),
@@ -1764,6 +1828,7 @@ const CALLS: [(&str, &str, &[Names]); 75] = [
     ("join", "join(me, other, \"hinge y\", x, y, z)", &[Any, Any, Any, Any, Any, Any]),
     ("cut", "cut(me)", &[Any]),
     ("motor", "motor(me, 90) or motor(me, 45, \"to\") or motor(me, 45, \"to\", 50)", &[Any, Any, Any, Any]),
+    ("limit", "limit(me, -10, 90) or limit(me, 3)", &[Any, Any, Any]),
     ("joint", "joint(me).at", &[Any]),
     ("spin", "spin(me, 0, 90, 0)", &[Any, Any, Any, Any]),
     ("push", "push(me, 0, 30, 0)", &[Any, Any, Any, Any]),
@@ -2184,7 +2249,7 @@ impl<'a> Reading<'a> {
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
         let shorter = [
             "look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "limp",
-            "rumble",
+            "rumble", "sweep", "overlaps", "limit",
         ]
         .contains(&name)
             && given + 1 == args.len()

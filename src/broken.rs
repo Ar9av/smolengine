@@ -429,7 +429,7 @@ impl World {
     }
 
     /// How heavy a thing is for a blow. What does not move is as heavy as can be, but a part of it that can break off is not.
-    fn heavy(&self, game: &Game, i: usize) -> f32 {
+    pub(crate) fn heavy(&self, game: &Game, i: usize) -> f32 {
         let (t, k) = (&self.things[i], &game.kinds[self.things[i].kind]);
         let body = || self.physics.0.bodies.get(t.body?);
         let own = || body().and_then(|b| self.physics.0.colliders.get(*b.colliders().first()?)).map_or(f32::MAX, |c| c.mass());
