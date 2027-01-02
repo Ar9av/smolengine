@@ -171,8 +171,10 @@ struct Brush {
     wide: f32,
     /// How much higher or lower one stroke makes the ground.
     much: f32,
-    /// What is being painted: places seen from the middle of the hills, and how high the ground was at the first.
+    /// What is being painted: places seen from the middle of the hills, which hills these are, and how high the ground was at
+    /// the first.
     stroke: Vec<[f32; 2]>,
+    hills: u32,
     high: f32,
 }
 
@@ -245,7 +247,7 @@ impl Editor {
             back: Vec::new(),
             forth: Vec::new(),
             unwritten: BTreeMap::new(),
-            brush: Brush { on: false, does: 0, wide: 30.0, much: 2.0, stroke: Vec::new(), high: 0.0 },
+            brush: Brush { on: false, does: 0, wide: 30.0, much: 2.0, stroke: Vec::new(), hills: 0, high: 0.0 },
             drag: None,
             kind: 0,
             eye,
@@ -597,10 +599,10 @@ impl Editor {
     pub fn press(&mut self) {
         if self.brush.on {
             self.said.clear();
-            let Some((_, [x, high, z])) = self.ground() else {
+            let Some((hills, [x, high, z])) = self.ground().map(|(t, at)| (t.id, at)) else {
                 return self.say("The brush is for hills, and there are none here".into());
             };
-            (self.brush.stroke, self.brush.high) = (vec![[x, z]], high);
+            (self.brush.stroke, self.brush.hills, self.brush.high) = (vec![[x, z]], hills, high);
             self.moment += 1;
             return;
         }
@@ -826,7 +828,9 @@ impl Editor {
             let p = from + way * land.cast(from, way)?;
             Some([p.x, land.at(p.x, p.z)?, p.z])
         };
-        self.world.things.iter().filter(|t| t.alive).find_map(|t| Some((t, hit(t)?)))
+        // A stroke stays on the hills where it began.
+        let meant = |t: &&Thing| t.alive && (self.brush.stroke.is_empty() || t.id == self.brush.hills);
+        self.world.things.iter().filter(meant).find_map(|t| Some((t, hit(t)?)))
     }
 
     /// The pointer moved while the brush is down.
@@ -868,7 +872,7 @@ impl Editor {
             _ => ", \"much\": 0".to_string(),
         };
         let new = format!("{{ \"through\": [{}], \"wide\": {}{what} }}", places.join(", "), number(self.brush.wide));
-        let Some((t, _)) = self.ground() else { return false };
+        let Some(t) = self.world.find(self.brush.hills).map(|i| &self.world.things[i]) else { return false };
         let (json, level) = (&self.json, &self.game.levels[self.level].0);
         // Of the kind of these hills, or of what grows on them.
         let (hills, plant) = (&self.game.kinds[t.kind].name, &self.game.kinds[self.kind].name);
@@ -1482,6 +1486,15 @@ mod tests {
         e.key("6", true);
         assert!(drag(&mut e), "{}", e.view().lines[0]);
         assert!(trees(&e).len() <= some.len() / 2, "{} of {}", trees(&e).len(), some.len());
+        // A stroke that ends in the sky is still one.
+        e.key("1", true);
+        e.press();
+        e.point((500.0, 300.0), SIZE);
+        let look = std::mem::replace(&mut e.look, [180.0, 60.0]);
+        e.point(middle, SIZE);
+        assert!(e.ground().is_none() && e.release(), "{}", e.view().lines[0]);
+        save(&mut e);
+        e.look = look;
         // Strokes in game.json stay there, and a picture is left alone.
         let inside = json.replace(
             r#""body": "fixed" },

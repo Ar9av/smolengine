@@ -238,7 +238,8 @@ impl App {
             // It could not be written before. The second time it is left behind.
             let mine = self.editor.as_ref().map(|e| e.json().to_string()).unwrap_or_default();
             self.changed(true);
-            if let Some(editor) = self.editor.as_mut().filter(|_| self.files.0 != mine && self.left != mine) {
+            if let Some(editor) = self.editor.as_mut().filter(|e| (self.files.0 != mine || e.differs(&mine)) && self.left != mine)
+            {
                 editor.say(format!("{}. F2 again plays without this change", editor.view().lines[0]));
                 self.left = mine;
                 return;
@@ -768,6 +769,61 @@ mod tests {
         app.look();
         app.toggle_editor();
         assert!(app.editor.is_none() && *disk.borrow() == "{");
+    }
+
+    /// The brush writes a file of its own before game.json names it. When that fails, it says so.
+    #[test]
+    fn a_stroke_is_written_into_its_file() {
+        let json = r#"{ "smolengine": 1, "name": "T", "look": { "camera": [0, 90, 60], "follow": "land" },
+            "kinds": { "land": { "shape": "hills 300 8 300 4", "body": "fixed" } }, "levels": { "a": [{ "kind": "land", "at": [0, 0, 0] }] } }"#;
+        let disk = std::rc::Rc::new(std::cell::RefCell::new(std::collections::BTreeMap::from([(
+            "game.json".to_string(),
+            json.to_string(),
+        )])));
+        let (one, two, three) = (disk.clone(), disk.clone(), disk.clone());
+        let files =
+            std::rc::Rc::new(move |f: &str| one.borrow().get(f).map(|t| t.clone().into_bytes()).ok_or("none".to_string()));
+        let load: Load =
+            Box::new(move || Ok((two.borrow()["game.json"].clone(), String::new(), format!("{}", two.borrow().len()))));
+        let write: Write = Box::new(move |name, text| {
+            three.borrow_mut().insert(name.to_string(), text.to_string());
+            Ok(())
+        });
+        let live = Live::open(json, "", None, files).unwrap();
+        let mut app = App::new(live, Some(load), None, Some(write)).unwrap();
+        let device_id = DeviceId::dummy();
+        let drag = |app: &mut App| {
+            app.editor.as_mut().unwrap().key("B", true);
+            let button = |state| WindowEvent::MouseInput { device_id, state, button: MouseButton::Left };
+            let to = |x: f64| WindowEvent::CursorMoved { device_id, position: (x, 270.0).into() };
+            for e in [to(480.0), button(ElementState::Pressed), to(540.0), button(ElementState::Released)] {
+                app.edit(&e);
+            }
+            app.editor.as_ref().unwrap().view().lines[0].clone()
+        };
+        app.toggle_editor();
+        let said = drag(&mut app);
+        assert!(disk.borrow()["game.json"].contains("levels/land-shape.json"), "{said}");
+        assert!(disk.borrow()["levels/land-shape.json"].contains("through") && app.files.0 == disk.borrow()["game.json"]);
+        // The window sees its own file, and the way back stays.
+        app.looked = Instant::now().checked_sub(LOOK).unwrap();
+        app.look();
+        assert!(app.editor.as_mut().unwrap().key("Z", true));
+        app.changed(true);
+        assert!(disk.borrow()["game.json"] == json && disk.borrow()["levels/land-shape.json"] == "[]\n");
+        app.editor.as_mut().unwrap().key("Shift", true);
+        assert!(app.editor.as_mut().unwrap().key("Z", true));
+        app.changed(true);
+        app.editor.as_mut().unwrap().key("B", false);
+        // Only the file of the strokes cannot be written now: game.json would be as before.
+        app.write = Some(Box::new(|name, _| if name == "game.json" { Ok(()) } else { Err("the disk is full".into()) }));
+        app.toggle_editor();
+        app.toggle_editor();
+        assert!(drag(&mut app).contains("cannot write levels/land-shape.json: the disk is full"));
+        app.toggle_editor();
+        assert!(app.editor.as_ref().unwrap().view().lines[0].contains("F2 again plays without"));
+        app.toggle_editor();
+        assert!(app.editor.is_none());
     }
 
     /// The same events as from a real mouse.

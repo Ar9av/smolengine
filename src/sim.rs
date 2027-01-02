@@ -241,7 +241,7 @@ pub(crate) fn shape(text: &str) -> Option<SharedShape> {
 pub(crate) struct Glide {
     from: [f32; 3],
     to: [f32; 3],
-    start: u32,
+    pub(crate) start: u32,
     ticks: u32,
 }
 
@@ -561,7 +561,7 @@ impl World {
     /// How a level begins, with all places that would come and go.
     pub(crate) fn whole(game: &Game, shapes: &Shapes, level: usize) -> Result<Self, String> {
         let mut w = Self::new(game, shapes, 1, level)?;
-        w.come(game, shapes, true)?;
+        w.come(game, shapes, true, true)?;
         Ok(w)
     }
 
@@ -598,7 +598,7 @@ impl World {
             self.near.spots.push((self.next_id, false, false));
             self.next_id += s.things.len() as u32;
         }
-        self.come(game, shapes, false)?;
+        self.come(game, shapes, true, false)?;
         self.grow(game, shapes)
     }
 
@@ -1454,7 +1454,7 @@ impl World {
             b.extend(format!("{:?}", self.grown.taken).bytes());
         }
         if !self.near.spots.is_empty() {
-            b.extend(format!("{:?}", self.near).bytes());
+            self.near.bytes(self, &mut b);
         }
         if let Some(menu) = self.menu {
             b.extend(format!("{menu:?}").bytes());
@@ -1465,46 +1465,51 @@ impl World {
         for t in self.things.iter() {
             // One thing at a time, because all their texts together can be large.
             b.clear();
-            b.extend(t.id.to_le_bytes());
-            let spin = t.body.and_then(|h| self.physics.0.bodies.get(h)).map_or([0.0; 3], |b| b.angvel().into());
-            for n in t.at.iter().chain(&t.vel).chain([&t.turn]).chain(t.rot.iter().flatten()).chain(&spin) {
-                b.extend(n.to_bits().to_le_bytes());
-            }
-            let jump = (t.stood, t.asked, t.jumped);
-            b.extend(format!("{} {} {:?} {jump:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
-            if let Some(g) = &t.glide {
-                b.extend(format!("{g:?}").bytes());
-            }
-            for p in t.soft.iter().filter_map(|s| self.physics.0.soft_bodies.get(*s)).flat_map(|s| s.particles()) {
-                for n in p.position().to_array().into_iter().chain(p.velocity().to_array()) {
-                    b.extend(n.to_bits().to_le_bytes());
-                }
-            }
-            if t.shot {
-                b.push(1);
-            }
-            if let Some(d) = &t.deed {
-                b.extend(format!("{d:?}").bytes());
-            }
-            if let Some(p) = &t.part {
-                b.extend(format!("{} {}", p.piece.key, p.held).bytes());
-            }
-            if let Some(m) = &t.mood {
-                b.extend(format!("{m:?} {:?}", t.motion.went).bytes());
-            }
-            if let Some(c) = &t.climb {
-                b.extend(format!("{c:?}").bytes());
-            }
-            if let Some(w) = &t.way {
-                b.extend(format!("{} {:?}", w.made, w.points.first()).bytes());
-            }
-            // Rules can read it, so it can change what they do.
-            if let Some(p) = &t.paint {
-                b.extend(format!("{p:?}").bytes());
-            }
+            self.bytes(t, &mut b);
             h = hash_more(h, &b);
         }
         h
+    }
+
+    /// What the hash takes of a thing.
+    pub(crate) fn bytes(&self, t: &Thing, b: &mut Vec<u8>) {
+        b.extend(t.id.to_le_bytes());
+        let spin = t.body.and_then(|h| self.physics.0.bodies.get(h)).map_or([0.0; 3], |b| b.angvel().into());
+        for n in t.at.iter().chain(&t.vel).chain([&t.turn]).chain(t.rot.iter().flatten()).chain(&spin) {
+            b.extend(n.to_bits().to_le_bytes());
+        }
+        let jump = (t.stood, t.asked, t.jumped);
+        b.extend(format!("{} {} {:?} {jump:?} {} {:?}", t.kind, t.grounded, t.ride, t.started, t.fields).bytes());
+        if let Some(g) = &t.glide {
+            b.extend(format!("{g:?}").bytes());
+        }
+        for p in t.soft.iter().filter_map(|s| self.physics.0.soft_bodies.get(*s)).flat_map(|s| s.particles()) {
+            for n in p.position().to_array().into_iter().chain(p.velocity().to_array()) {
+                b.extend(n.to_bits().to_le_bytes());
+            }
+        }
+        if t.shot {
+            b.push(1);
+        }
+        if let Some(d) = &t.deed {
+            b.extend(format!("{d:?}").bytes());
+        }
+        if let Some(p) = &t.part {
+            b.extend(format!("{} {}", p.piece.key, p.held).bytes());
+        }
+        if let Some(m) = &t.mood {
+            b.extend(format!("{m:?} {:?}", t.motion.went).bytes());
+        }
+        if let Some(c) = &t.climb {
+            b.extend(format!("{c:?}").bytes());
+        }
+        if let Some(w) = &t.way {
+            b.extend(format!("{} {:?}", w.made, w.points.first()).bytes());
+        }
+        // Rules can read it, so it can change what they do.
+        if let Some(p) = &t.paint {
+            b.extend(format!("{p:?}").bytes());
+        }
     }
 }
 
@@ -1759,7 +1764,7 @@ impl Sim {
         let mut w = s.world.borrow_mut();
         w.tick += 1;
         w.tidy(&s.game);
-        w.come(&s.game, &s.shapes, false)?;
+        w.come(&s.game, &s.shapes, false, false)?;
         w.grow(&s.game, &s.shapes)?;
         w.things.sweep();
         w.things.rest(|t| t.idle(&s.game.kinds[t.kind]) && !self.rules.has(t.kind, 1));

@@ -76,7 +76,7 @@ fn recorded_plays_end_in_the_same_worlds_everywhere() {
         ("tests/powers", "all", "f24441ed35e8bccd"),
         ("tests/roads", "all", "953a42f8681535f8"),
         ("tests/broken", "all", "4a4b809229eda144"),
-        ("tests/valley", "there-and-back", "919eb12b4b7af708"),
+        ("tests/valley", "there-and-back", "e85675d5e67727d8"),
     ] {
         let load = |file: &str| fs::read(format!("{}/{game}/{file}", env!("CARGO_MANIFEST_DIR"))).map_err(|e| e.to_string());
         let read = |file: &str| String::from_utf8(load(file).unwrap()).unwrap();

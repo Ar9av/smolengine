@@ -5,7 +5,7 @@ use crate::land::{Land, chance};
 use crate::sim::{Shapes, Thing, World};
 use crate::texture::Grey;
 use crate::things::SQUARE;
-use crate::world::{Body, Game, Paint, Place, Value};
+use crate::world::{Body, Game, Paint, Place};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
 use std::sync::Arc;
@@ -224,18 +224,18 @@ pub struct Spot {
 }
 
 /// A thing while its place is not there.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Kept {
-    at: [f32; 3],
-    vel: [f32; 3],
-    turn: f32,
-    rot: Option<[f32; 4]>,
-    paint: Option<Paint>,
-    fields: Vec<Value>,
+    it: Thing,
+    /// What `after`, `effect` and `ready` had for it, as the world has them.
+    later: Vec<(u32, u32, String)>,
+    waits: Vec<((u32, bool, String), Vec<u32>)>,
+    /// When it went: its time stands still until it is back.
+    tick: u32,
 }
 
 /// Which places are there now. Their things keep their numbers, so whoever knows one still does when it is back.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Near {
     /// The number of the first thing of each, whether it is there, and whether it ever was.
     pub spots: Vec<(u32, bool, bool)>,
@@ -245,15 +245,37 @@ pub struct Near {
     stay: Vec<(usize, usize)>,
 }
 
+impl Near {
+    /// Adds all of it to the bytes of a hash, the things as the world adds its own.
+    pub(crate) fn bytes(&self, w: &World, b: &mut Vec<u8>) {
+        b.extend(self.spots.iter().flat_map(|s| [u8::from(s.1), u8::from(s.2)]));
+        b.extend(self.stay.iter().flat_map(|s| [s.0 as u32, s.1 as u32]).flat_map(u32::to_le_bytes));
+        for (id, k) in &*self.kept {
+            b.extend(id.to_le_bytes());
+            let Some(k) = k else { continue };
+            w.bytes(&k.it, b);
+            b.extend(format!("{} {:?}", k.tick, k.later).bytes());
+            for (key, ends) in &k.waits {
+                b.extend(format!("{key:?} {ends:?}").bytes());
+            }
+        }
+    }
+}
+
 impl World {
-    /// Lets places come and go as the players move. `all`: they come from any distance, for who wants to see the whole level.
-    pub(crate) fn come(&mut self, game: &Game, shapes: &Shapes, all: bool) -> Result<(), String> {
+    /// Lets places come and go as the players move. `begins`: the level does, and without a player its middle counts. Later
+    /// nothing changes while there is none, like after a fall, until the next one is there. `all`: they come from any distance,
+    /// for who wants to see the whole level.
+    pub(crate) fn come(&mut self, game: &Game, shapes: &Shapes, begins: bool, all: bool) -> Result<(), String> {
         let spots = &game.spots[self.level];
         if spots.is_empty() {
             return Ok(());
         }
         let mut eyes: Vec<[f32; 3]> = (0..2).filter_map(|p| Some(self.followed(game, p)?.at)).collect();
         if eyes.is_empty() {
+            if !begins {
+                return Ok(());
+            }
             eyes.push([0.0; 3]);
         }
         let near = |x: f32, z: f32, far: f32| all || eyes.iter().any(|e| (e[0] - x).powi(2) + (e[2] - z).powi(2) < far * far);
@@ -273,13 +295,30 @@ impl World {
             };
             let t = &self.things[k];
             // What somebody took along stays with them, and what still happens to a thing happens.
-            if near(t.at[0], t.at[2], out(s)) || t.glide.is_some() || self.busy(t) {
+            if near(t.at[0], t.at[2], out(s)) || self.bound(t) {
                 self.near.stay.push((n, i));
                 continue;
             }
-            let (rot, fields) = (t.rot, t.fields.clone());
-            let kept = Kept { at: t.at, vel: t.vel, turn: t.turn, rot, paint: t.paint, fields };
-            if !t.is_still(&s.things[i]) {
+            // Its body goes with it.
+            let (still, mut it) = (t.is_still(&s.things[i]), t.clone());
+            (it.body, it.soft) = (None, None);
+            let (mut later, mut waits) = (Vec::new(), Vec::new());
+            // ponytail: looks through all timers for each thing that goes, at most 10,000. Sort them by thing if that gets slow.
+            self.later.retain(|l| {
+                if l.1 == id {
+                    later.push(l.clone());
+                }
+                l.1 != id
+            });
+            self.waits.retain(|key, ends| {
+                if key.0 == id {
+                    waits.push((key.clone(), std::mem::take(ends)));
+                }
+                key.0 != id
+            });
+            let changed = !still || !later.is_empty() || !waits.is_empty();
+            let kept = Kept { it, later, waits, tick: self.tick };
+            if changed {
                 Arc::make_mut(&mut self.near.kept).insert(id, Some(kept));
             } else if self.near.kept.contains_key(&id) {
                 Arc::make_mut(&mut self.near.kept).remove(&id);
@@ -294,13 +333,13 @@ impl World {
         Ok(())
     }
 
-    /// Whether something is going on with a thing that needs it to be there.
-    fn busy(&self, t: &Thing) -> bool {
-        let held = |b| self.physics.0.impulse_joints.iter().any(|(_, j)| j.body1() == b || j.body2() == b);
-        t.limp
-            || t.body.is_some_and(held)
-            || self.later.iter().any(|l| l.1 == t.id)
-            || self.waits.range((t.id, false, String::new())..(t.id + 1, false, String::new())).next().is_some()
+    /// Whether a thing is limp, or joined to another one. Then it has to stay.
+    fn bound(&self, t: &Thing) -> bool {
+        let p = &self.physics.0;
+        let joined = |b| p.impulse_joints.iter().any(|(_, j)| j.body1() == b || j.body2() == b);
+        // Cloth that hangs on it, too.
+        let hangs = |b| p.soft_bodies.iter().any(|(_, s)| s.particle_attachments().iter().any(|a| a.body == b));
+        t.limp || self.tied(t) > 0 || t.body.is_some_and(|b| joined(b) || hangs(b))
     }
 
     /// Puts all things of a place where they were when it went, or for the first time where its file says.
@@ -312,13 +351,27 @@ impl World {
         for (id, p) in missing {
             let k = match self.near.kept.get(&id) {
                 Some(None) => continue,
-                Some(Some(k)) => k.clone(),
-                None => Kept { at: p.at, vel: [0.0; 3], turn: p.turn, rot: None, paint: p.paint, fields: p.fields.clone() },
+                k => k.cloned().flatten(),
             };
             self.again = Some(id);
-            let i = self.add(game, shapes, p.kind, k.at, k.turn, k.fields)?;
+            let i = self.add(game, shapes, p.kind, p.at, p.turn, p.fields.clone())?;
             let t = &mut self.things[i];
-            (t.vel, t.rot, t.paint, t.started) = (k.vel, k.rot, k.paint, before);
+            (t.paint, t.started) = (p.paint, before);
+            if let Some(k) = k {
+                let away = self.tick - k.tick;
+                (t.at, t.turn, t.rot, t.vel) = (k.it.at, k.it.turn, k.it.rot, k.it.vel);
+                (t.paint, t.fields, t.glide) = (k.it.paint, k.it.fields, k.it.glide);
+                t.glide.iter_mut().for_each(|g| g.start += away);
+                for mut l in k.later {
+                    l.0 += away;
+                    self.later.push(l);
+                }
+                for (key, mut ends) in k.waits {
+                    ends.iter_mut().for_each(|end| *end += away);
+                    *self.waits.entry(key).or_default() = ends;
+                }
+            }
+            let t = &self.things[i];
             let (pose, body) = (t.pose(), t.body);
             if let Some(body) = body {
                 self.physics.place(body, pose);

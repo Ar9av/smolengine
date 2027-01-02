@@ -428,6 +428,44 @@ fn a_place_comes_and_goes_and_remembers() {
     assert_eq!(sim.world().hash(), end);
 }
 
+/// Somebody whose rules always wait for something goes too, and time stands still for them. Without a player nothing comes or goes.
+#[test]
+fn a_place_goes_with_its_timers_and_waits_for_the_next_player() {
+    let json = r#"{ "smolengine": 1, "name": "T", "controls": { "walk": "W", "die": "X" }, "look": { "follow": "hero" },
+        "kinds": { "hero": { "body": "none" }, "guard": { "body": "none", "fields": { "shots": 0, "turns": 0 } }, "home": { "body": "none" } },
+        "levels": { "l": [ { "kind": "hero", "at": [500, 0, 0] }, { "file": "a.json", "at": [500, 0, 0], "near": 50 }, { "file": "b.json", "near": 50 } ] } }"#;
+    let rules = r#"fn guard_start(g, me) { after(me, 1, "turn"); }
+        fn guard_turn(g, me) { me.turns += 1; after(me, 1, "turn"); }
+        fn guard_tick(g, me) { if ready(me, "shoot", 2) { me.shots += 1; } }
+        fn hero_tick(g, me) { if held("walk") == 1 { me.x = 900.0; } else { me.x = 500.0; } if held("die") == 1 { remove(me); } }"#;
+    let load = |f: &str| {
+        Ok(format!(r#"[{{ "kind": "{}", "at": [0, 0, 0] }}]"#, if f == "a.json" { "guard" } else { "home" }).into_bytes())
+    };
+    let game = Rc::new(Game::open(json, rules, &load).unwrap_or_else(|e| panic!("{e:?}")));
+    let sim = Sim::new(&game, 1, 0).unwrap();
+    let go = |key: &str, ticks: u32| {
+        let keys = Keys { held: vec![key.to_string()], ..Keys::default() };
+        (0..ticks).for_each(|_| sim.step(keys.clone()).unwrap());
+    };
+    let all = |name: &str| {
+        let w = sim.world();
+        let found = w.things.iter().filter(|t| t.alive && game.kinds[t.kind].name == name).map(|t| format!("{:?}", t.fields));
+        found.collect::<Vec<_>>()
+    };
+    go("", 90);
+    let before = all("guard");
+    assert!(before.len() == 1 && before[0].matches("Int(1)").count() == 2, "{before:?}");
+    go("walk", 600);
+    assert!(all("guard").is_empty());
+    // Half a second of each is left.
+    go("", 25);
+    assert_eq!(all("guard"), before);
+    go("", 10);
+    assert!(all("guard")[0].matches("Int(2)").count() == 2, "{:?}", all("guard"));
+    go("die", 60);
+    assert!(all("hero").is_empty() && all("guard").len() == 1 && all("home").is_empty());
+}
+
 /// Hills of this size with strokes, and trees with others.
 fn brushed(wide: u32, shaped: &str, grows: &str) -> Result<Game, String> {
     let json = format!(
