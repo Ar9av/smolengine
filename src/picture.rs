@@ -4,7 +4,7 @@
 use crate::aim::{self, Aim};
 use crate::bounce::Bounce;
 use crate::figure::MOST_KINDS;
-use crate::land::Maps;
+use crate::land::{Land, Maps};
 use crate::mesh;
 use crate::puffs;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
@@ -47,12 +47,17 @@ const MURKY: f32 = 22.0;
 const SPARKS_EACH: u32 = 18;
 /// In a world with hills, or with more things than this, only what is in view is drawn, and what is far away with fewer corners.
 const MANY: usize = 1000;
-/// Half the height on the screen, in parts of it, below which a thing gets its simpler look, and below which it is not drawn.
-const SMALL: f32 = 0.03;
+/// How large a thing is on the screen, as a part of its height, below which it gets each of its simpler looks.
+const SMALL: [f32; 3] = [0.1, 0.045, 0.022];
+/// So many cells along its longest side a model has then, which is about as many as it has pixels, and it gets these looks only
+/// if it has more triangles than this.
+const GRID: [f32; 3] = [48.0, 20.0, 9.0];
+const FINE: usize = 1500;
 /// Up to here trees have sprigs. In shader.wgsl they have shrunk to nothing a little before.
 const LEAFY: f32 = 95.0;
 /// The number of their pattern, there and in `PATTERNS`.
 pub const LEAVES: f32 = 13.0;
+/// The size below which nothing is drawn.
 const TINY: f32 = 0.0008;
 /// How much further the second shadow map reaches than the first.
 const FURTHER: f32 = 8.0;
@@ -277,8 +282,8 @@ pub struct Shapes {
     pub meshes: Vec<Range<u32>>,
     /// Half the width, height and depth of each kind.
     pub half: Vec<Vec3>,
-    /// The mesh of each kind for things that are far away. The same number when there is none.
-    rough: Vec<usize>,
+    /// The mesh of each kind, and those for things that are further away. The same number again when there is none.
+    looks: Vec<[usize; 4]>,
     /// The mesh of each kind's sprigs of leaves, which things have that are near. The number of the kind when there is none.
     leafy: Vec<usize>,
     /// The heights and slopes of all hills.
@@ -319,20 +324,31 @@ impl Shapes {
             s.meshes.push(from..s.indices.len() as u32);
         }
         s.kinds = (0..s.meshes.len()).collect();
-        s.rough = s.kinds.clone();
+        s.looks = s.kinds.iter().map(|i| [*i; 4]).collect();
         s.ground = Maps::new(game.kinds.iter().filter_map(|k| k.land.as_ref()));
         s.leafy = s.kinds.clone();
-        if many(game) {
-            for (i, k) in game.kinds.iter().enumerate().filter(|(_, k)| k.land.is_none()) {
-                if let Some(m) = k.rough().filter(|m| m.indices.len() < s.meshes[i].len()) {
-                    s.rough[i] = s.more(i, &m);
-                }
+        for (i, k) in game.kinds.iter().enumerate().filter(|(_, k)| k.land.is_none()) {
+            let model = k.model.as_ref().filter(|m| k.far.is_none() && m.indices.len() > FINE * 3);
+            let mut last = model.map(|m| (m.clone(), k.figure.as_ref().map_or_else(Vec::new, |f| f.holds.to_vec())));
+            for look in 0..SMALL.len() {
+                let new = match &mut last {
+                    Some((m, holds)) => {
+                        let (new, from) = mesh::merged(m, GRID[look]);
+                        *holds = from.iter().filter_map(|n| holds.get(*n).copied()).collect();
+                        *m = new;
+                        Some((m.clone(), holds.clone()))
+                    }
+                    None => k.rough(look).filter(|_| many(game)).map(|m| (m, Vec::new())),
+                };
+                let before = s.looks[i][look];
+                let fewer = new.filter(|m| m.0.indices.len() * 5 < s.meshes[before].len() * 4);
+                s.looks[i][look + 1] = fewer.map_or(before, |(m, holds)| s.more(i, &m, &holds));
             }
         }
         if game.look.real {
             for (i, k) in game.kinds.iter().enumerate().filter(|(_, k)| k.figure.is_none() && k.soft.is_none()) {
                 if let Some(m) = mesh::leafy(&k.mesh(), LEAVES) {
-                    s.leafy[i] = s.more(i, &m);
+                    s.leafy[i] = s.more(i, &m, &[]);
                 }
             }
         }
@@ -364,9 +380,10 @@ impl Shapes {
     }
 
     /// Adds another look of a kind, and says which mesh it is.
-    fn more(&mut self, i: usize, m: &mesh::Mesh) -> usize {
+    fn more(&mut self, i: usize, m: &mesh::Mesh, holds: &[[u8; 8]]) -> usize {
         let (from, base) = (self.indices.len() as u32, self.corners.len() as u32 / 16);
         self.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
+        self.holds.extend(holds);
         self.holds.resize(self.corners.len() / 16, [0; 8]);
         self.indices.extend(m.indices.iter().map(|i| i + base));
         self.meshes.push(from..self.indices.len() as u32);
@@ -383,9 +400,22 @@ pub fn many(game: &Game) -> bool {
 /// What can be seen: the sides of the view, and the box that throws shadows into it.
 struct Seen {
     eye: Vec3,
+    /// In a small world everything is drawn.
+    all: bool,
     sides: [Vec4; 4],
     /// That box, and the smaller one around the player, and how wide each is.
     suns: [(Mat4, f32); 2],
+    /// For `WAYS` directions around the eye, how steeply one looks up to see over the hills that are at most as far away as each of
+    /// `RINGS` rings. Nothing without hills.
+    over: Vec<f32>,
+}
+
+const WAYS: usize = 256;
+const RINGS: usize = 48;
+
+/// How far away a ring is: each is 15 percent wider than the last.
+fn ring(n: usize) -> f32 {
+    4.0 * 1.15f32.powi(n as i32)
 }
 
 /// Things are drawn in this order, so that each pass draws one part: those that only throw shadows from far away, those in the
@@ -393,18 +423,58 @@ struct Seen {
 const IN_ALL: usize = 2;
 
 impl Seen {
-    fn new(eye: Vec3, view: Mat4, suns: [Mat4; 2]) -> Self {
+    fn new(eye: Vec3, view: Mat4, suns: [Mat4; 2], all: bool) -> Self {
         let suns = suns.map(|s| (s, 1.0 / s.row(0).truncate().length()));
         let side = |s: Vec4| s / s.truncate().length();
         let w = view.row(3);
         let sides = [w + view.row(0), w - view.row(0), w + view.row(1), w - view.row(1)].map(side);
-        Self { eye, sides, suns }
+        Self { eye, all, sides, suns, over: Vec::new() }
+    }
+
+    /// What is behind these hills is not in view then.
+    fn behind(&mut self, land: &Land, at: Vec3) {
+        let eye = self.eye - at;
+        // ponytail: of several hills only the last hides something. Those that are too wide to be stored hide nothing, as their
+        // heights take long to work out.
+        self.over = vec![f32::MIN; WAYS * RINGS];
+        for (way, all) in self.over.as_chunks_mut::<RINGS>().0.iter_mut().enumerate() {
+            let (z, x) = (way as f32 / WAYS as f32 * std::f32::consts::TAU).sin_cos();
+            let mut most = f32::MIN;
+            for (n, to) in all.iter_mut().enumerate() {
+                let far = ring(n);
+                // A little lower, as far away the ground is drawn with fewer corners.
+                let high = land.at(eye.x + x * far, eye.z + z * far).map_or(f32::MIN, |h| h - 0.5 - far * 0.002 - eye.y);
+                most = most.max(high / far);
+                *to = most;
+            }
+        }
+    }
+
+    /// Whether hills hide all of a ball.
+    fn hidden(&self, at: Vec3, radius: f32) -> bool {
+        let way = at - self.eye;
+        let far = way.x.hypot(way.z);
+        let near = far - radius;
+        if self.over.is_empty() || near < ring(1) {
+            return false;
+        }
+        let ring = ((near / ring(0)).ln() / 1.15f32.ln()) as usize;
+        let top = way.y + radius;
+        let steep = top / if top > 0.0 { near } else { far + radius };
+        let parts = WAYS as f32 / std::f32::consts::TAU;
+        let (middle, wide) = (way.z.atan2(way.x) * parts, radius / near * parts);
+        let (from, to) = ((middle - wide).floor() as i32, (middle + wide).ceil() as i32);
+        to - from < WAYS as i32 / 4
+            && (from..=to).all(|n| self.over[n.rem_euclid(WAYS as i32) as usize * RINGS + ring.min(RINGS - 1)] > steep)
     }
 
     /// How large a ball around this is on the screen, as a part of its height, and when to draw it. None: it can neither be seen
     /// nor throw a shadow.
     fn size(&self, at: Vec3, radius: f32) -> Option<(f32, usize)> {
         let size = radius / ((at - self.eye).length() * HALF_VIEW.tan()).max(1e-3);
+        if self.all {
+            return Some((size, IN_ALL));
+        }
         if size <= TINY {
             return None;
         }
@@ -413,6 +483,7 @@ impl Seen {
             let (shade, most) = (sun.transform_point3(at), 1.0 + radius / reach);
             shade.x.abs() < most && shade.y.abs() < most
         });
+        let in_view = in_view && !self.hidden(at, radius);
         let turn = match (in_view, near) {
             (false, false) => 0,
             (false, true) => 1,
@@ -425,7 +496,7 @@ impl Seen {
     /// Whether `size` could find one of some balls of this radius, whose middles are at most `around` away from here.
     fn any(&self, at: Vec3, around: f32, radius: f32) -> bool {
         let near = ((at - self.eye).length() - around).max(1e-3);
-        radius / (near * HALF_VIEW.tan()) > TINY * 0.99 && self.size(at, radius + around).is_some()
+        self.all || radius / (near * HALF_VIEW.tan()) > TINY * 0.99 && self.size(at, radius + around).is_some()
     }
 }
 
@@ -434,6 +505,26 @@ fn divided(from: u32, turns: impl Iterator<Item = usize>) -> [Range<u32>; 3] {
     let mut ends = [from; 6];
     turns.for_each(|t| ends[t + 1..].iter_mut().for_each(|e| *e += 1));
     [(1, 3), (0, 4), (2, 5)].map(|(a, b)| ends[a]..ends[b])
+}
+
+/// Things are drawn roughly from near to far, as the near ones hide others: so many shelves, each a fifth deeper than the last.
+const SHELVES: usize = 64;
+
+fn shelf(far: f32) -> usize {
+    ((far.max(1.0).to_bits() - 1.0f32.to_bits()) >> 21).min(SHELVES as u32 - 1) as usize
+}
+
+/// Puts things in the order of their numbers, which are small, and leaves those with the same number as they are.
+fn shelved<'a>(all: &[(usize, &'a Thing)]) -> Vec<(usize, &'a Thing)> {
+    let mut ends = [0; 5 * SHELVES + 1];
+    all.iter().for_each(|t| ends[t.0 + 1] += 1);
+    (1..ends.len()).for_each(|i| ends[i] += ends[i - 1]);
+    let mut out = all.to_vec();
+    for t in all {
+        out[ends[t.0]] = *t;
+        ends[t.0] += 1;
+    }
+    out
 }
 
 /// One picture of a world.
@@ -491,8 +582,16 @@ impl Picture {
         }
         // Shadows from far away count too, where there are any.
         let far_sun = if globals.look[2] > 0.0 { globals.sun_far } else { globals.sun_view };
-        let seen = many(game)
-            .then(|| Seen::new(eye, view, [far_sun, globals.sun_view].map(|s| Mat4::from_cols_array(&s) * from_middle)));
+        let suns = [far_sun, globals.sun_view].map(|s| Mat4::from_cols_array(&s) * from_middle);
+        let mut seen = Seen::new(eye, view, suns, !many(game));
+        for (i, land) in game.kinds.iter().enumerate().filter_map(|(i, k)| Some((i, k.land.as_ref()?))).filter(|l| !l.1.wide()) {
+            for t in w.alive(i).map(|n| &w.things[n]).filter(|t| t.pose().rotation == Rotation::IDENTITY) {
+                let looks = paint(game, t).looks;
+                if looks[3..5] == [1.0; 2] {
+                    seen.behind(land, t.at.into());
+                }
+            }
+        }
         let shot = w.show.shot(extra.player, now).is_some();
         let me = w.followed(game, extra.player).filter(|_| game.look.view != View::Fixed && edit.is_none() && !shot);
         // What is drawn between the camera and what it follows turns see-through. But who is in a house wants to see it.
@@ -582,12 +681,10 @@ impl Picture {
         };
         let radius = |kind: usize| shapes.half[kind].length() * 1.3;
         let largest = |kind: usize, s: &Square| radius(kind) * s.size.max(game.kinds[kind].paint.looks[3]);
-        let near = w.things.some(game.kinds.len(), |kind, at, around, s| {
-            seen.as_ref().is_none_or(|seen| seen.any(at.into(), around, largest(kind, s)))
-        });
+        let near = w.things.some(game.kinds.len(), |kind, at, around, s| seen.any(at.into(), around, largest(kind, s)));
         for i in (0..game.kinds.len()).filter(|i| !shapes.meshes[*i].is_empty()) {
             let from = things.len() as u32 / 16;
-            if let (Some(land), Some(seen)) = (&game.kinds[i].land, &seen) {
+            if let Some(land) = &game.kinds[i].land {
                 let layer = game.kinds[..i].iter().filter(|k| k.land.is_some()).count();
                 let mut patches = Vec::new();
                 for (t, p) in
@@ -611,37 +708,35 @@ impl Picture {
                 draws.push((i, from..things.len() as u32 / 16));
                 continue;
             }
-            let (mut near_ones, mut small, mut leafy) = (Vec::new(), Vec::new(), Vec::new());
+            // First with its sprigs of leaves, and then one list for each of its looks.
+            let mut looks = [const { Vec::<(usize, &Thing)>::new() }; 5];
+            let [a, b, c, d] = shapes.looks[i];
+            let meshes = [i, a, b, c, d];
             let radius = radius(i);
             for t in (near[i].iter().map(|n| &w.things[*n]))
                 .filter(|t| t.alive && !(game.look.view == View::Eyes && me.is_some_and(|me| me.id == t.id)))
             {
                 let [.., size, opacity, _] = paint(game, t).looks;
                 let size = size * grown(t);
-                let large = seen.as_ref().map_or(Some((1.0, IN_ALL)), |s| s.size(t.at.into(), radius * size));
+                let large = seen.size(t.at.into(), radius * size);
                 if opacity < 1.0 || covers(t) {
                     seen_through.extend(large.map(|_| t));
-                } else if size > 0.0 {
-                    let close = || (Vec3::from(t.at) - eye).length() < LEAFY;
-                    match large {
-                        Some((_, turn)) if shapes.leafy[i] != i && close() => leafy.push((turn, t)),
-                        Some((n, turn)) if n > SMALL || shapes.rough[i] == i => near_ones.push((turn, t)),
-                        Some((_, turn)) => small.push((turn, t)),
-                        None => {}
-                    }
+                } else if let Some((n, turn)) = large.filter(|_| size > 0.0) {
+                    let far = (Vec3::from(t.at) - eye).length();
+                    let simple = meshes[1 + SMALL.iter().filter(|s| n < **s).count()];
+                    let leaves = shapes.leafy[i] != i && far < LEAFY;
+                    let look = if leaves { 0 } else { 1 + meshes[1..].iter().position(|m| *m == simple).unwrap_or(0) };
+                    looks[look].push((turn * SHELVES + shelf(far), t));
                 }
             }
-            // The nearest tree first, as it hides others.
-            leafy.sort_by(|a, b| {
-                (Vec3::from(a.1.at) - eye).length_squared().total_cmp(&(Vec3::from(b.1.at) - eye).length_squared())
-            });
-            for (mesh, mut all, leaves) in [(i, leafy, true), (i, near_ones, false), (shapes.rough[i], small, false)] {
+            for (look, all) in looks.iter().enumerate() {
                 if !all.is_empty() {
-                    all.sort_by_key(|t| t.0);
+                    let (all, mesh) = (shelved(all), meshes[look]);
                     let from = things.len() as u32 / 16;
                     all.iter().for_each(|t| add(&mut things, t.1));
-                    let (which, part) = (from..things.len() as u32 / 16, divided(from, all.iter().map(|t| t.0)));
-                    if leaves {
+                    let turns = all.iter().map(|t| t.0 / SHELVES);
+                    let (which, part) = (from..things.len() as u32 / 16, divided(from, turns));
+                    if look == 0 {
                         // The shadows of far away things are too coarse for them.
                         parts.push([part[0].clone(), 0..0, part[2].clone()]);
                         draws.push((shapes.leafy[i], which.clone()));
@@ -979,7 +1074,7 @@ fn globals(
     let fades = |far: f32, end: f32, over: f32| ((end - far) / (end * over).max(1e-6)).clamp(0.0, 1.0);
     let last = |t: &Thing| (far(t) + 1.0) * (1.0 + 0.25 * ((t.id % 1024) as f32 * 0.618_034).fract());
     if shining.len() > MOST_LIGHTS - LAST_LIGHTS {
-        let sides = Seen::new(eye, view, [Mat4::IDENTITY; 2]).sides;
+        let sides = Seen::new(eye, view, [Mat4::IDENTITY; 2], false).sides;
         shining.retain(|(t, (at, _))| sides.iter().all(|s| s.dot(at.extend(1.0)) > -paint(game, t).looks[1]));
         shining.sort_by(|(a, _), (b, _)| last(a).total_cmp(&last(b)).then(a.id.cmp(&b.id)));
         shining.truncate(MOST_LIGHTS);

@@ -113,8 +113,8 @@ pub struct Kind {
     pub beam: f32,
     /// Rough and metal, and a pattern: 0 is plain, the rest count from the start of `PATTERNS`.
     skin: [f32; 4],
-    /// What is drawn of its parts when it is far away.
-    pub far: Option<Mesh>,
+    /// What is drawn of its parts when it is further away, see `mesh::SIMPLER`.
+    pub far: Option<[Mesh; 3]>,
     /// The same as it is drawn near the camera, when that is finer than what rules and physics know.
     pub fine: Option<Mesh>,
     /// What lies under everything, if its shape is hills.
@@ -166,12 +166,13 @@ impl Kind {
         self.fine.as_ref().map(Cow::Borrowed).or_else(|| rock().map(Cow::Owned)).unwrap_or_else(|| self.mesh())
     }
 
-    /// The same with fewer corners, for a thing that is far away. None: it has no simpler look.
-    pub fn rough(&self) -> Option<Mesh> {
+    /// One of the three looks with fewer corners, for a thing that is further away. None: it has no simpler look.
+    pub fn rough(&self, look: usize) -> Option<Mesh> {
         let round =
             |s: &&String| ["sphere", "capsule", "cylinder", "cone", "dome", "rock", "turned"].iter().any(|r| s.starts_with(r));
-        let shape = || Some(mesh::rough(self.shape.as_ref().filter(round)?).ok()?.skin(self.skin));
-        if self.model.is_some() { self.far.clone() } else { shape().filter(|_| self.soft.is_none()) }
+        let leaves = self.skin[1] == crate::picture::LEAVES;
+        let shape = || Some(mesh::rough(self.shape.as_ref().filter(round)?, mesh::SIMPLER[look], leaves).ok()?.skin(self.skin));
+        if self.model.is_some() { Some(self.far.as_ref()?[look].clone()) } else { shape().filter(|_| self.soft.is_none()) }
     }
 
     /// From its middle down to what it stands on, and half its width and depth there.
@@ -447,6 +448,9 @@ fn piled(kinds: &[Kind], places: &[Place]) -> bool {
 
 /// How much looking for places `scatter` may do in a game.
 const MOST_LOOKING: usize = 200_000_000;
+
+/// Parts as one mesh, usually and near the camera, and then their simpler looks.
+type Parts = ([Mesh; 2], [Mesh; 3]);
 
 /// Collects mistakes instead of stopping at the first one. Each is `file: where: what`.
 pub(crate) struct Reader {
@@ -829,10 +833,10 @@ impl Reader {
     }
 
     /// Many shapes as one, and where its light is: in the first part that glows, and then in the copies of it.
-    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> ([Mesh; 3], Vec<[[f32; 3]; 2]>) {
+    fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> (Parts, Vec<[[f32; 3]; 2]>) {
         const KNOWN: [&str; 11] =
             ["shape", "at", "turn", "color", "glow", "pattern", "texture", "rough", "metal", "copies", "step"];
-        let ([mut all, mut far, mut near], mut lamps) = <([Mesh; 3], Vec<_>)>::default();
+        let ([mut all, mut near], mut far, mut lamps) = <([Mesh; 2], [Mesh; 3], Vec<_>)>::default();
         let list = self.list(at, Some(v));
         let dark = list.iter().any(|v| v.get("glow").is_some_and(|g| g.as_f64() == Some(0.0)));
         for (i, v) in list.iter().enumerate() {
@@ -855,9 +859,11 @@ impl Reader {
                     self.say(&format!("{at}.shape"), "hills are a kind of their own, not a part")
                 }
                 Ok(mesh) => {
-                    let (mesh, rough) = (mesh.skin(skin), mesh::rough(text).unwrap_or_default().skin(skin));
+                    let leaves = skin[1] == crate::picture::LEAVES;
+                    let rough = mesh::SIMPLER.map(|n| mesh::rough(text, n, leaves).unwrap_or_default().skin(skin));
+                    let mesh = mesh.skin(skin);
                     let fine = mesh::fine(text)
-                        .filter(|_| skin[1] != crate::picture::LEAVES)
+                        .filter(|_| !leaves)
                         .map_or_else(|| mesh.clone(), |m| m.skin(skin));
                     let shines = lamps.is_empty() && (glow > 0.0 || (glow < 0.0 && dark));
                     for n in 0..copies {
@@ -865,11 +871,11 @@ impl Reader {
                         lamps.extend((shines && n < MOST_LAMPS).then_some([place, (turn * Vector::Z).into()]));
                         let pose = Pose::from_parts(place.into(), turn);
                         all.add(&mesh, &pose, color);
-                        far.add(&rough, &pose, color);
+                        far.iter_mut().zip(&rough).for_each(|(f, r)| f.add(r, &pose, color));
                         near.add(&fine, &pose, color);
                         // It is said where these are counted. More would only fill the memory.
                         if self.corners + near.vertices.len() > MOST_CORNERS {
-                            return ([all, far, near], lamps);
+                            return (([all, near], far), lamps);
                         }
                     }
                 }
@@ -878,7 +884,7 @@ impl Reader {
         if list.is_empty() {
             self.say(at, "needs at least one part, like { \"shape\": \"box 1 1 1\", \"at\": [0, 1, 0] }");
         }
-        ([all, far, near], lamps)
+        (([all, near], far), lamps)
     }
 
     fn one_of(&mut self, at: &str, what: &str, v: Option<&Json>, known: &[&str]) {
@@ -1346,7 +1352,7 @@ impl Reader {
             }
         }
         if let Some(parts) = v.get("parts") {
-            let ([mesh, rough, near], at_lamps) = self.parts(&format!("{at}.parts"), parts, skin, load);
+            let (([mesh, near], rough), at_lamps) = self.parts(&format!("{at}.parts"), parts, skin, load);
             fine = Some(near).filter(|m| *m != mesh);
             (model, far, lamps) = (Some(mesh), Some(rough), at_lamps);
             if v.get("model").is_some() {

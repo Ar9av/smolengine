@@ -5,6 +5,7 @@ use crate::land;
 use crate::world::unknown;
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::transformation::try_convex_hull;
+use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
 /// Each system has its own sine, and these corners are touched in games that two computers play together.
@@ -12,8 +13,9 @@ fn sin_cos(turn: f32) -> (f32, f32) {
     libm::sincosf(turn)
 }
 
-/// Sides of a round shape, and of one that is far away.
+/// Sides of a round shape, and of one that is further away: three looks, each simpler than the one before.
 const SEGMENTS: usize = 24;
+pub const SIMPLER: [usize; 3] = [12, FEW, 5];
 const FEW: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -220,16 +222,71 @@ pub fn shape(text: &str) -> Result<Mesh, String> {
     round(text, SEGMENTS)
 }
 
-/// The same with fewer corners, for what is far away.
-pub fn rough(text: &str) -> Result<Mesh, String> {
-    round(text, FEW)
+/// The same with fewer corners, for what is far away. In the simplest look nothing faces straight down.
+pub fn rough(text: &str, sides: usize, leaves: bool) -> Result<Mesh, String> {
+    if let Some(m) = (sides > FEW && !leaves).then(|| worn(text, 3)).flatten() {
+        return Ok(m);
+    }
+    let mut m = round(text, sides)?;
+    if sides < FEW {
+        let down = |t: &[u32; 3]| t.iter().all(|i| m.vertices[*i as usize].normal[1] < -0.9);
+        m.indices = m.indices.as_chunks::<3>().0.iter().filter(|t| !down(t)).flatten().copied().collect();
+    }
+    Ok(m)
+}
+
+/// A model with fewer corners, for when it is far away: all in one cell of a grid, which has so many cells along its longest side,
+/// become one. Also which of the old corners each comes from.
+pub fn merged(mesh: &Mesh, cells: f32) -> (Mesh, Vec<usize>) {
+    let far = |f: fn(f32, f32) -> f32, k: usize| mesh.vertices.iter().map(|v| v.at[k]).reduce(f).unwrap_or(0.0);
+    let low = [0, 1, 2].map(|k| far(f32::min, k));
+    let size = [0, 1, 2].map(|k| far(f32::max, k) - low[k]).into_iter().fold(1e-9, f32::max) / cells;
+    // Where each cell has its corner, which is the mean of all in it. Those that face another way, or have another place in the
+    // picture, stay apart, but at the same place.
+    let (mut places, mut known) = (HashMap::<[i32; 3], ([f32; 3], f32)>::new(), HashMap::new());
+    let (mut new, mut from, mut cell) = (Mesh::default(), Vec::new(), Vec::new());
+    let to: Vec<u32> = (mesh.vertices.iter().enumerate())
+        .map(|(i, v)| {
+            let at = [0, 1, 2].map(|k| ((v.at[k] - low[k]) / size) as i32);
+            let sum = places.entry(at).or_default();
+            (sum.0, sum.1) = ([0, 1, 2].map(|k| sum.0[k] + v.at[k]), sum.1 + 1.0);
+            let axis = (0..3).fold(0, |a, k| if v.normal[k].abs() > v.normal[a].abs() { k } else { a });
+            let look = [v.uv[0] * 12.0, v.uv[1] * 12.0, v.skin[1]].map(|n| n.floor() as i32);
+            let n = *known.entry((at, axis, v.normal[axis] < 0.0, look)).or_insert_with(|| {
+                new.vertices.push(Vertex { normal: [0.0; 3], ..*v });
+                (from.push(i), cell.push(at));
+                from.len() as u32 - 1
+            });
+            let normal = &mut new.vertices[n as usize].normal;
+            *normal = [0, 1, 2].map(|k| normal[k] + v.normal[k]);
+            n
+        })
+        .collect();
+    for (v, c) in new.vertices.iter_mut().zip(&cell) {
+        let (sum, many) = places[c];
+        (v.at, v.normal) = (sum.map(|n| n / many), if v.normal == [0.0; 3] { [0.0, 1.0, 0.0] } else { unit(v.normal) });
+    }
+    let mut seen = std::collections::HashSet::new();
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| to[i as usize]);
+        let [x, y, z] = [a, b, c].map(|i| cell[i as usize]);
+        let first = a.min(b).min(c);
+        let turned = if first == a { [a, b, c] } else if first == b { [b, c, a] } else { [c, a, b] };
+        if x != y && y != z && z != x && seen.insert(turned) {
+            new.indices.extend(turned);
+        }
+    }
+    (new, from)
 }
 
 /// A rock as it is drawn: the faces of the other one, worn round and uneven. None for what is not a rock. What touches it, and how
 /// high it stands, comes from `shape`.
 pub fn fine(text: &str) -> Option<Mesh> {
-    /// Squares along each edge of the cube that it is made from.
-    const SQUARES: i32 = 6;
+    worn(text, 6)
+}
+
+/// `squares`: how many there are along each edge of the cube that it is made from.
+fn worn(text: &str, squares: i32) -> Option<Mesh> {
     /// The higher, the sharper are its edges.
     const SHARP: f32 = 30.0;
     let ("rock", size) = parse(text).ok()? else { return None };
@@ -268,16 +325,16 @@ pub fn fine(text: &str) -> Option<Mesh> {
     let mut corner = |c: [i32; 3]| {
         *known.entry(c).or_insert_with(|| {
             // So that the squares in the middle of a side are not much larger than those at its edges.
-            let way = Vector::from(c.map(|n| (n as f32 / SQUARES as f32 * PI / 4.0).tan()));
+            let way = Vector::from(c.map(|n| (n as f32 / squares as f32 * PI / 4.0).tan()));
             at.push(out(way.normalize()));
             at.len() as u32 - 1
         })
     };
-    for (side, [u, v]) in (0..6).flat_map(|s| (0..SQUARES).flat_map(move |u| (0..SQUARES).map(move |v| (s, [u, v])))) {
-        let (axis, far) = (side / 2, if side % 2 == 0 { SQUARES } else { -SQUARES });
+    for (side, [u, v]) in (0..6).flat_map(|s| (0..squares).flat_map(move |u| (0..squares).map(move |v| (s, [u, v])))) {
+        let (axis, far) = (side / 2, if side % 2 == 0 { squares } else { -squares });
         let four = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[a, b]| {
             let mut c = [0; 3];
-            (c[axis], c[(axis + 1) % 3], c[(axis + 2) % 3]) = (far, (u + a) * 2 - SQUARES, (v + b) * 2 - SQUARES);
+            (c[axis], c[(axis + 1) % 3], c[(axis + 2) % 3]) = (far, (u + a) * 2 - squares, (v + b) * 2 - squares);
             corner(c)
         });
         let [a, b, c, d] = if side % 2 == 0 { four } else { [four[0], four[3], four[2], four[1]] };
@@ -343,7 +400,7 @@ fn round(text: &str, sides: usize) -> Result<Mesh, String> {
         }
         "ring" => ring(n[0], n[1], sides),
         "turned" => lathe(sides, &side(n.as_chunks::<2>().0, if sides > FEW { 4 } else { 1 })),
-        "rock" => rock([n[0], n[1], n[2]]),
+        "rock" => rock([n[0], n[1], n[2]], sides.min(8) as u32),
         "hills" => land::patch(),
         "prism" => prism(n[0] as usize, n[1], n[2]),
         "sphere" => lathe(sides, &arc(sides, n[0], 0.0, 0.0, PI)),
@@ -424,8 +481,7 @@ fn prism(sides: usize, radius: f32, height: f32) -> Mesh {
 }
 
 /// A stone with flat faces, as large as its box. Other sizes give another stone, and the same sizes always the same one.
-fn rock(size: [f32; 3]) -> Mesh {
-    const SIDES: u32 = 8;
+fn rock(size: [f32; 3], sides: u32) -> Mesh {
     let by = |i: u32| {
         let bytes: Vec<u8> = i.to_le_bytes().into_iter().chain(size.iter().flat_map(|n| n.to_le_bytes())).collect();
         (crate::sim::hash(&bytes) >> 24 & 0xffff) as f32 / 65535.0
@@ -438,12 +494,12 @@ fn rock(size: [f32; 3]) -> Mesh {
         .map(|(r, (high, wide, uneven))| {
             let corner = |s: u32| {
                 let i = r as u32 * 100 + s * 3;
-                let (sin, cos) = sin_cos((s as f32 + 0.7 * (by(i) - 0.5)) / SIDES as f32 * TAU);
+                let (sin, cos) = sin_cos((s as f32 + 0.7 * (by(i) - 0.5)) / sides as f32 * TAU);
                 // The faces at both ends are flat, so their corners are all as far out.
                 let far = wide * if *uneven > 0.0 { 0.84 + 0.32 * by(i + 1) } else { 1.0 };
                 [sin * far + lean[0] * high * 0.7, high + uneven * (by(i + 2) - 0.5), cos * far + lean[1] * high * 0.7]
             };
-            (0..SIDES).map(corner).collect()
+            (0..sides).map(corner).collect()
         })
         .collect();
     for i in 0..3 {
@@ -604,7 +660,6 @@ mod tests {
             assert!(leaves.vertices.iter().all(|v| own.contains(&v.uv[0].abs())), "{text}");
         }
     }
-    use std::collections::HashMap;
 
     fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
