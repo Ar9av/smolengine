@@ -771,8 +771,8 @@ fn shown(start: vec3f, way: vec3f, rough: f32) -> vec4f {
   let edge = (select(vec2f(-1.0), vec2f(1.0), run > vec2f(0.0)) - first.xy) / select(run, vec2f(1e-9), run == vec2f(0.0));
   let end = clamp(min(edge.x, edge.y), 0.0, 1.0);
   var before = 0.0;
-  // So many steps that hardly anything fits between two: what is found by chance shows as dots.
-  let many = i32(clamp(length(run * 0.5 * size) * end / 2.5, 8.0, 64.0));
+  // None is moved by chance, which would show as dots. 64 find thinner things, but a harbor then takes a third longer.
+  let many = i32(clamp(length(run * 0.5 * size) * end / 2.5, 8.0, 16.0));
   for (var i = 1; i <= many; i++) {
     let part = f32(i) / f32(many);
     // Small steps first: what stands on a mirror must touch its picture.
