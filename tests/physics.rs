@@ -564,9 +564,10 @@ fn cars_have_two_to_eight_wheels() {
         }
         run(&s, "", 200);
         let r = s.world().things[1].rot.unwrap();
-        // How far its side leans from level, and that it took the turn.
+        // How far its side leans from level, which a motorbike does into the bend, and that it took the turn.
+        let leans = 2.0 * (r[0] * r[1] + r[2] * r[3]);
         assert!(
-            (2.0 * (r[0] * r[1] + r[2] * r[3])).abs() < 0.2 && at(&s, 1)[0].abs() > 2.0,
+            if wheels == 2 { (-0.6..-0.1).contains(&leans) } else { leans.abs() < 0.2 } && at(&s, 1)[0].abs() > 2.0,
             "{wheels} wheels: {r:?} {:?}",
             at(&s, 1)
         );
@@ -574,5 +575,27 @@ fn cars_have_two_to_eight_wheels() {
     for axles in ["[]", "[3]", "[-1, -1, -1, -1]", r#"["a"]"#, "3", "[2]", "[-1e300]"] {
         let said = of("0.9", &format!(r#", "axles": {axles}"#)).err().unwrap_or_default().join("");
         assert!(said.contains("axles: must be 1 to 3 numbers"), "{axles}: {said}");
+    }
+}
+
+/// One as short as a real motorbike, on full gas and when it rolls out.
+#[test]
+fn a_short_motorbike_goes_where_it_is_steered() {
+    let bike = r#""bike": { "shape": "box .4 .7 1.8", "body": "dynamic", "wheels": { "kind": "tire", "at": [0, -0.3, 0.7] } }"#;
+    for (gas, ticks) in [(1, 360), (0, 200)] {
+        let rule = format!(
+            "fn bike_tick(g, me) {{ drive(me, if tick() < 60 {{ 1 }} else {{ {gas} }}, if tick() > 60 {{ 0.5 }} else {{ 0 }}); print(me.turn); }}"
+        );
+        let s = open(bike, r#"{ "kind": "bike", "at": [0, 1, 0] }"#, &rule).unwrap();
+        run(&s, "", ticks);
+        let turns: Vec<f32> = said(&s).into_iter().map(|a| a.1.parse().unwrap()).collect();
+        let steps: Vec<f32> = turns.windows(2).map(|t| (t[1] - t[0] + 540.0).rem_euclid(360.0) - 180.0).collect();
+        let (all, most) = (steps.iter().sum::<f32>(), steps.iter().fold(0.0_f32, |m, s| m.max(s.abs())));
+        assert!(all > 20.0 && most < 3.0 && steps.iter().all(|s| *s > -0.2), "gas {gas}: {all} in all, {most} at once");
+        let t = &s.world().things[1];
+        let speed = t.vel[0].hypot(t.vel[2]);
+        let r = t.rot.unwrap();
+        let upright = 1.0 - 2.0 * (r[0] * r[0] + r[2] * r[2]);
+        assert!(upright > 0.8 && (gas == 0 || speed > 6.0), "gas {gas}: upright {upright}, speed {speed}");
     }
 }

@@ -107,8 +107,8 @@ impl World {
         }
         let id = self.things[i].id;
         if !falls {
-            self.get_up(i, shape.compute_local_aabb().extents().y);
-            return Ok(false);
+            let high = shape.compute_local_aabb().extents().y;
+            return Ok(!self.get_up(i, high, k.layer));
         }
         self.limps.retain(|l| l.id != id);
         if self.limps() >= MOST {
@@ -156,16 +156,22 @@ impl World {
     }
 
     /// It stands on what is under its hips. Walking then brings it out of walls that are too close.
-    fn get_up(&mut self, i: usize, high: f32) {
+    /// False when something above is too low for that, and then it goes on lying there.
+    fn get_up(&mut self, i: usize, high: f32, layer: InteractionGroups) -> bool {
         let lay = self.lies(i).map(|l| l.0).unwrap_or_default();
         let t = &mut self.things[i];
-        let Some(limp) = self.limps.iter_mut().find(|l| l.id == t.id) else { return };
+        let Some(limp) = self.limps.iter_mut().find(|l| l.id == t.id) else { return true };
         let physics = &mut self.physics.0;
         if let Some(hips) = limp.bodies.first().and_then(|b| physics.bodies.get(*b)) {
             let solid = |_: ColliderHandle, c: &Collider| c.user_data & PARTS == 0;
-            let filter = QueryFilter::default().exclude_sensors().predicate(&solid);
+            let filter = QueryFilter::default().exclude_sensors().groups(layer).predicate(&solid);
             let down = Ray::new(hips.translation(), -Vector::Y);
-            if let Some((_, far)) = physics.cast_ray(&down, high, true, filter) {
+            let floor = physics.cast_ray(&down, high, true, filter).map(|hit| hit.1);
+            let up = Ray::new(down.origin, Vector::Y);
+            if physics.cast_ray(&up, high - floor.unwrap_or(0.0), true, filter).is_some() {
+                return false;
+            }
+            if let Some(far) = floor {
                 t.at[1] = down.origin.y - far + high / 2.0 + 0.01;
             }
         }
@@ -178,6 +184,19 @@ impl World {
             b.set_enabled(true);
             b.set_position(t.pose(), true);
         }
+        true
+    }
+
+    /// What a limp thing is for rays and for touch: all its parts as they lie, seen from its hips.
+    pub(crate) fn limbs_of(&self, i: usize) -> Option<(Pose, SharedShape)> {
+        let t = &self.things[i];
+        let limp = self.limps.iter().find(|l| t.limp && l.id == t.id)?;
+        let all = limp.bodies.iter().filter_map(|b| self.physics.0.bodies.get(*b));
+        let all: Vec<_> =
+            all.filter_map(|b| Some((*b.position(), self.physics.0.colliders.get(*b.colliders().first()?)?))).collect();
+        let hips = all.first()?.0;
+        let part = |(pose, c): &(Pose, &Collider)| (hips.inverse() * *pose, c.shared_shape().clone());
+        Some((hips, SharedShape::compound(all.iter().map(part).collect())))
     }
 
     /// After each physics step: a limp thing is where it would stand, over its hips.

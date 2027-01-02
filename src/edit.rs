@@ -718,14 +718,25 @@ impl Editor {
     }
 
     fn copy(&mut self) -> bool {
-        let Some(i) = self.chosen else { return false };
-        let Some(thing) = self.written().get(i).map(|t| self.json[t.clone()].to_string()) else { return false };
-        let whole = 0..thing.len();
-        // Beside the old one, seen from the front.
-        let beside = self.thing(i).at[0] + (self.sizes[self.thing(i).kind].x * 2.0).clamp(0.5, 10.0);
-        let first = member(&thing, &whole, "at").and_then(|at| parts(&thing, &at).into_iter().next());
-        let Some((_, x, _)) = first else { return false };
-        self.insert(Some(i), &with(&thing, &x, &number(beside)))
+        let (every, mut json) = (self.every(), self.json.clone());
+        for i in every.iter().rev() {
+            let Some(all) = level(&json, &self.game.levels[self.level].0) else { return false };
+            let Some(&n) = single(&json, &all.1).get(*i) else { return false };
+            let thing = json[all.1[n].clone()].to_string();
+            // Beside the old one, seen from the front.
+            let beside = self.thing(*i).at[0] + (self.sizes[self.thing(*i).kind].x * 2.0).clamp(0.5, 10.0);
+            let first = member(&thing, &(0..thing.len()), "at").and_then(|at| parts(&thing, &at).into_iter().next());
+            let Some((_, x, _)) = first else { return false };
+            json = insert(&json, &all, Some(n), &with(&thing, &x, &number(beside)));
+        }
+        if !self.change(json) {
+            return false;
+        }
+        // Each new one stands after its old one.
+        let mut new = every.iter().enumerate().map(|(k, i)| k + i + 1);
+        self.select(new.next());
+        self.more = new.collect();
+        true
     }
 
     fn delete(&mut self) -> bool {
@@ -1003,7 +1014,14 @@ mod tests {
         assert_eq!((e.every(), e.view().chosen.len()), (vec![1, 2], 2));
         assert!(set(&mut e, "size 1.5"));
         assert_eq!(e.json(), game.replace(one, &format!(r#"{one}, "size": 1.5"#)).replace(other, r#"[3, 0.5, 0], "size": 1.5"#));
-        assert!(e.key("Z", true) && e.key("Right", true) && e.key("R", true));
+        // Copies of both, which are chosen then.
+        assert!(e.key("Z", true));
+        e.more = vec![1];
+        assert!(e.key("C", true) && e.every() == [2, 4] && e.json().matches("\"hat\", \"at\"").count() == 4, "{}", e.json());
+        assert!(e.key("Z", true) && e.json() == game);
+        e.select(Some(1));
+        e.more = vec![2];
+        assert!(e.key("Right", true) && e.key("R", true));
         assert!(
             e.json().contains(r#"[-2.9, 0.5, 0], "turn": 15"#) && e.json().contains(r#"[3.1, 0.5, 0], "size": 2, "turn": 15"#)
         );

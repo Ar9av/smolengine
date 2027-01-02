@@ -71,13 +71,17 @@ const MOST_MOVES: usize = 60;
 
 /// Every movement of a `.glb` file as one picture: a field for each, with its name and five figures, from its beginning to its end.
 /// It is the film of a small game in which these five do the same, one a little later than the other.
-pub fn movements(model: &[u8]) -> Result<(Vec<u8>, String), Vec<String>> {
+/// With `clips`, it is the movements of that file on the model.
+pub fn movements(model: &[u8], clips: Option<&[u8]>) -> Result<(Vec<u8>, String), Vec<String>> {
     let fail = |e: String| vec![e];
-    let names = model::read(model).map_err(fail)?.bones.map_or_else(Vec::new, |b| b.names());
+    let names = model::read(clips.unwrap_or(model)).map_err(fail)?.bones.map_or_else(Vec::new, |b| b.names());
     let shown = &names[..names.len().min(MOST_MOVES)];
     let moves: serde_json::Map<String, Json> =
         shown.iter().enumerate().map(|(i, n)| (format!("m{i}"), json!({ "move": n, "whole": true }))).collect();
     let mut kind = json!({ "shape": "box 1.4 2 1.4", "body": "none", "model": "a.glb", "fields": { "late": 0 } });
+    if clips.is_some() {
+        kind["clips"] = "b.glb".into();
+    }
     if !moves.is_empty() {
         kind["moves"] = moves.into();
     }
@@ -92,7 +96,10 @@ pub fn movements(model: &[u8]) -> Result<(Vec<u8>, String), Vec<String>> {
         "look": { "follow": "eye", "camera": [0, 0.7, 6.3], "sky": "#aebfd0" }, "levels": { "all": things },
         "kinds": { "one": kind, "eye": { "body": "none" }, "floor": { "shape": "box 60 1 60", "body": "fixed", "color": "#8a8f98" } },
     });
-    let open = |rules: &str| Game::open(&game.to_string(), rules, &|_| Ok(model.to_vec())).map(Rc::new);
+    let open = |rules: &str| {
+        Game::open(&game.to_string(), rules, &|path| Ok(if path == "b.glb" { clips.unwrap_or(model) } else { model }.to_vec()))
+            .map(Rc::new)
+    };
     let all = open("")?;
     let long = |i: usize| {
         let figure = all.kinds.iter().find_map(|k| k.figure.as_ref())?;

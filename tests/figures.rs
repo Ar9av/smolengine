@@ -5,7 +5,7 @@ use serde_json::json;
 use smolengine::figure::{Figure, Motion};
 use smolengine::picture::{Extra, Picture, Shapes};
 use smolengine::play::Keys;
-use smolengine::sim::Sim;
+use smolengine::sim::{Sim, What};
 use smolengine::world::Game;
 use std::rc::Rc;
 
@@ -21,7 +21,7 @@ const HEAD: usize = 15;
 fn open(moves: &str, more: &str, rules: &str) -> Result<Game, Vec<String>> {
     let json = format!(
         r##"{{ "smolengine": 1, "name": "T", "gravity": 20, "controls": {{ "ahead": "W" }},
-        "kinds": {{ "walker": {{ "shape": "capsule .3 1.8", "model": "a.glb", "moves": {{ {moves} }}, "body": "character" {more} }},
+        "kinds": {{ "roof": {{ "shape": "box 9 1 9", "body": "fixed" }}, "eye": {{ "body": "none" }}, "walker": {{ "shape": "capsule .3 1.8", "model": "a.glb", "moves": {{ {moves} }}, "body": "character" {more} }},
             "thing": {{ "shape": "box .1 .8 .1", "body": "none" }},
             "step": {{ "shape": "box 3 1 .5", "body": "fixed" }}, "ramp": {{ "shape": "wedge 3 1 4", "body": "fixed" }}, "floor": {{ "shape": "box 40 1 40", "body": "fixed" }} }},
         "levels": {{ "a": [{{ "kind": "floor", "at": [0, -0.5, 0] }}, {{ "kind": "walker", "at": [0, 0.91, 0] }}] }} }}"##
@@ -508,4 +508,38 @@ fn who_is_limp_still_goes_through_what_it_passes() {
     let passes = r#", "passes": ["step"]"#;
     assert!(apart(falls(passes, wall), falls(passes, "")) < 0.01);
     assert!(apart(falls("", wall), falls("", "")) > 0.1, "others bump into it");
+}
+
+/// Rays meet who lies there and not who stood there, and nobody gets up where there is no room.
+#[test]
+fn who_is_limp_is_met_where_the_body_lies() {
+    let rules = r#"fn walker_tick(g, me) {
+        if tick() == 1 { limp(me); }
+        if tick() == 200 {
+            let n = 0;
+            for z in -12..13 {
+                let high = create("eye", me.x - 3, 1.4, me.z + z * 0.1);
+                if probe(high, 6, 0, 0) != () { n += 100; }
+                remove(high);
+                // Between its legs is nothing.
+                let met = 0;
+                for x in -4..5 {
+                    let over = create("eye", me.x + x * 0.1, 2.5, me.z + z * 0.1);
+                    if probe(over, 0, -2.45, 0) != () { met = 1; }
+                    remove(over);
+                }
+                n += met;
+            }
+            print(n);
+            create("roof", me.x, 1.6, me.z);
+        }
+        if tick() == 210 { print(limp(me, false)); remove(nearest(me, "roof")); }
+        if tick() == 212 { print(limp(me, false)); }
+    }"#;
+    let sim = played("", rules, 220).unwrap();
+    let events = sim.shared.events.borrow();
+    let said: Vec<&str> =
+        events.iter().filter_map(|e| if let What::Print(t) = &e.what { Some(t.as_str()) } else { None }).collect();
+    assert!((12..=25).contains(&said[0].parse::<i32>().unwrap()), "{said:?}");
+    assert_eq!(said[1..], ["true", "false"]);
 }

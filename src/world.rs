@@ -399,8 +399,32 @@ const MOST_FLOW: f32 = 30.0;
 const LAND: f32 = 12.0;
 /// The pattern of the first texture, as in shader.wgsl.
 pub(crate) const TEXTURES: f32 = 100.0;
-const NAMED_KEYS: [&str; 13] =
-    ["Space", "Enter", "Tab", "Escape", "Shift", "Control", "Alt", "Left", "Right", "Up", "Down", "Mouse", "MouseRight"];
+const NAMED_KEYS: [&str; 24] = [
+    "Space",
+    "Enter",
+    "Tab",
+    "Escape",
+    "Shift",
+    "Control",
+    "Alt",
+    "Left",
+    "Right",
+    "Up",
+    "Down",
+    "Mouse",
+    "MouseRight",
+    "PadA",
+    "PadB",
+    "PadX",
+    "PadY",
+    "PadL1",
+    "PadR1",
+    "PadL2",
+    "PadR2",
+    "PadL3",
+    "PadR3",
+    "PadSelect",
+];
 
 impl Game {
     pub fn parse(json: &str, rules: &str) -> Result<Self, Vec<String>> {
@@ -766,7 +790,7 @@ impl Reader {
     fn model(&mut self, at: &str, path: &str, load: Load) -> Option<model::Model> {
         let read = model::read(&self.file(at, path, load)?);
         let empty = |m: &model::Model| m.mesh.indices.is_empty();
-        let none = "there is nothing to draw in it; a file with movements for another model belongs into \"clips\"";
+        let none = "there is nothing to draw in it; a file with movements for another model belongs into \"clips\", and `smolengine look figure.glb this.glb out.png` shows them on that model";
         let read = read.and_then(|m| if empty(&m) { Err(none.into()) } else { Ok(m) });
         let mut model = read.map_err(|e| self.say(at, format!("{path}: {e}"))).ok()?;
         let mut places = Vec::new();
@@ -1164,6 +1188,8 @@ impl Reader {
                     None => {}
                 }
                 waves.insert(text.to_string(), bytes.unwrap_or_default());
+            } else if [".ogg", ".mp3", ".flac", ".m4a"].iter().any(|e| text.to_lowercase().ends_with(e)) {
+                self.say(&at, format!("{text}: only .wav files can be read, so save it as one, for example with ffmpeg"));
             } else if !text.is_empty() {
                 match audio::sound(text, 1000, loops) {
                     Ok(sound) => seconds += sound.len() as f32 / 1000.0,
@@ -1337,6 +1363,7 @@ impl Reader {
             });
             let text = match v.get("text") {
                 None if bar.is_some() || picture.is_some() => "",
+                Some(t) if picture.is_some() && t == "" => "",
                 text => self.text(&format!("{at}.text"), text),
             };
             // What stands for a value of the list is no field.

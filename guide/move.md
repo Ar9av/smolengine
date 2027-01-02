@@ -84,7 +84,7 @@ fn bullet_touch(g, me, other) {
 - `shoot(thing, 30)` sends a new thing there, straight and at that speed. Give a bullet the body `trigger`: then it neither falls nor pushes.
 - `aimed()` is the thing that is pointed at, or `()`. `spot()` is the place: `let p = spot(); create("tower", p.x, 0, p.z);`
 - The keys of the mouse are `Mouse` and `MouseRight`. On a phone a finger does both: it points and presses.
-- In the browser a gamepad works in every game: the left stick and the cross are the four ways, A is what `Space` does, the right trigger what `Mouse` does, and X, Y, B and the other buttons at the top are the next controls in the order of their names, up to 8 in all. The right stick turns who looks with `"view": "eyes"` or `"behind"`, Start pauses, and A starts again after the end. It cannot point at places for a camera that stands still, and only the first player has one. The window on the Mac knows no gamepad.
+- In the browser a gamepad works in every game: the left stick and the cross are the four ways, A is what `Space` does, the right trigger what `Mouse` does, and X, Y, B and the other buttons at the top are the next controls in the order of their names, up to 11 in all. A game can say it itself: `"roll": ["R", "PadB"]`, with `PadA`, `PadB`, `PadX`, `PadY`, `PadL1`, `PadR1`, `PadL2`, `PadR2`, `PadL3`, `PadR3` and `PadSelect`. The right stick turns who looks with `"view": "eyes"` or `"behind"`, Start pauses, and A starts again after the end. It cannot point at places for a camera that stands still, and only the first player has one. The window on the Mac knows no gamepad.
 - With `"view": "eyes"` or `"behind"` in `look`, the mouse turns the player and a cross marks the middle. So `aim(me)` and `ahead(me, 5)` are all that a first-person game needs; do not turn it with keys too.
 - In plays, `aim ghost` points at the nearest ghost and stays on it, `aim 3,0,-5` at a place: `aim ghost; tap fire; wait 30`. `find` points at things by itself.
 
@@ -116,7 +116,7 @@ fn door_touch(g, me, other) { g.x = 0.0; g.reached = "cave"; level("cave"); }
 ```
 
 - A slot holds those fields and nothing else: where things are and what was broken goes into fields too, as above. `load` is false when there is no such slot, and fields that the slot does not have stay as they are.
-- Up to 8 slots. They are kept together with the saved fields, in 16 KB for all; `save` is false when that is too little. Fields that grow after that can fill it as well, and then nothing new is kept when the game is closed, so leave room.
+- Up to 8 slots, and `forget("one")` empties one. They are kept together with the saved fields, in 16 KB for all; `save` is false when that is too little or when all 8 are taken. Fields that grow after that can fill it as well: then nothing new is kept, and the game says so in red, so leave room.
 - Numbers, texts, true or false, lists and maps can be saved, up to 16 KB. Things cannot.
 - Plays, `find` and links begin with nothing saved, so they give the same result for everybody. To test a later day, a play can have `"saved": { "coins": 40 }`.
 - It stays on the player's own computer: in the browser for each page, or in the folder for programs' data, under the `name` of the game. `smolengine run <folder> --fresh` forgets it.
@@ -197,7 +197,7 @@ fn snake_hit(g, me, other, speed) { if other.kind == "player" { effect(other, "p
 ```
 
 - `ready(me, "dash", 2)` is true once, and then again when 2 seconds have gone by. Ask it last, after `pressed(...) &&`, as it begins the wait. `cooldown(me, "dash")` is how many seconds are left of that, or 0.
-- `effect(me, "slow", 3)` begins an effect, or makes the same one last 3 seconds from now, so it may be said on every tick. `left(me, "slow")` is how many seconds are left, or 0. `effect(me, "slow", 0)` ends it.
+- `effect(me, "slow", 3)` begins an effect, or makes the same one last 3 seconds from now, unless more than that is left of it, so it may be said on every tick. `left(me, "slow")` is how many seconds are left, or 0. `effect(me, "slow", 0)` ends it.
 - With a fourth number effects add up: `effect(other, "poison", 4, 3)` is one more poison of 4 seconds, up to 3 at once (100 at most). Each ends by itself; `stacks(me, "poison")` counts them, and `left` tells of the last one.
 - An effect does nothing by itself: rules ask for it, as above. To show it, copy it into a game field: `{ "bar": "dash", "of": 2 }`. What must happen when it ends goes into a rule for `after`.
 - They end with the thing and with the level. Waits and effects have names of their own, so a dash can be both.

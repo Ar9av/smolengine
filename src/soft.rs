@@ -342,6 +342,9 @@ impl World {
     /// What others touch of a thing, and where: its shape, or for a soft one how it is bent now.
     pub(crate) fn outside(&self, shapes: &Shapes, i: usize) -> Option<(Pose, SharedShape)> {
         let t = &self.things[i];
+        if t.limp {
+            return self.limbs_of(i);
+        }
         if t.soft.is_none() {
             return Some((t.pose(), shapes[t.kind].clone()?));
         }

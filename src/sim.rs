@@ -778,6 +778,7 @@ impl World {
         self.tick += 1;
         self.later.iter_mut().for_each(|l| l.0 += 1);
         self.limps.iter_mut().for_each(|l| l.since += 1);
+        self.waits.values_mut().flatten().for_each(|end| *end += 1);
         for t in self.things.awake_mut() {
             t.glide.iter_mut().for_each(|g| g.start += 1);
             t.deed.iter_mut().for_each(|d| d.0 += 1);
@@ -1173,7 +1174,7 @@ impl World {
             let tile = || tile.filter(|_| k.land.is_some()).map(|c| (*c.position(), c.shared_shape().clone()));
             let (pose, shape) = self.outside(shapes, i).or_else(tile)?;
             let soft = t.soft.is_some();
-            let moved = if soft || k.land.is_some() { Vector::ZERO } else { pose.translation - Vector::from(was(i)) };
+            let moved = if soft || t.limp || k.land.is_some() { Vector::ZERO } else { pose.translation - Vector::from(was(i)) };
             let area = shape.compute_swept_aabb(&start(&pose, moved), &pose).loosened(TOUCH);
             Some(Solid { i, pose, moved, shape, area, wants: wants(t.kind), body: k.body, land: k.land.is_some(), soft })
         };

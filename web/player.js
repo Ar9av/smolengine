@@ -562,7 +562,9 @@ function listen({ controls, aims, turns }) {
 // ---- A gamepad
 
 // Its buttons by their numbers, those that are easy to reach first. 0 is A, or the cross.
-const EASY = [0, 2, 3, 1, 7, 6, 5, 4], STICK = 0.4;
+const EASY = [0, 2, 3, 1, 7, 6, 5, 4, 10, 11, 8], STICK = 0.4;
+// Keys with which a game says itself what a button does.
+const PAD = { PadA: 0, PadB: 1, PadX: 2, PadY: 3, PadL1: 4, PadR1: 5, PadL2: 6, PadR2: 7, PadSelect: 8, PadL3: 10, PadR3: 11 };
 let does = {}, held = new Set(), old = new Set(), stale = new Set(), mode;
 
 /** Which key each part of a gamepad stands for: the ways, A for what Space does, the right trigger for the mouse, and then the rest. */
@@ -573,11 +575,12 @@ function hold(ways, controls, menus) {
   let rest = [...other.filter((c) => !late(c)), ...other.filter(late)];
   does = { ...ways };
   const put = (found, button) => {
-    if (!found || button === undefined) return;
+    if (!found || !free.includes(button)) return;
     does[button] = found[1][0];
     free.splice(free.indexOf(button), 1);
     rest = rest.filter((c) => c !== found);
   };
+  for (const c of [...rest]) put(c, PAD[c[1].find((k) => k in PAD)]);
   put(rest.find(([, keys]) => keys.includes('Space')), 0);
   put(rest.find(([, keys]) => keys.includes('Mouse')), 7);
   for (const c of [...rest]) put(c, free[0]);

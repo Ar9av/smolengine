@@ -1195,6 +1195,8 @@ pub fn choices(game: &Game, w: &World) -> Vec<usize> {
 struct Line<'a> {
     hud: &'a Hud,
     text: String,
+    /// How many of its list are not there, because the screen is too small for them.
+    more: usize,
     from: f32,
     at: [f32; 4],
 }
@@ -1213,9 +1215,23 @@ fn places<'a>(game: &'a Game, w: &World, size: (u32, u32), caption: bool) -> Vec
             let (picture, tall) = hud.picture.as_ref().map_or((0.0, 0.0), |p| (p.0.wide * p.1 * d + gap, (p.1 + 4.0) * d));
             let long = flat.width(&text) + 2.0 * (PAD + spare(hud, size)) * d + hud.bar.map_or(0.0, |_| BAR * d + gap);
             let high = if hud.button.is_some() { (BUTTON + 2.0 * spare(hud, size)) * d } else { BOX * d };
-            Line { hud, text, from: (PAD + spare(hud, size)) * d, at: [0.0, 0.0, long + picture, high.max(tall)] }
+            Line { hud, text, more: 0, from: (PAD + spare(hud, size)) * d, at: [0.0, 0.0, long + picture, high.max(tall)] }
         })
         .collect();
+    // A list that is too long for the screen ends with how many more there are, so that it pushes nothing else out.
+    while let Some(last) = {
+        let same = |i: &usize, j: &usize| std::ptr::eq(all[*i].hud, all[*j].hud);
+        let room = |at: &str| all.iter().filter(|l| l.hud.at == at).map(|l| l.at[3] + 2.0 * d).sum::<f32>() + 20.0 * d <= floor;
+        // The longest gives first, and keeps one line.
+        let long = |i: &usize| (0..all.len()).filter(|j| same(i, j)).count();
+        let lists = (0..all.len()).filter(|i| all[*i].hud.each.is_some() && long(i) > 1 && !room(&all[*i].hud.at));
+        lists.max_by_key(|i| (long(i), *i))
+    } {
+        let more = all.remove(last).more + 1;
+        let (text, before) = (format!("... {} more", more + 1), &mut all[last - 1]);
+        before.at[2] += flat.width(&text) - flat.width(&before.text);
+        (before.text, before.more) = (text, more);
+    }
     // The buttons of a menu are all as wide.
     let widest = all.iter().filter(|l| l.hud.menu.is_some()).map(|l| l.at[2]).fold(0.0, f32::max);
     for l in all.iter_mut().filter(|l| l.hud.menu.is_some()) {
@@ -1507,6 +1523,23 @@ mod tests {
         let [x, y, z] = [0, 1, 2].map(|k| (at[k] * each).floor() as i32 as usize & (CELL[k] - 1));
         let [low, high, many, _] = all[x + y * 32 + z * 256].map(usize::from);
         (0..many).map(|n| all[low + high * 256 + n / 4][n % 4].into()).collect()
+    }
+
+    #[test]
+    fn a_long_list_pushes_no_button_off_the_screen() {
+        let json = r#"{ "smolengine": 1, "name": "T", "controls": { "leave": "Q" }, "game": { "all": [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19] },
+            "kinds": { "one": { "body": "none" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] },
+            "hud": [{ "text": "Bag", "menu": "bag" }, { "text": "n{each}", "each": "all", "menu": "bag" }, { "text": "Leave", "button": "leave", "menu": "bag" }] }"#;
+        let game = Rc::new(Game::parse(json, r#"fn one_start(g, me) { menu("bag", true); }"#).unwrap());
+        let s = Sim::new(&game, 1, 0).unwrap();
+        s.step(Keys::default()).unwrap();
+        for (size, some) in [((1280, 720), true), ((400, 300), true), ((1280, 4000), false)] {
+            let all = places(&game, &s.world(), size, false);
+            let (first, last) = (&all[0], &all[all.len() - 1]);
+            assert!(first.at[1] > 0.0 && last.at[1] + last.at[3] < size.1 as f32 && last.text == "Leave", "{size:?}");
+            let more = &all[all.len() - 2];
+            assert_eq!(more.text, if some { format!("... {} more", 20 - (all.len() - 3)) } else { "n19".into() });
+        }
     }
 
     #[test]

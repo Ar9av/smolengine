@@ -109,6 +109,14 @@ impl World {
             let many = w.places.len() as f32;
             for (n, wheel) in car.drive.wheels_mut().iter_mut().enumerate() {
                 wheel.engine_force = pull * mass / many;
+                // The library takes the turning weight of the body twice here (`iaj.gdot(iaj)`), so small and light ones would slide
+                // like on ice. This takes one of them back.
+                let (middle, hit) = (b.center_of_mass(), wheel.raycast_info());
+                let arm = (hit.contact_point_ws - middle).cross(wheel.axle());
+                let heavy = b.mass_properties().effective_world_inv_inertia * arm;
+                let light = b.mass_properties().local_mprops.inv_mass;
+                let wrong = (light + heavy.length_squared()) / (light + arm.dot(heavy)).max(1e-9);
+                wheel.side_friction_stiffness = if hit.is_in_contact { wrong.clamp(1.0, 50.0) } else { 1.0 };
                 wheel.brake = if pull == 0.0 { brake * mass * DT / many } else { 0.0 };
                 if w.places[n][2] == w.places[0][2] {
                     wheel.steering += (steer * most - wheel.steering).clamp(-0.06, 0.06);
@@ -117,15 +125,24 @@ impl World {
             let own = QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(game.kinds[kind].layer);
             let (ask, bodies) = (p.narrow_phase.query_dispatcher(), &mut p.bodies);
             car.drive.update_vehicle(DT, p.broad_phase.as_query_pipeline_mut(ask, bodies, &mut p.colliders, own));
+            let on_ground = car.drive.wheels().iter().filter(|w| w.raycast_info().is_in_contact).count();
             if w.places[0][0] == 0.0 {
-                // Who rides it keeps it upright.
+                // Who rides it keeps it upright and leans into bends, and turns it as its front wheel says, as far as the tires hold.
+                // Left to its two wheels alone, one as short as a motorbike would spin.
                 let b = &mut p.bodies[body];
-                let (ahead, side) = (*b.rotation() * Vector::Z, *b.rotation() * Vector::X);
-                let roll = ahead * (-10.0 * side.y - b.angvel().dot(ahead));
-                b.set_angvel(b.angvel() + roll, true);
+                let [side, up, ahead] = [Vector::X, Vector::Y, Vector::Z].map(|way| *b.rotation() * way);
+                let ends = w.places.iter().map(|p| p[2]);
+                let long = ends.clone().fold(f32::MIN, f32::max) - ends.fold(f32::MAX, f32::min);
+                let holds = 1.2 * w.grip * gravity / speed.abs().max(1.0);
+                let turns = (speed * car.drive.wheels()[0].steering / long.max(0.1)).clamp(-holds, holds);
+                let lean = (speed * turns / gravity.max(1.0)).clamp(-0.5, 0.5);
+                let mut turn = ahead * (-10.0 * (lean + side.y) - b.angvel().dot(ahead));
+                if on_ground > 0 {
+                    turn += up * (turns - b.angvel().dot(up));
+                }
+                b.set_angvel(b.angvel() + turn, true);
             }
             // Parked: brakes only see the speed that gravity already gave it, so a car would creep down every slope.
-            let on_ground = car.drive.wheels().iter().filter(|w| w.raycast_info().is_in_contact).count();
             if gas == 0.0 && speed.abs() < 0.5 && on_ground > 1 {
                 let b = &mut p.bodies[body];
                 let ahead = *b.rotation() * Vector::Z;

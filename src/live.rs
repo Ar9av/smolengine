@@ -61,6 +61,8 @@ pub struct Live {
     kept: String,
     /// The last value of every field that was ever saved here, also of those that game.json does not name now.
     once: String,
+    /// There is more than can be kept.
+    full: bool,
     /// This is the game of another computer, which keeps what is reached.
     pub lent: bool,
     /// Counts everything that could change the picture.
@@ -106,6 +108,7 @@ impl Live {
             muted: false,
             kept: String::new(),
             once: String::new(),
+            full: false,
             lent: false,
             moment: 0,
             files,
@@ -231,7 +234,16 @@ impl Live {
 
     /// What is wrong, in red over the game.
     pub fn alarm(&self) -> String {
-        if self.silent() { format!("waiting for the other computer; {ALONE}") } else { self.mistake.clone() }
+        if self.silent() {
+            format!("waiting for the other computer; {ALONE}")
+        } else if self.full && self.mistake.is_empty() {
+            format!(
+                "progress is not kept any more: the fields in \"saved\" and the slots have more than {} bytes",
+                saved::LONGEST
+            )
+        } else {
+            self.mistake.clone()
+        }
     }
 
     /// Stops the time until a key goes down. Two computers cannot, because the other one plays on.
@@ -439,7 +451,11 @@ impl Live {
             return None;
         }
         let now = self.now_saved();
-        (now != self.kept && now.len() <= saved::LONGEST).then(|| {
+        let full = now.len() > saved::LONGEST;
+        if full != std::mem::replace(&mut self.full, full) {
+            self.moment += 1;
+        }
+        (now != self.kept && !full).then(|| {
             self.kept.clone_from(&now);
             now
         })
@@ -613,7 +629,7 @@ mod tests {
             "kinds": { "one": { "body": "none" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] },
             "hud": [{ "text": "{each}!", "each": "stuff", "at": "top" }, { "text": "Shop", "menu": "shop" },
                 { "text": "Buy", "button": "buy", "menu": "shop" }, { "text": "Leave", "button": "leave", "menu": "shop" }, { "text": "x", "menu": "other" }] }"#;
-        let rules = r#"fn one_start(g, me) { after(me, 0.1, "ring"); } fn one_ring(g, me) { g.late += 1; }
+        let rules = r#"fn one_start(g, me) { after(me, 0.1, "ring"); effect(me, "slow", 0.1); } fn one_ring(g, me) { g.late += 1; }
             fn one_tick(g, me) { g.count += 1; if pressed("open") { menu("shop", true); } if pressed("leave") { menu(""); } if pressed("buy") { g.stuff.push(menu()); } }"#;
         let mut l = Live::new(json, rules, None).unwrap();
         let tap = |l: &mut Live, key: &str| {
@@ -632,6 +648,8 @@ mod tests {
         }
         assert_eq!(numbers(&l), (62, "2".into(), "0".into()), "time goes on, and nothing else, also not what is due later");
         assert_ne!(l.sim.world().hash(), hash);
+        let left = l.sim.rules.question(r#"left(one, "slow") > 0.03 && left(one, "slow") < 0.1"#).unwrap();
+        assert!(l.sim.rules.is_true(&left).unwrap(), "effects wait too");
         // The light begins at the first button, and goes around.
         for (key, light, bag) in
             [("Enter", 0, 1), ("Down", 1, 1), ("S", 0, 1), ("Up", 1, 1), ("W", 0, 1), ("Space", 0, 2), ("B", 0, 3)]

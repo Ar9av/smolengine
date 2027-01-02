@@ -1073,6 +1073,8 @@ fn engine(s: &Rc<Shared>) -> Engine {
         true
     });
     let c = s.clone();
+    e.register_fn("forget", move |name: &str| c.world.borrow_mut().slots.remove(name).is_some());
+    let c = s.clone();
     e.register_fn("slot", move |name: &str| {
         let Some(values) = slot(&c, name) else { return Dynamic::UNIT };
         let field = |i: &usize| (c.game.fields[*i].0.as_str().into(), to_script(&values[*i], &c.world.borrow()));
@@ -1544,11 +1546,12 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 65] = [
+const CALLS: [(&str, &str, &[Names]); 66] = [
     ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
     ("save", "save(\"one\")", &[Any]),
     ("load", "load(\"one\")", &[Any]),
     ("slot", "slot(\"one\")", &[Any]),
+    ("forget", "forget(\"one\")", &[Any]),
     ("ready", "ready(me, \"dash\", 2)", &[Any, Any, Any]),
     ("cooldown", "cooldown(me, \"dash\")", &[Any, Names::Wait("ready")]),
     ("effect", "effect(me, \"slow\", 3) or effect(me, \"poison\", 3, 5)", &[Any, Any, Any, Any]),
@@ -1956,7 +1959,7 @@ impl<'a> Reading<'a> {
             }
             return;
         }
-        if matches!(name, "save" | "load" | "slot") && self.game.saved.is_empty() {
+        if matches!(name, "save" | "load" | "slot" | "forget") && self.game.saved.is_empty() {
             self.out.push(line(
                 at,
                 format!("{name}() is for the fields that \"saved\" in game.json names, like \"saved\": [\"coins\"]"),

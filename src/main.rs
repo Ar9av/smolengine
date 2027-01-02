@@ -72,6 +72,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
                              play with each value and compare; more than one tries all combinations
 
   smolengine look <file.glb> out.png      every movement in a model as one picture, each with its name
+  smolengine look <file.glb> <clips.glb> out.png   the movements of another file on it
 
   smolengine find <folder> \"score == 1\" \"won\"
                                           find keys that make these true in turn, in up to 90 s
@@ -480,7 +481,7 @@ fn filmed(_: &Rc<Game>, _: &Play, _: &Report, _: &Film) -> Result<(Vec<u8>, Vec<
 }
 
 #[cfg(target_env = "musl")]
-fn movements(_: &[u8]) -> Result<(Vec<u8>, String), Vec<String>> {
+fn movements(_: &[u8], _: Option<&[u8]>) -> Result<(Vec<u8>, String), Vec<String>> {
     Err(vec!["this build has no graphics".into()])
 }
 
@@ -672,10 +673,14 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
         }
         Some("play") => run_plays(&args[1..], out),
         Some("look") => {
-            let [model, to] = &args[1..] else {
-                return Err(vec!["write: smolengine look <file.glb> out.png".into()]);
+            let (model, to, clips) = match &args[1..] {
+                [model, to] => (model, to, None),
+                [model, clips, to] => (model, to, Some(clips)),
+                _ => return Err(vec!["write: smolengine look <file.glb> [<file with clips.glb>] out.png".into()]),
             };
-            let (png, said) = movements(&bytes(Path::new(model)).map_err(|e| vec![format!("{model}: {e}")])?)
+            let read = |path: &String| bytes(Path::new(path)).map_err(|e| vec![format!("{path}: {e}")]);
+            let clips = clips.map(read).transpose()?;
+            let (png, said) = movements(&read(model)?, clips.as_deref())
                 .map_err(|all| all.into_iter().map(|e| format!("{model}: {e}")).collect::<Vec<_>>())?;
             fs::write(to, png).map_err(|e| vec![format!("cannot write {to}: {e}")])?;
             say!(out, "{said}{to} shows them, each from its beginning to its end");

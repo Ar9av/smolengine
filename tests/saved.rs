@@ -198,7 +198,10 @@ fn slots_keep_more_than_one_game() {
         let said = s.and_then(|s| s.step(Default::default()).map(|()| s.world().game[3].to_string())).unwrap_or_else(|e| e);
         assert!(said.contains(says), "`{rule}`: \"{said}\", not \"{says}\"");
     };
-    says(r#"for i in 0..9 { save(`${i}`); }"#, "already 8 slots: 0, 1, 2");
+    says(
+        r#"let n = 0; for i in 0..9 { if save(`${i}`) { n += 1; } } g.name = `${n} ${forget("x")} ${forget("3")} ${slot("3") == ()} ${save("8")}`;"#,
+        "8 false true true true",
+    );
     says(r#"save("");"#, "1 to 40 letters");
     says(r#"save();"#, "write save(\"one\")");
     // What does not fit is not kept, and what was there stays.
@@ -208,6 +211,16 @@ fn slots_keep_more_than_one_game() {
         g.name = `${n} ${slot("7") == ()} ${again} ${slot("0").coins} ${slot("6").name.len()}`;"#,
         "8 false false 7 640",
     );
+    // Who plays is told when nothing is kept any more, and when it is again.
+    let grows = r#"fn one_tick(g, me) { let t = ""; for i in 0..700 { t += "0123456789"; } g.name = t; if tick() == 0 { save("one"); } if held("add") > 0 { g.name += t.sub_string(0, 2900); } }"#;
+    let mut l = Live::new(&json, grows, None).unwrap();
+    l.load("");
+    for (down, told) in [(true, true), (false, false)] {
+        l.key("A", down);
+        l.advance(TICK);
+        drop(l.saved());
+        assert_eq!(l.alarm().contains("not kept any more"), told, "{}", l.alarm());
+    }
     let bare = json.replace(r#""saved": ["coins", "time", "name", "done", "open"],"#, "");
     let said = Game::parse(&bare, rules).map(Rc::new).map_err(|e| e.join("\n"));
     let said = said.and_then(|g| smolengine::sim::Sim::new(&g, 1, 0).map(|_| ()).map_err(|e| e.join("\n"))).unwrap_err();

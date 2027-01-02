@@ -525,7 +525,7 @@ fn smoke_is_soft_where_it_meets_a_wall() {
 #[test]
 fn a_model_is_shown_with_all_its_movements() {
     let model = include_bytes!("../games/stroll/assets/figure.glb").to_vec();
-    let (png, said) = match movements(&model) {
+    let (png, said) = match movements(&model, None) {
         Err(e) if e[0].contains("graphics") => return eprintln!("skipped: {e:?}"),
         other => other.unwrap(),
     };
@@ -550,8 +550,8 @@ fn a_model_is_shown_with_all_its_movements() {
     let mut odd = model.clone();
     let name = odd.windows(6).position(|w| w == b"\"Wave\"").unwrap();
     odd[name + 1..name + 5].copy_from_slice(br#"W\"e"#);
-    assert!(movements(&odd).unwrap().1.contains("We, 1.8 s"));
-    assert!(movements(b"nothing").unwrap_err()[0].contains(".glb"));
+    assert!(movements(&odd, None).unwrap().1.contains("We, 1.8 s"));
+    assert!(movements(b"nothing", None).unwrap_err()[0].contains(".glb"));
 }
 
 /// Each of them lights its own part of a wall, in its own color.

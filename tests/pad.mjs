@@ -2,7 +2,7 @@
 import { deepStrictEqual as same } from 'node:assert';
 import { readFileSync } from 'node:fs';
 
-const code = readFileSync('web/player.js', 'utf8').match(/\/\/ ---- A gamepad\n[^]*?(?=\n\/\/ ---- )/)[0];
+const code = readFileSync(new URL('../web/player.js', import.meta.url), 'utf8').match(/\/\/ ---- A gamepad\n[^]*?(?=\n\/\/ ---- )/)[0];
 let pad, state = 0, said = [];
 const say = (name) => (...all) => { said.push([name, ...all].join(' ')); };
 const engine = { state: () => state, pause: say('pause'), again: say('again'), steer: (...n) => say('steer')(...n.map(Math.round)) };
@@ -15,6 +15,15 @@ const now = (buttons = [], axes = [0, 0, 0, 0]) => {
   gamepad(0.1);
   return said.join(', ');
 };
+
+// The game says what B and the left trigger do, and the others get what is left, up to eleven.
+const many = 'abcdefghi'.split('').map((c) => [c, [c.toUpperCase()]]);
+hold({}, [...many, ['roll', ['R', 'PadB']], ['zoom', ['PadL2']]], []);
+now();
+same(now([1]), '+ R');
+same(now([6]), '- R, + PadL2');
+same(now([0, 2, 3, 7, 5, 4, 10, 11, 8]), `- PadL2, ${[...'ABCFEDGHI'].map((c) => `+ ${c}`).sort().join(', ')}`);
+now();
 
 // The ways are controls too, and up is the same as A here.
 hold({ up: 'Space', left: 'A' }, [['left', ['A']], ['up', ['Space', 'Up', 'W']], ['use', ['E']]], []);

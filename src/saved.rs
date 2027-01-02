@@ -52,7 +52,7 @@ pub fn save(game: &Game, values: &[Value], slots: &mut Slots, name: &str) -> Res
         return Err(format!("the name of a slot has 1 to {LONGEST_NAME} letters, like save(\"one\")"));
     }
     if slots.len() >= MOST_SLOTS && !slots.contains_key(name) {
-        return Err(format!("there are already {MOST_SLOTS} slots: {}", slots.keys().cloned().collect::<Vec<_>>().join(", ")));
+        return Ok(false);
     }
     let before = slots.insert(name.into(), text(game, values));
     let fits = all(game, values, slots).len() <= LONGEST;
