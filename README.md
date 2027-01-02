@@ -147,7 +147,7 @@ A game has 16.7 ms for each tick and its picture.
 
 The last column is from the day before, when the player was smaller and surfaces had no relief. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time: those within about a kilometer, drawn up to 900 units away. A thick forest close to the camera costs the most: 11.8 ms and 400 MB in [tests/forest](tests/forest).
 
-A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 0.13 MB of it for a game that uses few of them. The [own figure](games/stroll/figure.py) of this repository has 162 KB, with twelve movements and five faces.
+A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 0.13 MB of it for a game that uses 8 of them. The [own figure](games/stroll/figure.py) of this repository has 162 KB, with twelve movements and five faces.
 
 Light that bounces and mirrors together add about 3 ms to each picture of the pier. The light also takes about 0.13 s at the start of each level.
 
@@ -162,7 +162,7 @@ The six pictures of the last column (Poly Haven, not in this repository) have 28
 | A monster with three pictures of 2048 x 2048 | 23,775 | 2.22 MB | 1.94 MB | **0.56 MB** |
 | A telephone with a small picture | 26,648 | 1.23 MB | 0.67 MB | **0.15 MB** |
 
-Triangles are written as the edges that they share with those before them, as in [Edgebreaker](https://faculty.cc.gatech.edu/~jarek/papers/EdgeBreaker.pdf) and in the open format [EXT_meshopt_compression](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Vendor/EXT_meshopt_compression/README.md), so other programs can unpack them too. Corners keep 15 bits for the size of a mesh, and movements only the keys that they need. In the figure of this repository no hand or foot is more than 3 mm off in the three movements tested, [measured where it is seen](https://nfrechette.github.io/2016/11/01/anim_compression_accuracy/) and not at each joint.
+Triangles are written as the edges that they share with those before them, as in [Edgebreaker](https://faculty.cc.gatech.edu/~jarek/papers/EdgeBreaker.pdf) and in the open format [EXT_meshopt_compression](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Vendor/EXT_meshopt_compression/README.md), so the engine also reads models that other programs packed that way. What an export writes is for its player only: all that the game does not use is cut out. Corners keep 15 bits for the size of a mesh, and movements only the keys that they need. In a figure of 1.8 m with 65 bones nothing on a bone is more than 3.4 mm off in any of its 45 movements, [measured where it is seen](https://nfrechette.github.io/2016/11/01/anim_compression_accuracy/) and not at each joint.
 
 **Against three.js**, which many agents know by heart. In [tests/cost](tests/cost) a first game costs an agent about as much with both (1.05 times the tokens), and so does a change (0.90 times). In a later test two agents on each side built the same new game, the three.js side inside a website with a lot of ready-made game code:
 
