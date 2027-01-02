@@ -752,7 +752,7 @@ fn foggy(way: vec3f) -> f32 {
 }
 
 // What a mirror shows: follows the way through the picture of this moment. w: how sure it is, 0 when the way leaves the picture.
-fn shown(start: vec3f, way: vec3f, rough: f32) -> vec4f {
+fn shown(start: vec3f, way: vec3f, rough: f32, most: f32) -> vec4f {
   // How far something is from the eye, from its depth.
   let z = vec3f(g.view[0].z, g.view[1].z, g.view[2].z);
   let w = vec3f(g.view[0].w, g.view[1].w, g.view[2].w);
@@ -771,8 +771,8 @@ fn shown(start: vec3f, way: vec3f, rough: f32) -> vec4f {
   let edge = (select(vec2f(-1.0), vec2f(1.0), run > vec2f(0.0)) - first.xy) / select(run, vec2f(1e-9), run == vec2f(0.0));
   let end = clamp(min(edge.x, edge.y), 0.0, 1.0);
   var before = 0.0;
-  // None is moved by chance, which would show as dots. 64 find thinner things, but a harbor then takes a third longer.
-  let many = i32(clamp(length(run * 0.5 * size) * end / 2.5, 8.0, 16.0));
+  // None is moved by chance, which would show as dots.
+  let many = i32(clamp(length(run * 0.5 * size) * end / 2.5, 8.0, most));
   for (var i = 1; i <= many; i++) {
     let part = f32(i) / f32(many);
     // Small steps first: what stands on a mirror must touch its picture.
@@ -1019,7 +1019,9 @@ fn leaf(in: Lit) -> vec2f {
     // Where a mirror hardly shows, the long way through the picture is not worth it.
     let worth = smoothstep(0.04, 0.08, max(mirror.r, max(mirror.g, mirror.b)) * (1.0 - rough)) * smoothstep(0.45, 0.3, rough);
     if (worth > 0.0) {
-      let close = shown(in.world + plain * 0.004 * length(to_eye), out, rough);
+      // Few steps cut pieces off what stands on a flat floor. Waves hide that, and a harbor would take a third longer with more.
+      let most = select(16.0, 48.0, dot(n, plain) > 0.99999);
+      let close = shown(in.world + plain * 0.004 * length(to_eye), out, rough, most);
       mirrored = mix(mirrored, close.rgb, close.a * worth);
     }
   }
