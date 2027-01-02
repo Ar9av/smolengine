@@ -274,7 +274,8 @@ fn cut(game: &Game, of: usize, many: usize, at: Vector, seed: u64) -> Vec<Piece>
         if !share.is_finite() || share < 1e-7 {
             continue;
         }
-        let bytes: Vec<u8> = planes.iter().flatten().flat_map(|n| n.to_bits().to_le_bytes()).chain(of.to_le_bytes()).collect();
+        let bytes: Vec<u8> =
+            planes.iter().flatten().flat_map(|n| n.to_bits().to_le_bytes()).chain((of as u32).to_le_bytes()).collect();
         let edges = |axis: usize| low[axis] < area.mins[axis] + 1e-3 || high[axis] > area.maxs[axis] - 1e-3;
         let size = area.extents();
         let thin = (0..3).min_by(|a, b| size[*a].total_cmp(&size[*b])).unwrap_or(0);
