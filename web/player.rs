@@ -165,7 +165,9 @@ pub extern "C" fn start(seed: u32) -> bool {
         Ok((live, together)) => {
             let g = &live.game;
             let buttons: Vec<_> = g.hud.iter().filter_map(|h| h.button).map(|b| &g.controls[b].0).collect();
-            let text = serde_json::json!({ "name": g.name, "controls": g.controls, "buttons": buttons, "together": together,
+            let menus: Vec<_> =
+                g.hud.iter().filter(|h| h.menu.is_some()).filter_map(|h| Some(&g.controls[h.button?].0)).collect();
+            let text = serde_json::json!({ "name": g.name, "controls": g.controls, "buttons": buttons, "menus": menus, "together": together,
                 "aims": g.aims, "turns": g.look.view != View::Fixed })
             .to_string();
             let sounds = audio::load(g, RATE);

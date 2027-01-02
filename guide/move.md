@@ -82,6 +82,7 @@ fn bullet_touch(g, me, other) {
 - `shoot(thing, 30)` sends a new thing there, straight and at that speed. Give a bullet the body `trigger`: then it neither falls nor pushes.
 - `aimed()` is the thing that is pointed at, or `()`. `spot()` is the place: `let p = spot(); create("tower", p.x, 0, p.z);`
 - The keys of the mouse are `Mouse` and `MouseRight`. On a phone a finger does both: it points and presses.
+- In the browser a gamepad works in every game: the left stick and the cross are the four ways, A is what `Space` does, the right trigger what `Mouse` does, and X, Y, B and the other buttons at the top are the next controls in the order of their names, up to 8 in all. The right stick turns who looks with `"view": "eyes"` or `"behind"`, Start pauses, and A starts again after the end. It cannot point at places for a camera that stands still, and only the first player has one. The window on the Mac knows no gamepad.
 - With `"view": "eyes"` or `"behind"` in `look`, the mouse turns the player and a cross marks the middle. So `aim(me)` and `ahead(me, 5)` are all that a first-person game needs; do not turn it with keys too.
 - In plays, `aim ghost` points at the nearest ghost and stays on it, `aim 3,0,-5` at a place: `aim ghost; tap fire; wait 30`. `find` points at things by itself.
 

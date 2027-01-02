@@ -1,0 +1,51 @@
+// Plays with a gamepad that is not there, through the code of the web page that reads one. node tests/pad.mjs
+import { deepStrictEqual as same } from 'node:assert';
+import { readFileSync } from 'node:fs';
+
+const code = readFileSync('web/player.js', 'utf8').match(/\/\/ ---- A gamepad\n[^]*?(?=\n\/\/ ---- )/)[0];
+let pad, state = 0, said = [];
+const say = (name) => (...all) => { said.push([name, ...all].join(' ')); };
+const engine = { state: () => state, pause: say('pause'), again: say('again'), steer: (...n) => say('steer')(...n.map(Math.round)) };
+const { hold, gamepad } = new Function('engine', 'key', 'document', 'navigator', `${code}; return { hold, gamepad };`)(
+  engine, (name, down) => say(down ? '+' : '-')(name), { hasFocus: () => true }, { getGamepads: () => [null, pad] });
+/** What happens when these buttons are down and the sticks are there. */
+const now = (buttons = [], axes = [0, 0, 0, 0]) => {
+  pad = { connected: true, axes, buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: buttons.includes(i) })) };
+  said = [];
+  gamepad(0.1);
+  return said.join(', ');
+};
+
+hold({ left: 'A', right: 'D' }, [['buy', ['B']], ['fire', ['Mouse']], ['hop', ['W', 'Space']], ['use', ['E']]], ['buy']);
+same(now(), '');
+same(now([0], [0.9, 0]), '+ D, + W');
+same(now([0], [0.9, 0]), '', 'a key that stays down is said once');
+same(now([15, 7, 2]), '- W, + E, + Mouse');
+same(now([3], [0, 1]), '- D, - E, - Mouse, + B');
+same(now([9]), 'pause, - B');
+same(now([9], [0, 0, 1, 0]), '', 'only some games turn');
+state = 16;
+same(now([], [0.1, 0.1, 1, -0.5]), 'steer 20 5');
+// A menu opens while A is down.
+same(now([0]), '+ W');
+state = 64;
+same(now([0]), '- W');
+same(now([0, 13]), '+ Down');
+same(now(), '- Down');
+same(now([0]), '+ Enter');
+state = 0;
+same(now([0]), '- Enter', 'who presses the last button does not hop');
+same(now(), '');
+same(now([0]), '+ W');
+state = 4;
+same(now([0]), '- W');
+now();
+same(now([0]), 'again');
+state = 0;
+now();
+now([0]);
+pad = undefined;
+said = [];
+gamepad(0.1);
+same(said, ['- W'], 'a gamepad that is gone lets go');
+console.log('ok: a gamepad plays, turns, pauses, chooses and starts again');
