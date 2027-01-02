@@ -115,6 +115,29 @@ fn lift_tick(g, me) {
 - `route(me, other, 3)` does: it finds a way around walls, up ramps and steps, through doors and under bridges, and never walks off a ledge. For a `character` or a `moving` thing, on every tick. `false` means there is no way, and it goes as near as it can. `route(me, x, y, z, 3)` goes to a place in the same way.
 - `toward(me.x, 5, 0.1)` gives a number that is 0.1 nearer to 5, and never past it: `g.heat = toward(g.heat, 0, 0.01);`
 
+## Maps and tables
+
+A field can hold a map, `"fields": { "bag": { "gold": 3 } }`, and `"tables"` in game.json holds what never changes:
+
+```json
+"tables": { "swords": { "wood": { "damage": 2, "cost": 0 }, "iron": { "damage": 5, "cost": 30 } }, "waves": [{ "bats": 3 }, { "bats": 5, "boss": true }] }
+```
+
+```
+fn shop_touch(g, me, other) {
+  let s = tables().swords[me.sells];
+  if other.kind != "player" || me.sells in other.bag || other.bag.gold < s.cost { return; }
+  other.bag.gold -= s.cost;
+  other.bag[me.sells] = #{ sharp: 1.0 };
+}
+fn bat_hit(g, me, other, speed) { if other.kind == "sword" { me.hp -= tables().swords[other.name].damage; } }
+```
+
+- `bag.gold` is an error when there is no gold: ask `"gold" in me.bag`, or `me.bag.get("gold")`, which is `()` then. `me.bag.remove("gold")`, `me.bag.len()`, and `for name in me.bag.keys() { ... }`, in the order of the names.
+- A field holds up to 200 values in all, maps and lists up to 3 deep, and no list directly in a list. Each look into a map costs as many script steps as it has values. `saved` keeps maps too.
+- `{bag}` on the screen shows `gold 3, iron sharp 1`.
+- `tables()` can only be read: by name, and with `keys()`, `values()`, `len()`, `get(name)` and `in`. It holds up to 10,000 values, 8 deep, lists in lists too. `check` finds names that are not there, as far as they are written out. To change a row, copy it into a field: `me.sword = tables().swords.iron;`.
+
 ## Remembering and waiting
 
 A field can also hold `null`, for a thing, or a list: `"fields": { "prey": null, "bag": [] }`. A thing that is removed later becomes `()` by itself. A list holds up to 200 values: `me.bag.push("key")`, `me.bag.contains("key")`, `me.bag.len()`.

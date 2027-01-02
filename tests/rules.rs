@@ -1,7 +1,7 @@
 //! Ways around walls, sight, timers, lists, and things that other things remember.
 use smolengine::play::Inputs;
-use smolengine::sim::Sim;
-use smolengine::world::Game;
+use smolengine::sim::{Sim, What};
+use smolengine::world::{Game, Value};
 use std::rc::Rc;
 
 /// Fields are kept in the order of their names.
@@ -253,4 +253,68 @@ fn mistakes_say_what_to_write() {
     wrong("every(0);", "every takes a number from 0.01");
     let long = r#"let l = []; l.pad(200, "0123456789"); me.names = l;"#;
     wrong(long, "has 2000 letters");
+}
+
+/// A game with maps in its fields, and a table. What the rule printed.
+fn shop(rule: &str) -> Result<(Sim, String), String> {
+    let json = r##"{ "smolengine": 1, "name": "T", "game": { "bag": { "gold": 3 }, "last": "", "waves": [] }, "saved": ["bag", "waves"],
+        "tables": { "swords": { "iron": { "damage": 5, "name": "Iron", "tags": ["old", "sharp"] }, "gold": { "damage": 2.5 } },
+          "waves": [{ "bat": 3 }, { "bat": 5, "boss": true }], "map": [[1, 2], [3, 4]], "fists": 1 },
+        "kinds": { "hero": { "body": "none", "fields": { "worn": {}, "friend": { "who": null, "since": { "day": 1 } } } } },
+        "hud": [{ "text": "{bag}" }], "levels": { "l": [{ "kind": "hero", "at": [0, 0, 0], "worn": { "head": "hat" } }] } }"##;
+    let game = Game::parse(json, &format!("fn hero_tick(g, me) {{ {rule} }}")).map_err(|e| e.join("\n"))?;
+    let s = Sim::new(&Rc::new(game), 1, 0).map_err(|e| e.join("\n"))?;
+    s.step(Inputs::parse("", &[]).unwrap().keys(0))?;
+    let events = s.shared.events.take();
+    let said = events.iter().filter_map(|e| if let What::Print(t) = &e.what { Some(t.as_str()) } else { None });
+    let said = said.collect::<Vec<_>>().join("|");
+    Ok((s, said))
+}
+
+#[test]
+fn fields_hold_maps_and_tables_are_read() {
+    let says = |rule: &str, says: &str| match shop(rule) {
+        Ok((_, said)) => assert_eq!(said, says, "{rule}"),
+        Err(said) => assert!(said.contains(says), "`{rule}` says \"{said}\", not \"{says}\""),
+    };
+    // Maps: what is in them, something new, and maps in maps and lists.
+    let (s, _) = shop(
+        r#"g.bag.gold += 2; g.bag["key"] = true; g.bag.bow = #{ arrows: 7 }; g.bag.bow.arrows -= 1; if "key" in g.bag { me.worn.feet = "boots"; }
+        me.friend.who = me; me.friend.since.day += 1; g.waves.push(#{ bats: 2 }); g.waves[0].bats += 1; g.bag.remove("none");"#,
+    )
+    .unwrap();
+    let values = |w: &[Value]| w.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" / ");
+    assert_eq!(values(&s.world().game), "bow arrows 6, gold 5, key true /  / bats 3");
+    assert_eq!(values(&s.world().things[0].fields), "since day 2, who a thing / feet boots, head hat");
+    assert!(s.rules.is_true(&s.rules.question("bag.bow.arrows == 6 && hero.worn.head == \"hat\"").unwrap()).unwrap());
+    let kept = smolengine::saved::text(&s.shared.game, &s.world().game);
+    assert_eq!(kept, r#"{"bag":{"bow":{"arrows":6},"gold":5,"key":true},"waves":[{"bats":3}]}"#);
+    let (again, _) = shop("").unwrap();
+    assert_eq!(again.put(&kept), Vec::<String>::new());
+    assert_eq!(again.world().game, s.world().game);
+    let was = s.world().hash();
+    s.shared.world.borrow_mut().game[0] = again.shared.game.fields[0].1.clone();
+    assert_ne!(s.world().hash(), was);
+    says("print(g.bag.silver);", "silver");
+    says("if g.bag.get(\"silver\") == () { print(g.bag.len()); }", "1");
+    says("g.bag = 3;", "it holds a map, not a number");
+    says("g.last = #{ a: 1 };", "it holds text, not a map");
+    says("g.bag.a = #{ b: #{ c: #{ d: 1 } } };", "a map in a field holds up to 200 values, in all, and can be 3 deep");
+    says("for i in 0..201 { g.bag[`n${i}`] = i; }", "a map in a field holds up to 200 values");
+    says("g.bag.a = [1, [2]];", "no other lists directly");
+    says("g.bag.gold = 1.0 / 0.0;", "not finite");
+    // Tables.
+    says("let t = tables().swords; print(t.iron.damage + t[\"gold\"].damage);", "7.5");
+    says("print(tables().swords.iron.tags.len()); print(tables().swords.len()); print(tables().fists);", "2|2|1");
+    says("for name in tables().swords.keys() { print(name + \" \" + tables().swords[name].damage); }", "gold 2.5|iron 5");
+    says("for s in tables().swords.values() { print(s.damage); }", "2.5|5");
+    says("for w in tables().waves { print(w.bat); } print(tables().map[1][0]); print(tables().waves[1].boss);", "3|5|3|true");
+    says("print(\"iron\" in tables().swords); print(tables().swords.get(\"wood\") == ());", "true|true");
+    says("g.bag = tables().swords.iron; g.bag.damage += 1; print(g.bag.damage); print(tables().swords.iron.damage);", "6|5");
+    says("let t = tables(); t.swords.iron.damage = 50;", "tables can only be read");
+    says("tables().waves.push(1);", "tables can only be read");
+    says("print(tables().sword.iron.damage);", "did you mean \"swords\"?");
+    says("if tick() > 9 { print(tables().swords.irom.damage); }", "did you mean \"iron\"?");
+    says("if tick() > 9 { print(tables().swords.iron.damige); }", "did you mean \"damage\"?");
+    says("let n = \"wood\"; print(tables().swords[n].damage);", "row \"wood\"");
 }

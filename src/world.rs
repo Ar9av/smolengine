@@ -32,7 +32,11 @@ pub enum Value {
     /// Another thing, by its id.
     Thing(Option<u32>),
     List(Vec<Value>),
+    Map(Arc<Table>),
 }
+
+/// Values by their names.
+pub type Table = BTreeMap<String, Value>;
 
 impl Value {
     fn type_name(&self) -> &'static str {
@@ -42,6 +46,16 @@ impl Value {
             Self::Text(_) => "text",
             Self::Thing(_) => "a thing",
             Self::List(_) => "a list",
+            Self::Map(_) => "a map",
+        }
+    }
+
+    /// How many values it has in it, in all.
+    pub fn many(&self) -> usize {
+        match self {
+            Self::List(all) => all.iter().map(|v| 1 + v.many()).sum(),
+            Self::Map(all) => all.values().map(|v| 1 + v.many()).sum(),
+            _ => 0,
         }
     }
 
@@ -74,6 +88,9 @@ impl Display for Value {
             // Not which one: its number means nothing to anybody.
             Self::Thing(v) => write!(f, "{}", if v.is_some() { "a thing" } else { "nothing" }),
             Self::List(all) => all.iter().enumerate().try_for_each(|(i, v)| write!(f, "{}{v}", if i > 0 { ", " } else { "" })),
+            Self::Map(all) => {
+                all.iter().enumerate().try_for_each(|(i, (k, v))| write!(f, "{}{k} {v}", if i > 0 { ", " } else { "" }))
+            }
         }
     }
 }
@@ -324,6 +341,8 @@ pub struct Game {
     pub wind: [f32; 3],
     pub controls: Vec<(String, Vec<String>)>,
     pub fields: Fields,
+    /// What rules read with `tables()`.
+    pub tables: Arc<Table>,
     /// Those of the fields that stay when the game is closed.
     pub saved: Vec<usize>,
     pub sounds: Vec<Sound>,
@@ -388,6 +407,12 @@ impl Game {
         !self.kinds[a].layer.test(self.kinds[b].layer)
     }
 
+    /// Whether rules can come upon maps, whose keys can be any name.
+    pub fn maps(&self) -> bool {
+        let mut fields = self.kinds.iter().flat_map(|k| &k.fields).chain(&self.fields);
+        !self.tables.is_empty() || fields.any(|f| matches!(f.1, Value::Map(_)))
+    }
+
     /// Whether a control has this key.
     pub fn uses(&self, key: &str) -> bool {
         self.controls.iter().any(|c| c.1.iter().any(|k| k == key))
@@ -412,6 +437,11 @@ const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
 /// How deep files with things for a level can lie in each other.
 const DEEPEST: usize = 4;
+/// Maps in maps and lists in a field.
+pub const DEEPEST_FIELD: usize = 3;
+/// Values in all tables of a game.
+const MOST_ROWS: usize = 10_000;
+const TABLES: &str = "tables";
 /// The shape of a kind that is the water of all rivers.
 const RIVER: &str = "river";
 /// Earth that feet and wheels keep bare.
@@ -926,19 +956,38 @@ impl Reader {
             }
             Json::Number(n) => n.as_i64().map_or_else(|| Value::Float(n.as_f64().unwrap_or(0.0)), Value::Int),
             Json::Null => Value::Thing(None),
-            Json::Array(all) if all.len() <= LONGEST_LIST && !all.iter().any(|v| v.is_array() || v.is_object()) => {
-                Value::List(all.iter().map(|v| self.value(at, v)).collect())
-            }
-            _ => {
+            _ => self.deep(at, v, DEEPEST_FIELD, &mut { LONGEST_LIST }).unwrap_or_else(|| {
                 self.say(
                     at,
                     format!(
-                        "a field holds a number, text, true or false, null (for a thing), or a list of up to {LONGEST_LIST} of them"
+                        "a field holds a number, text, true or false, null (for a thing), or a list or a map of up to {LONGEST_LIST} \
+                         of them, in all and {DEEPEST_FIELD} deep, and no list directly in a list"
                     ),
                 );
                 Value::Int(0)
-            }
+            }),
         }
+    }
+
+    /// A list or a map with what is in it, unless it is deeper than this, or has more values than there is room for.
+    fn deep(&mut self, at: &str, v: &Json, deep: usize, room: &mut usize) -> Option<Value> {
+        let many = v.as_array().map(Vec::len).or(v.as_object().map(Map::len));
+        *room = room.checked_sub(many.unwrap_or(0))?;
+        let inside = if many.is_some() { deep.checked_sub(1)? } else { deep };
+        Some(match v {
+            Json::Array(all) if at == TABLES || !all.iter().any(Json::is_array) => {
+                Value::List(all.iter().map(|v| self.deep(at, v, inside, room)).collect::<Option<_>>()?)
+            }
+            Json::Array(_) => return None,
+            Json::Object(all) => {
+                let mut one = |(name, v): (&String, &Json)| {
+                    self.short(at, name);
+                    Some((name.clone(), self.deep(at, v, inside, room)?))
+                };
+                Value::Map(Arc::new(all.iter().map(&mut one).collect::<Option<_>>()?))
+            }
+            v => self.value(at, v),
+        })
     }
 
     fn fields(&mut self, at: &str, v: Option<&Json>, taken: &[&str]) -> Fields {
@@ -956,7 +1005,7 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 15] = [
+        const KNOWN: [&str; 16] = [
             "smolengine",
             "name",
             "gravity",
@@ -964,6 +1013,7 @@ impl Reader {
             "controls",
             "game",
             "saved",
+            "tables",
             "sounds",
             "look",
             "budget",
@@ -1006,6 +1056,16 @@ impl Reader {
         }
 
         let fields = self.fields("game", get("game"), &["won", "lost"]);
+        let tables = get(TABLES).map(|v| self.deep(TABLES, v, 8, &mut { MOST_ROWS }));
+        let tables = match tables {
+            None => Arc::default(),
+            Some(Some(Value::Map(all))) => all,
+            _ => {
+                let says = "must be { ... }, like { \"swords\": { \"iron\": { \"damage\": 5 } } }, 8 deep and with up to";
+                self.say(TABLES, format!("{says} {MOST_ROWS} values in all"));
+                Arc::default()
+            }
+        };
         let mut saved = Vec::new();
         for v in self.list("saved", get("saved")) {
             let name = self.text("saved", Some(v));
@@ -1194,6 +1254,7 @@ impl Reader {
             wind: self.numbers("wind", get("wind"), [0.0; 3], "[x, y, z], how fast the wind blows each way, like [6, 0, 2]"),
             controls,
             fields,
+            tables,
             saved,
             sounds,
             waves,

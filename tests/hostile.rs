@@ -374,6 +374,45 @@ fn touches_and_layers_stay_within_their_limits() {
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
+/// Maps that are too deep, too large, or asked for without end.
+#[test]
+fn maps_and_tables_stay_within_their_limits() {
+    let open = |bag: &str, tables: &str, rule: &str| {
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "game": {{ "bag": {bag} }}, "tables": {tables}, "kinds": {{ "a": {{ "body": "none" }} }},
+            "levels": {{ "l": [{{ "kind": "a", "at": [0, 0, 0] }}] }} }}"#
+        );
+        let game = Game::parse(&json, &format!("fn a_tick(g, me) {{ {rule} }}")).map(Rc::new).map_err(|e| e.join("\n"))?;
+        let sim = Sim::new(&game, 1, 0).map_err(|e| e.join("\n"))?;
+        (0..3).try_for_each(|_| sim.step(Keys::default()))
+    };
+    let start = std::time::Instant::now();
+    let (deep, many) = (format!("{}1{}", r#"{"a":"#.repeat(100), "}".repeat(100)), format!("[{}]", vec!["1"; 300].join(",")));
+    let long = format!(r#"{{ "{}": 1 }}"#, "x".repeat(2000));
+    let (most, over) =
+        (format!(r#"{{ "a": [[{}]] }}"#, vec!["1"; 9_990].join(",")), format!(r#"{{ "a": [{}] }}"#, vec!["1"; 10_000].join(",")));
+    for (bag, tables, rule, says) in [
+        (&deep[..], "{}", "", "3 deep"),
+        (&many, "{}", "", "up to 200"),
+        (&long, "{}", "", "the limit is 1000"),
+        ("{}", &deep, "", "8 deep"),
+        ("{}", &over, "", "10000 values"),
+        ("{}", "[]", "", "must be { ... }"),
+        ("{}", "{}", "let m = #{}; for i in 0..50 { m = #{ m: m }; } g.bag = m;", "3 deep"),
+        ("{}", "{}", "let t = \"0123456789\"; for i in 0..9 { t += t; } g.bag[t] = 1; g.bag[t + 1] = 1;", "letters"),
+        ("{}", "{}", "for i in 0..200 { g.bag[`${i}`] = i; } while true { g.bag.a = 1; }", "up to 200"),
+        ("{}", "{}", "for i in 0..199 { g.bag[`${i}`] = i; } while true { g.bag.a = 1; }", "never ends"),
+        ("{}", &most, "while true { let n = tables().a.len(); }", "never ends"),
+        ("{}", &most, "while true { let n = tables().values(); }", "never ends"),
+        ("{}", &most, "while true { try { g.bag = tables(); } catch {} }", "never ends"),
+    ] {
+        let said = open(bag, tables, rule).unwrap_err();
+        assert!(said.contains(says), "{rule}: {said:.300}");
+        println!("{rule}: {:?}", start.elapsed());
+    }
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
 /// Lamps and beams that are too many, too wide or nowhere.
 #[test]
 fn lamps_from_strangers_cannot_break_a_picture() {

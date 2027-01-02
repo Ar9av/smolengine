@@ -2,11 +2,11 @@
 
 use crate::play::{Keys, TICKS_PER_SECOND};
 use crate::sim::{Event, Fade, Over, SCENE, Shapes, Shot, What, World, leap};
-use crate::world::{BUILT_IN, Body, Game, Kind, LOOKS, Value, hex, linear, unknown};
+use crate::world::{BUILT_IN, Body, DEEPEST_FIELD, Game, Kind, LOOKS, Table, Value, hex, linear, unknown};
 use rhai::{
     AST, ASTNode, CallFnOptions, Dynamic, Engine, EvalAltResult, Expr, FnCallExpr, ImmutableString, Position, Scope, Stmt,
 };
-use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 type Res<T> = Result<T, Box<EvalAltResult>>;
 
@@ -36,6 +36,9 @@ pub struct Me(pub usize);
 /// The game's own fields, as rules see them.
 #[derive(Clone, Copy)]
 struct G;
+/// A table of the game, or a part of one, which rules can only read.
+#[derive(Clone)]
+struct Rows(Arc<Table>);
 
 /// What one rule used: how often it ran, and its script steps in all, in the tick where it is now, and in the worst one.
 #[derive(Clone, Copy, Default)]
@@ -120,6 +123,14 @@ impl Shared {
         out
     }
 
+    /// Each time that a rule reads a field it gets a copy, and one of maps takes long to make.
+    fn read(&self, v: &Value) {
+        let maps = |v: &Value| matches!(v, Value::Map(_));
+        if maps(v) || matches!(v, Value::List(all) if all.iter().any(maps)) {
+            self.steps.set(self.steps.get() + v.many() as u64);
+        }
+    }
+
     /// Things as a list for a rule.
     fn list(all: Vec<usize>, what: &str) -> Res<rhai::Array> {
         if all.len() > LONGEST_ARRAY {
@@ -150,6 +161,7 @@ fn to_script(v: &Value, w: &World) -> Dynamic {
         // Gone is the same as none.
         Value::Thing(id) => id.and_then(|id| w.find(id)).map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))),
         Value::List(all) => all.iter().map(|v| to_script(v, w)).collect::<rhai::Array>().into(),
+        Value::Map(all) => all.iter().map(|(k, v)| (k.as_str().into(), to_script(v, w))).collect::<rhai::Map>().into(),
         Value::Bool(v) => (*v).into(),
         Value::Int(v) => (*v).into(),
         Value::Float(v) => (*v).into(),
@@ -158,6 +170,17 @@ fn to_script(v: &Value, w: &World) -> Dynamic {
 }
 
 fn from_script(v: &Dynamic, w: &World) -> Result<Value, String> {
+    held(v, w, DEEPEST_FIELD, &mut { LONGEST_LIST })
+}
+
+/// The same for something inside a list or a map, which can be so deep, and for which there is so much room.
+fn held(v: &Dynamic, w: &World, deep: usize, room: &mut usize) -> Result<Value, String> {
+    let enter = |room: &mut usize, what: &str, many: usize| {
+        *room = room.checked_sub(many).filter(|_| deep > 0).ok_or_else(|| {
+            format!("a {what} in a field holds up to {LONGEST_LIST} values, in all, and can be {DEEPEST_FIELD} deep")
+        })?;
+        Ok::<_, String>(())
+    };
     if let Ok(v) = v.as_int() {
         Ok(Value::Int(v))
     } else if v.is_float() {
@@ -171,13 +194,36 @@ fn from_script(v: &Dynamic, w: &World) -> Result<Value, String> {
     } else if v.is_unit() {
         Ok(Value::Thing(None))
     } else if let Ok(all) = v.as_array_ref() {
-        if all.len() > LONGEST_LIST || all.iter().any(Dynamic::is_array) {
-            return Err(format!("a list in a field holds up to {LONGEST_LIST} values, and no other lists"));
+        if all.iter().any(Dynamic::is_array) {
+            return Err("a list in a field holds no other lists directly: put them into maps, like #{ row: [1, 2] }".into());
         }
-        all.iter().map(|v| from_script(v, w)).collect::<Result<_, _>>().map(Value::List)
+        enter(room, "list", all.len())?;
+        all.iter().map(|v| held(v, w, deep - 1, room)).collect::<Result<_, _>>().map(Value::List)
+    } else if let Some(all) = v.read_lock::<rhai::Map>() {
+        enter(room, "map", all.len())?;
+        let all = all.iter().map(|(k, v)| Ok((k.to_string(), held(v, w, deep - 1, room)?)));
+        all.collect::<Result<_, String>>().map(|all| Value::Map(Arc::new(all)))
+    } else if let Some(Rows(all)) = v.read_lock::<Rows>().as_deref() {
+        // All of it may be far too much to make a copy first.
+        enter(&mut room.clone(), "map", Value::Map(all.clone()).many())?;
+        let all = all.iter().map(|(k, v)| (k.as_str().into(), row(v, w))).collect::<rhai::Map>();
+        held(&all.into(), w, deep, room)
     } else {
-        Err(format!("a field holds a number, text, true or false, a thing, or a list, not {}", v.type_name()))
+        Err(format!("a field holds a number, text, true or false, a thing, a list, or a map, not {}", v.type_name()))
     }
+}
+
+/// A value of a table.
+fn row(v: &Value, w: &World) -> Dynamic {
+    match v {
+        Value::Map(all) => Dynamic::from(Rows(all.clone())),
+        Value::List(all) => all.iter().map(|v| row(v, w)).collect::<rhai::Array>().into(),
+        v => to_script(v, w),
+    }
+}
+
+fn no_row(all: &Table, name: &str) -> String {
+    format!("{} (tables are in game.json under tables)", unknown("row", name, all.keys().map(String::as_str)))
 }
 
 fn number(v: &Dynamic) -> Result<f64, String> {
@@ -206,6 +252,7 @@ fn letters(v: &Value) -> usize {
     match v {
         Value::Text(t) => t.chars().count(),
         Value::List(all) => all.iter().map(letters).sum(),
+        Value::Map(all) => all.iter().map(|(k, v)| k.chars().count() + letters(v)).sum(),
         _ => 0,
     }
 }
@@ -393,6 +440,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let t = &c.world.borrow().things[m.0];
         let kind = &c.game.kinds[t.kind];
         let i = kind.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing(kind, &name))?;
+        c.read(&t.fields[i]);
         Ok(to_script(&t.fields[i], &c.world.borrow()))
     });
     let c = s.clone();
@@ -418,7 +466,40 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.register_indexer_get(move |_: &mut G, name: ImmutableString| -> Res<Dynamic> {
         let i = c.game.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing_game(&c.game, &name))?;
+        c.read(&c.world.borrow().game[i]);
         Ok(to_script(&c.world.borrow().game[i], &c.world.borrow()))
+    });
+    let c = s.clone();
+    e.register_fn("tables", move || Rows(c.game.tables.clone()));
+    let c = s.clone();
+    let read = move |t: &Rows, name: &str| {
+        let v = t.0.get(name)?;
+        // The rows of a map wait until somebody asks for them.
+        c.steps.set(c.steps.get() + if let Value::List(_) = v { v.many() as u64 } else { 0 });
+        Some(row(v, &c.world.borrow()))
+    };
+    let get = read.clone();
+    e.register_indexer_get(move |t: &mut Rows, name: ImmutableString| -> Res<Dynamic> {
+        Ok(get(t, &name).ok_or_else(|| no_row(&t.0, &name))?)
+    });
+    e.register_fn("get", move |t: Rows, name: &str| read(&t, name).unwrap_or(Dynamic::UNIT));
+    let c = s.clone();
+    e.register_indexer_set(move |t: &mut Rows, name: ImmutableString, v: Dynamic| -> Res<()> {
+        // `tables().waves.len()` writes the list back, whether it changed or not.
+        let same = |old| row(old, &c.world.borrow()).to_string() == v.to_string();
+        if t.0.get(name.as_str()).is_some_and(same) {
+            Ok(())
+        } else {
+            Err("tables can only be read: keep what changes in a field".into())
+        }
+    });
+    e.register_fn("contains", |t: Rows, name: &str| t.0.contains_key(name));
+    e.register_fn("len", |t: Rows| t.0.len() as i64);
+    e.register_fn("keys", |t: Rows| t.0.keys().map(|k| k.clone().into()).collect::<rhai::Array>());
+    let c = s.clone();
+    e.register_fn("values", move |t: Rows| {
+        c.steps.set(c.steps.get() + Value::Map(t.0.clone()).many() as u64);
+        t.0.values().map(|v| row(v, &c.world.borrow())).collect::<rhai::Array>()
     });
     let c = s.clone();
     e.register_indexer_set(move |_: &mut G, name: ImmutableString, v: Dynamic| -> Res<()> {
@@ -1027,9 +1108,14 @@ impl Rules {
             };
             vec![line(e.position(), format!("{}{hint}", e.err_type()))]
         })?;
-        let (mistakes, states) =
-            Reading { game: &shared.game, functions: functions(&ast), used: Vec::new(), out: Vec::new(), maps: self::maps(&ast) }
-                .rules(&ast);
+        let (mistakes, states) = Reading {
+            game: &shared.game,
+            functions: functions(&ast),
+            used: Vec::new(),
+            out: Vec::new(),
+            maps: self::maps(&ast) || shared.game.maps(),
+        }
+        .rules(&ast);
         if !mistakes.is_empty() {
             return Err(mistakes);
         }
@@ -1182,15 +1268,23 @@ impl Rules {
             }
             e => format!("`{text}`: {e}"),
         })?;
-        let mut reading =
-            Reading { game: &self.shared.game, functions: HashMap::new(), used: Vec::new(), out: Vec::new(), maps: maps(&ast) };
+        let mut reading = Reading {
+            game: &self.shared.game,
+            functions: HashMap::new(),
+            used: Vec::new(),
+            out: Vec::new(),
+            maps: maps(&ast) || self.shared.game.maps(),
+        };
         let roles =
             self.shared.game.kind_names().map(|k| (k.to_string(), Role::Kind(self.shared.game.kind(k).unwrap_or(0)))).collect();
         ast.statements().iter().for_each(|s| reading.walk(s, &roles));
         for name in reading.used.iter().filter(|u| {
             CALLS.iter().any(|c| c.0 == *u)
-                && !["count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around"]
-                    .contains(&u.as_str())
+                && ![
+                    "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around",
+                    "tables",
+                ]
+                .contains(&u.as_str())
         }) {
             reading.out.push(format!("{name}() is for rules, a question can only look"));
         }
@@ -1319,7 +1413,8 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 53] = [
+const CALLS: [(&str, &str, &[Names]); 54] = [
+    ("tables", "tables().swords.iron", &[]),
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1575,6 +1670,9 @@ impl Reading<'_> {
                 Some(ASTNode::Expr(Expr::Variable(v, _, _))) if self.functions.contains_key(v.1.as_str()) => {
                     self.used.push(v.1.to_string());
                 }
+                Some(ASTNode::Expr(Expr::Dot(pair, _, _))) if matches!(&pair.lhs, Expr::FnCall(c, _) if c.name == "tables") => {
+                    self.rows(&pair.rhs, &self.game.tables);
+                }
                 Some(ASTNode::Expr(Expr::Dot(pair, _, _))) => {
                     if let (Some(owner), Some((name, at))) = (self.owner(&pair.lhs, roles), property(&pair.rhs)) {
                         self.property(owner, name, at);
@@ -1584,6 +1682,17 @@ impl Reading<'_> {
             }
             true
         });
+    }
+
+    /// What is written after `tables()`, as far as that is names.
+    fn rows(&mut self, e: &Expr, all: &Table) {
+        let (first, rest) = if let Expr::Dot(pair, _, _) = e { (&pair.lhs, Some(&pair.rhs)) } else { (e, None) };
+        let Some((name, at)) = property(first) else { return };
+        match (all.get(name), rest) {
+            (None, _) => self.out.push(line(at, no_row(all, name))),
+            (Some(Value::Map(all)), Some(rest)) if matches!(first, Expr::Property(..)) => self.rows(rest, all),
+            _ => {}
+        }
     }
 
     /// What is left of a dot: a known thing, or `None` inside when it could be anything. `None` when it is itself a property.

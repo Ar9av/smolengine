@@ -16,6 +16,7 @@ fn json(v: &Value) -> Option<Json> {
         Value::Text(t) => t.as_str().into(),
         Value::Thing(_) => return None,
         Value::List(all) => Json::Array(all.iter().map(json).collect::<Option<_>>()?),
+        Value::Map(all) => Json::Object(all.iter().map(|(k, v)| Some((k.clone(), json(v)?))).collect::<Option<_>>()?),
     })
 }
 
