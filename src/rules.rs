@@ -80,6 +80,8 @@ pub struct Shared {
     pub clock: Cell<Option<fn() -> f64>>,
     /// Seconds that physics took by that clock.
     pub physics: Cell<f64>,
+    /// Script steps of somebody who watches the rules, which are none of the game.
+    pub extra: Cell<u64>,
     /// Writes down where the rules go, for somebody who stops them.
     #[cfg(not(target_family = "wasm"))]
     pub trace: RefCell<Option<Box<crate::stop::Trace>>>,
@@ -100,6 +102,7 @@ impl Shared {
             costs: None.into(),
             clock: None.into(),
             physics: 0.0.into(),
+            extra: 0.into(),
             #[cfg(not(target_family = "wasm"))]
             trace: None.into(),
         })
@@ -349,7 +352,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.on_progress(move |n| {
         c.call.set(n);
-        (c.steps.get() + n > ENDLESS).then(|| "this looks like a loop that never ends".into())
+        (c.steps.get() + n > ENDLESS + c.extra.get()).then(|| "this looks like a loop that never ends".into())
     });
     let c = s.clone();
     e.on_print(move |text| c.log(What::Print(text.chars().take(500).collect())));
@@ -1573,10 +1576,10 @@ impl Rules {
         ask(&self.shared, &self.engine, &mut names(&self.shared), question)
     }
 
-    /// For somebody who wants to be called at each place in a rule.
+    /// For somebody who changes the rules so that they say where they are.
     #[cfg(not(target_family = "wasm"))]
-    pub fn open(&mut self) -> (&mut Engine, &AST) {
-        (&mut self.engine, &self.ast)
+    pub fn open(&mut self) -> (&mut Engine, &mut AST) {
+        (&mut self.engine, &mut self.ast)
     }
 
     /// Whether a question is true now.

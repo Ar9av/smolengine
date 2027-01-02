@@ -131,6 +131,11 @@ fn odd_places_and_steps_get_an_answer() {
     }
     has(&said("", "", "27", &"line,".repeat(30)), &["--go takes up to 20 steps"]);
     has(&said("", "", "27", "line 100000"), &["the play ends after"]);
+    // A tick that takes almost too long takes no longer because somebody looks: the same one is the first that fails.
+    let slow = "let raw = speed * 1.0; let n = 0; while n < speed * 10200.0 { let m = n; n = m + 1; }";
+    let slow = [said("let raw = speed * 1.0;", slow, "mistake", ""), said("let raw = speed * 1.0;", slow, "hits == 2", "")];
+    has(&slow[0], &["a loop that never ends", "tick 66", "speed is 6"]);
+    has(&slow[1], &["tick 66", "before line 25"]);
     // A loop that never ends is a mistake like others.
     has(&said("raw - armor", "loop { raw += 1.0; }", "mistake", ""), &["a loop that never ends", "raw is "]);
 }

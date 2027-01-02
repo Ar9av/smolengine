@@ -8,11 +8,11 @@ use crate::run::{Play, question, seconds};
 use crate::sim::{Sim, World};
 use crate::why::why;
 use crate::world::Game;
-use rhai::debugger::DebuggerCommand;
 use rhai::{
-    AST, ASTNode, Dynamic, Engine, EvalAltResult, EvalContext, Expr, FnCallExpr, Position, Scope, ScriptFuncPayload, Stmt,
+    AST, ASTNode, Dynamic, Engine, EvalAltResult, EvalContext, Expr, FnCallExpr, Module, Position, Scope, ScriptFuncPayload, Stmt,
+    StmtBlock,
 };
-use std::{collections::BTreeMap, rc::Rc};
+use std::rc::Rc;
 
 /// Ticks between two worlds that are kept.
 const EVERY: u32 = 64;
@@ -22,6 +22,9 @@ const LONGEST: usize = 200;
 const MOST_MOVES: usize = 20;
 /// Lines about what changed one part of a condition.
 const MOST_CHANGES: usize = 6;
+
+/// What no name in a rule begins with.
+const MARK: &str = "*";
 
 /// What was played: every key, and a world now and then to begin from.
 #[derive(Default)]
@@ -106,21 +109,29 @@ struct Step {
 pub struct Trace {
     plan: Rc<Plan>,
     steps: Vec<Step>,
-    entered: bool,
     /// How often the line or rule was there, whatever the test said.
     ran: u32,
     /// The place to look at, and what was there.
     here: Option<usize>,
     said: Vec<String>,
     rule: String,
+    /// The functions that run now, each with how deep it is and the line where it is.
+    calls: Vec<(usize, Rc<str>, usize)>,
+}
+
+/// A place in the rules before which one can stop.
+struct Place {
+    at: (usize, usize),
+    /// The function that it is in, and whether it is the first thing there.
+    of: Rc<str>,
+    first: bool,
+    plain: bool,
 }
 
 /// What to look for.
 #[derive(Default)]
 struct Plan {
-    /// Lines that are only a value are no statements of their own for the language. They are known by where they are in memory,
-    /// and whether they can change something.
-    values: BTreeMap<usize, bool>,
+    places: Vec<Place>,
     line: Option<usize>,
     rule: Option<String>,
     test: Option<AST>,
@@ -151,80 +162,98 @@ fn looks(e: &Expr) -> bool {
     only
 }
 
-/// Every line that can be stopped at, with the function it is in.
-fn places(ast: &AST, mut see: impl FnMut(&rhai::ScriptFuncDef, &ASTNode)) {
-    for f in ast.iter_fn_def() {
-        let ScriptFuncPayload::Statements(body) = &f.body;
-        for s in body.statements() {
-            s.walk(&mut Vec::new(), &mut |path: &[ASTNode]| {
-                match path.last() {
-                    Some(ASTNode::Stmt(Stmt::Expr(e))) => see(f, &ASTNode::Expr(e)),
-                    Some(ASTNode::Stmt(Stmt::Noop(_) | Stmt::Block(_)) | ASTNode::Expr(_)) | None => {}
-                    Some(node) => see(f, node),
-                }
-                true
-            });
+/// Puts a mark before everything in a block that can run: a name that no rule can write, with the number of the place. The
+/// language asks for the value of each name, and so says when it comes there.
+fn mark(block: &mut StmtBlock, of: &Rc<str>, top: bool, places: &mut Vec<Place>) {
+    for (i, mut s) in std::mem::take(block.statements_mut()).into_iter().enumerate() {
+        let at = match &s {
+            Stmt::Assignment(pair) => pair.1.lhs.start_position(),
+            Stmt::Expr(e) => e.start_position(),
+            s => s.position(),
+        };
+        let plain = match &s {
+            Stmt::Expr(e) => looks(e),
+            Stmt::Return(value, ..) => value.as_ref().is_none_or(|v| looks(v)),
+            Stmt::FnCall(call, _) => looks_only(call) && call.args.iter().all(looks),
+            _ => false,
+        };
+        if !matches!(s, Stmt::Noop(_) | Stmt::Block(_)) {
+            let name = format!("{MARK}{}", places.len()).into();
+            let at = (at.line().unwrap_or(0), at.position().unwrap_or(0));
+            places.push(Place { at, of: of.clone(), first: top && i == 0, plain });
+            block.statements_mut().push(Stmt::Expr(Expr::Variable((None, name).into(), None, Position::NONE).into()));
         }
-    }
-}
-
-fn start(node: &ASTNode) -> Position {
-    match node {
-        ASTNode::Stmt(Stmt::Assignment(pair)) => pair.1.lhs.start_position(),
-        ASTNode::Expr(e) => e.start_position(),
-        node => node.position(),
+        // ponytail: blocks deep inside of a value, like `f(if a { b })`, are a part of their line.
+        let mut inner = |b: &mut StmtBlock| mark(b, of, false, places);
+        let value = |e: &mut Expr, inner: &mut dyn FnMut(&mut StmtBlock)| {
+            if let Expr::Stmt(b) = e {
+                inner(b);
+            }
+        };
+        match &mut s {
+            Stmt::Var(v, ..) => value(&mut v.1, &mut inner),
+            Stmt::Assignment(pair) => value(&mut pair.1.rhs, &mut inner),
+            Stmt::Return(Some(e), ..) | Stmt::BreakLoop(Some(e), ..) | Stmt::Expr(e) => value(e, &mut inner),
+            Stmt::Switch(all, _) => all.1.expressions.iter_mut().for_each(|e| value(&mut e.rhs, &mut inner)),
+            Stmt::Block(b) => inner(b),
+            Stmt::If(f, _) | Stmt::While(f, _) | Stmt::Do(f, ..) | Stmt::TryCatch(f, _) => {
+                inner(&mut f.body);
+                inner(&mut f.branch);
+            }
+            Stmt::For(f, _) => inner(&mut f.2.body),
+            _ => {}
+        }
+        block.statements_mut().push(s);
     }
 }
 
 /// Lets a game be stopped. Its rules then take longer.
-fn open(sim: &mut Sim) {
+fn open(sim: &mut Sim) -> Vec<Place> {
     let s = sim.shared.clone();
-    let hook = move |context: EvalContext, _: rhai::debugger::DebuggerEvent, node: ASTNode, _: Option<&str>, _: Position| {
-        // Taken out, so that a question asked here is not followed itself.
-        let Some(mut t) = s.trace.take() else { return Ok(DebuggerCommand::Continue) };
-        let stop = t.step(&s, &context, &node);
-        *s.trace.borrow_mut() = Some(t);
-        if stop {
-            Err(EvalAltResult::ErrorTerminated("stopped".into(), Position::NONE).into())
-        } else {
-            Ok(DebuggerCommand::StepInto)
-        }
-    };
+    let (engine, ast) = sim.rules.open();
+    let (mut all, mut places) = (Module::new(), Vec::new());
+    for f in ast.iter_fn_def() {
+        let mut f = (**f).clone();
+        let ScriptFuncPayload::Statements(body) = &mut f.body;
+        mark(body, &f.name.as_str().into(), true, &mut places);
+        all.set_script_fn(f);
+    }
+    *ast = AST::new([], all);
+    // The language warns that this may change, and its version is fixed here.
     #[allow(deprecated)]
-    sim.rules.open().0.register_debugger(|_, d| d, hook);
+    engine.on_var(move |name, _, context| {
+        let Some(n) = name.strip_prefix(MARK).and_then(|n| n.parse().ok()) else { return Ok(None) };
+        // Two for each mark, as the language counts.
+        s.extra.set(s.extra.get() + 2);
+        if let Some(t) = &mut *s.trace.borrow_mut()
+            && t.step(&s, &context, n)
+        {
+            return Err(EvalAltResult::ErrorTerminated("stopped".into(), Position::NONE).into());
+        }
+        Ok(Some(Dynamic::UNIT))
+    });
+    places
 }
 
 impl Trace {
     /// Whether this is the place to look at.
-    fn step(&mut self, s: &Shared, context: &EvalContext, node: &ASTNode) -> bool {
-        let calls = || context.debugger().map_or(&[][..], |d| d.call_stack());
-        let plain = match node {
-            ASTNode::Stmt(Stmt::Noop(_)) => {
-                self.entered |= self.plan.rule.as_ref().is_some_and(|r| calls().last().is_some_and(|c| c.fn_name == *r));
-                return false;
-            }
-            ASTNode::Stmt(Stmt::Block(_)) => return false,
-            ASTNode::Stmt(Stmt::Return(value, ..)) => value.as_ref().is_none_or(|v| looks(v)),
-            ASTNode::Stmt(Stmt::FnCall(call, _)) => looks_only(call) && call.args.iter().all(looks),
-            ASTNode::Stmt(_) => false,
-            ASTNode::Expr(e) => match self.plan.values.get(&(*e as *const Expr as usize)) {
-                Some(plain) => *plain,
-                None => return false,
-            },
-            _ => return false,
-        };
-        let (at, deep) = (start(node), context.call_level());
-        let at = (at.line().unwrap_or(0), at.position().unwrap_or(0));
+    fn step(&mut self, s: &Shared, context: &EvalContext, n: usize) -> bool {
+        let plan = self.plan.clone();
+        let (Place { at, of, first, plain }, deep) = (&plan.places[n], context.call_level());
+        while self.calls.last().is_some_and(|c| c.0 >= deep) {
+            self.calls.pop();
+        }
+        self.calls.push((deep, of.clone(), at.0));
         // The rest of a line belongs to it.
         if self.steps.last().is_some_and(|l| l.end.is_none() && (l.deep, l.at.0) == (deep, at.0) && l.at.1 < at.1) {
             return false;
         }
         let engine = context.engine();
-        let truth = self.plan.truth.as_ref().is_some_and(|q| holds(s, engine, &mut names(s), q));
-        let wanted = self.plan.line.map_or(std::mem::take(&mut self.entered), |line| line == at.0);
+        let truth = plan.truth.as_ref().is_some_and(|q| holds(s, engine, &mut names(s), q));
+        let wanted = plan.line.map_or(*first && plan.rule.as_deref() == Some(of), |line| line == at.0);
         self.ran += u32::from(wanted);
         let hit = wanted
-            && self.plan.test.as_ref().is_none_or(|test| {
+            && plan.test.as_ref().is_none_or(|test| {
                 let mut all = names(s);
                 for (name, _, v) in context.scope().iter() {
                     all.push_dynamic(name.to_string(), v);
@@ -233,14 +262,14 @@ impl Trace {
             });
         let here = self.here == Some(self.steps.len());
         if here {
-            self.rule = calls().first().map(|c| c.fn_name.to_string()).unwrap_or_default();
+            self.rule = self.calls[0].1.to_string();
             self.said = locals(s, context.scope());
-            for pair in calls().windows(2).rev() {
-                let line = pair[1].pos.line().unwrap_or(0);
-                self.said.push(format!("{} was called in line {line} by {}", pair[1].fn_name, pair[0].fn_name));
+            let name = |of: &str| if of.starts_with("anon$") { "this function".to_string() } else { of.to_string() };
+            for pair in self.calls.windows(2).rev() {
+                self.said.push(format!("{} was called in line {} by {}", name(&pair[1].1), pair[0].2, name(&pair[0].1)));
             }
         }
-        self.steps.push(Step { at, deep, end: None, hit, truth, plain });
+        self.steps.push(Step { at: *at, deep, end: None, hit, truth, plain: *plain });
         here
     }
 }
@@ -266,7 +295,7 @@ fn locals(s: &Shared, scope: &Scope) -> Vec<String> {
 pub fn after(s: &Shared, engine: &Engine, who: &dyn Fn() -> String) {
     let Some(mut t) = s.trace.take() else { return };
     let truth = t.plan.truth.as_ref().is_some_and(|q| holds(s, engine, &mut names(s), q));
-    t.entered = false;
+    t.calls.clear();
     t.steps.push(Step { at: (0, 0), deep: 0, end: Some(who()), hit: false, truth, plain: false });
     *s.trace.borrow_mut() = Some(t);
 }
@@ -315,38 +344,22 @@ fn place(text: &str, ast: &AST) -> Option<(Option<usize>, Option<String>)> {
 impl Stopper {
     /// `sim` is another one of the same game, and `text` says where to stop.
     pub fn new(mut sim: Sim, text: &str) -> Result<Self, String> {
-        open(&mut sim);
-        let text = text.trim();
-        let mut plan = Plan::default();
-        places(sim.rules.open().1, |_, node| {
-            if let ASTNode::Expr(e) = node {
-                plan.values.insert(*e as *const Expr as usize, looks(e));
-            }
-        });
+        let mut plan = Plan { places: open(&mut sim), ..Plan::default() };
         let ast = sim.rules.open().1;
+        let text = text.trim();
         let (head, test) = text.split_once(" if ").map_or((text, None), |(a, b)| (a.trim(), Some(b)));
         let stop = if text == "mistake" {
             Stop::Mistake
         } else if let Some(tick) = text.strip_prefix("tick ").and_then(|n| n.trim().parse().ok()) {
             Stop::Tick(tick)
         } else if let Some((line, rule)) = place(head, ast) {
-            if let Some(line) = line {
-                let mut lines = Vec::new();
-                places(ast, |_, node| lines.extend(start(node).line()));
-                if !lines.contains(&line) {
-                    let hint = lines
-                        .iter()
-                        .min_by_key(|l| l.abs_diff(line))
-                        .map_or(String::new(), |n| format!(", the nearest that does is {n}"));
-                    return Err(format!("nothing runs in line {line} of game.rhai{hint}"));
-                }
-            }
-            let mut names = Vec::new();
-            places(ast, |f, node| {
-                if line.is_none_or(|l| start(node).line() == Some(l)) && rule.as_ref().is_none_or(|r| f.name == *r) {
-                    names = inside(f);
-                }
-            });
+            let here = |p: &&Place| line.is_none_or(|l| p.at.0 == l) && rule.as_deref().is_none_or(|r| *r == *p.of);
+            let Some(place) = plan.places.iter().find(here) else {
+                let near = plan.places.iter().map(|p| p.at.0).min_by_key(|l| l.abs_diff(line.unwrap_or(0)));
+                let hint = near.map_or(String::new(), |n| format!(", the nearest that does is {n}"));
+                return Err(line.map_or(format!("nothing runs in {head}"), |n| format!("nothing runs in line {n} of game.rhai{hint}")));
+            };
+            let names = ast.iter_fn_def().find(|f| *f.name == *place.of).map(|f| inside(f)).unwrap_or_default();
             plan.test = test.map(|t| sim.rules.question_about(t, &names)).transpose()?;
             (plan.line, plan.rule) = (line, rule);
             Stop::Place
@@ -394,6 +407,7 @@ impl Stopper {
             past.to(&self.sim, tick);
         }
         let s = self.sim.shared.clone();
+        s.extra.set(0);
         let truth = |sim: &Sim| self.plan.truth.as_ref().is_some_and(|q| sim.rules.is_true(q).unwrap_or(false));
         self.was = truth(&self.sim);
         *s.trace.borrow_mut() = Some(Box::new(Trace { plan: self.plan.clone(), here, ..Trace::default() }));
