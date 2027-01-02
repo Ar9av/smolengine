@@ -23,7 +23,7 @@ struct Globals {
   film: vec4f,        // exposure, contrast, saturation, and 1 by how far away it is sharp, 0 for everywhere
   tint: vec4f,
   shift: vec4f,       // x and z: where the place is that everything here is counted from; y and w: how wide and deep wide hills are
-  mirrors: array<vec4f, 8>, // from where mirrors see `rooms`; w of the first: whether lamps are in `bounces`
+  mirrors: array<vec4f, 8>, // from where mirrors see `rooms`; w of the first: whether anything that shines is in `bounces`
   layers: array<Layer, 16>,
   lights: array<Light, 200>,
 }

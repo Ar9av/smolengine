@@ -42,6 +42,11 @@ pub enum Value {
 pub type Table = BTreeMap<String, Value>;
 
 impl Value {
+    /// Whether it is a map or a list with maps.
+    pub fn maps(&self) -> bool {
+        matches!(self, Self::Map(_)) || matches!(self, Self::List(all) if all.iter().any(Self::maps))
+    }
+
     fn type_name(&self) -> &'static str {
         match self {
             Self::Bool(_) => "true or false",
@@ -709,7 +714,7 @@ impl Game {
     /// Whether rules can come upon maps, whose keys can be any name.
     pub fn maps(&self) -> bool {
         let mut fields = self.kinds.iter().flat_map(|k| &k.fields).chain(&self.fields);
-        !self.tables.is_empty() || fields.any(|f| matches!(f.1, Value::Map(_)))
+        !self.tables.is_empty() || fields.any(|f| f.1.maps())
     }
 
     pub fn letters(&self) -> &'static crate::text::Letters {

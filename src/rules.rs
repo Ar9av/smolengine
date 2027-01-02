@@ -128,8 +128,7 @@ impl Shared {
 
     /// Each time that a rule reads a field it gets a copy, and one of maps takes long to make.
     fn read(&self, v: &Value) {
-        let maps = |v: &Value| matches!(v, Value::Map(_));
-        if maps(v) || matches!(v, Value::List(all) if all.iter().any(maps)) {
+        if v.maps() {
             self.steps.set(self.steps.get() + v.many() as u64);
         }
     }

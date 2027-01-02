@@ -298,6 +298,10 @@ fn fields_hold_maps_and_tables_are_read() {
     says("print(g.bag.silver);", "silver");
     says("if g.bag.get(\"silver\") == () { print(g.bag.len()); }", "1");
     says("g.bag = 3;", "it holds a map, not a number");
+    // What is in a list of maps has its own names too, without any map in the rules or the tables.
+    let json = r#"{ "smolengine": 1, "name": "T", "game": { "bag": [{ "title": "Rope", "count": 2 }], "chosen": 0 },
+        "kinds": { "hero": { "body": "none" } }, "levels": { "l": [{ "kind": "hero", "at": [0, 0, 0] }] } }"#;
+    Game::parse(json, "fn hero_tick(g, me) { g.bag[g.chosen].count -= 1; }").unwrap();
     says("g.last = #{ a: 1 };", "it holds text, not a map");
     says("g.bag.a = #{ b: #{ c: #{ d: 1 } } };", "a map in a field holds up to 200 values, in all, and can be 3 deep");
     says("for i in 0..201 { g.bag[`n${i}`] = i; }", "a map in a field holds up to 200 values");

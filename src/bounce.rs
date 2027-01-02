@@ -654,6 +654,11 @@ impl Bounce {
         }
     }
 
+    /// Whether anything here gives light now: a lamp, or something that only glows.
+    pub fn shines(&self) -> bool {
+        self.sources.iter().any(|s| s.used != Vec3::ZERO)
+    }
+
     /// Gives everything here the light of this moment. Mirrors get it one after the other, so that no moment takes long.
     pub fn relight(&mut self, game: &Game, w: &World, now: u32) {
         let [sky, sun] = [0, 1].map(|i| Vec3::from(w.show.scene(game, i, now)));
@@ -1057,7 +1062,7 @@ mod tests {
         s.after(10);
         assert!((s.at(wall.0, wall.1)[0] - first[0]).abs() < 0.01 && s.2.on.len() == 1, "one that hardly moved still counts");
         s.after(10);
-        assert!(s.at(wall.0, wall.1) == [0.0; 4] && s.2.on.is_empty(), "one that went away leaves nothing");
+        assert!(s.at(wall.0, wall.1) == [0.0; 4] && !s.2.shines(), "one that went away leaves nothing");
         s.after(10);
         assert!((s.at(wall.0, wall.1)[0] - first[0]).abs() < 0.01, "and it can come back");
         s.after(10);
@@ -1073,6 +1078,7 @@ mod tests {
             &room(r#", {"kind": "sign", "at": [-3.4, 0, 0]}"#),
             "fn sign_tick(g, me) { if tick() == 5 { me.glow = 0; } }",
         );
+        assert!(s.2.shines() && s.2.on.is_empty(), "it is no lamp, and still gives light");
         let (near, far) = (s.at([-2.0, 0.0, 0.0], 7), s.at([3.0, 0.0, 0.0], 7));
         assert!(near[1] > 0.05 && near[0] == 0.0 && far[1] < near[1] / 3.0, "{near:?} {far:?}");
         let mut s = s;
