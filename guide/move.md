@@ -100,15 +100,18 @@ To go on in the last level, keep its name where it is entered: `g.reached = "hal
 For more than one game at a time there are slots. `save("one")` puts the fields that `saved` names into a slot, `load("one")` puts them back, and `slot("one")` is a map of what is in it, or `()`:
 
 ```
-// "game": { "coins": 0, "level": "town", "x": 0.0, "z": 0.0, "one": "empty" }, "saved": ["coins", "level", "x", "z"]
+"game": { "coins": 0, "reached": "town", "x": 0.0, "z": 0.0, "one": "empty" }, "saved": ["coins", "reached", "x", "z"]
+```
+
+```
 fn player_tick(g, me) {
   if pressed("save") { g.x = me.x; g.z = me.z; save("one"); }
-  if pressed("load") && load("one") { level(g.level); }
+  if pressed("load") && load("one") { level(g.reached); }
   let one = slot("one");
-  if one != () { g.one = `${one.level}, ${one.coins} coins`; }
+  if one != () { g.one = `${one.reached}, ${one.coins} coins`; }
 }
 fn player_start(g, me) { if g.x != 0.0 { me.x = g.x; me.z = g.z; } }
-fn door_touch(g, me, other) { g.x = 0.0; g.level = "cave"; level("cave"); }
+fn door_touch(g, me, other) { g.x = 0.0; g.reached = "cave"; level("cave"); }
 ```
 
 - A slot holds those fields and nothing else: where things are and what was broken goes into fields too, as above. `load` is false when there is no such slot, and fields that the slot does not have stay as they are.
@@ -189,7 +192,7 @@ fn player_tick(g, me) {
   if every(1) { me.hp -= stacks(me, "poison"); }
   g.dash = cooldown(me, "dash");
 }
-fn snake_hit(g, me, other, speed) { if other.kind == "player" { effect(other, "poison", 4, 3); } }
+fn snake_hit(g, me, other, speed) { if other.kind == "player" { effect(other, "poison", 4, 3); effect(other, "slow", 1); } }
 ```
 
 - `ready(me, "dash", 2)` is true once, and then again when 2 seconds have gone by. Ask it last, after `pressed(...) &&`, as it begins the wait. `cooldown(me, "dash")` is how many seconds are left of that, or 0.
