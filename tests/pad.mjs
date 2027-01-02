@@ -74,6 +74,12 @@ leans = {};
 same([now([7], [0.3, 0]), leans], ['+ G', { A: 0, D: (0.3 - 0.1) / 0.85, G: 0.5 }]);
 same([now([15], [0.3, 0]), leans], ['- G, + D', { A: 0, D: 0, G: 0 }]);
 now();
+// A gamepad that is gone lets go once, and then the stick on the glass says how far.
+pad = undefined;
+gamepad(0.1);
+leans = {};
+gamepad(0.1);
+same(leans, {}, 'nothing is said about sticks that are not there');
 // The player gives hopping another key and the button X.
 const own = [['left', ['A']], ['right', ['D']], ['hop', ['Space']]];
 hold({ left: 'A', right: 'D' }, own, [], { left: ['A'], right: ['D'], hop: ['J', 'PadX'] });

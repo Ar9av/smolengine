@@ -673,8 +673,9 @@ function gamepad(seconds) {
   // A stick or a trigger says how far, which the other buttons cannot.
   const [x = 0, y = 0] = (!(mode & 64) && pad?.axes) || [], far = { left: -x, right: x, up: -y, down: y };
   const parts = {};
-  for (const way in moves) parts[moves[way]] = stale.has(way) ? 0 : Math.max(0, far[way] - 0.1) / 0.85;
-  for (const b of ['6', '7']) if (does[b] && !(mode & 64) && !stale.has(b)) parts[does[b]] = Math.max(parts[does[b]] ?? 0, pad?.buttons[b]?.value ?? 0);
+  // Without a gamepad, the stick on the glass is the one that counts.
+  for (const way in pad ? moves : {}) parts[moves[way]] = stale.has(way) ? 0 : Math.max(0, far[way] - 0.1) / 0.85;
+  for (const b of pad ? ['6', '7'] : []) if (does[b] && !(mode & 64) && !stale.has(b)) parts[does[b]] = Math.max(parts[does[b]] ?? 0, pad?.buttons[b]?.value ?? 0);
   // What another button presses too is all the way down.
   for (const n of now) if (!['left', 'right', 'up', 'down', '6', '7'].includes(n)) delete parts[does[n]];
   for (const b of pad ? ['12', '13', '14', '15'] : []) if (pad.buttons[b]?.pressed) delete parts[moves[{ 12: 'up', 13: 'down', 14: 'left', 15: 'right' }[b]]];
