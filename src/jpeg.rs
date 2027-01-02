@@ -167,6 +167,18 @@ impl Pass {
     }
 }
 
+/// Its longer side, from the piece that says it.
+pub fn long(file: &[u8]) -> Option<usize> {
+    let mut at = 2;
+    loop {
+        let &[0xff, kind, a, b, _, h1, h2, w1, w2] = file.get(at..at + 9)? else { return None };
+        if matches!(kind, 0xc0..=0xc2) {
+            return Some(usize::from(u16::from_be_bytes([h1, h2]).max(u16::from_be_bytes([w1, w2]))));
+        }
+        at += 2 + usize::from(u16::from_be_bytes([a, b]));
+    }
+}
+
 /// How wide and high it is, and its pixels, row by row from above.
 pub fn read(file: &[u8], most: usize) -> Result<(usize, usize, Vec<[u8; 4]>), String> {
     let mut tables = [[1_i32; 64]; 4];
@@ -350,6 +362,146 @@ fn light(p: &Part, table: &[i32; 64]) -> Vec<u8> {
     all
 }
 
+/// How coarse each of the 64 numbers of a block may be: the example for brightness in the standard. Colors get the same, because in a
+/// picture they can also say where a surface faces.
+#[cfg(not(target_family = "wasm"))]
+const COARSE: [u8; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80,
+    62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98,
+    112, 100, 103, 99,
+];
+
+/// Short codes for what is there often: how many there are of each length, and what they mean.
+#[cfg(not(target_family = "wasm"))]
+fn codes(mut often: [u32; 256]) -> Codes {
+    loop {
+        // The last one means nothing and is the rarest, because no code may be all ones.
+        let mut trees: Vec<(u32, Vec<usize>)> = (0..256).filter(|i| often[*i] > 0).map(|i| (often[i] + 1, vec![i])).collect();
+        trees.push((0, vec![256]));
+        let mut long = [0; 257];
+        while trees.len() > 1 {
+            trees.sort_by_key(|t| std::cmp::Reverse(t.0));
+            let (Some(a), Some(b)) = (trees.pop(), trees.pop()) else { break };
+            let both = [a.1, b.1].concat();
+            both.iter().for_each(|i| long[*i] += 1);
+            trees.push((a.0 + b.0, both));
+        }
+        if long.iter().any(|l| *l > 16) {
+            often.iter_mut().for_each(|n| *n = n.div_ceil(2));
+            continue;
+        }
+        let mut means: Vec<usize> = (0..257).filter(|i| long[*i] > 0).collect();
+        means.sort_by_key(|i| (long[*i], *i));
+        let mut out = Codes::default();
+        // The one without a meaning is as long as any, and the highest of those.
+        for i in means.into_iter().filter(|i| *i < 256) {
+            out.counts[long[i] - 1] += 1;
+            out.means.push(i as u8);
+        }
+        return out;
+    }
+}
+
+/// A photograph in the usual kind, which is much smaller than as a `.png`. `good`: from 50 to 100.
+#[cfg(not(target_family = "wasm"))]
+pub fn write(wide: usize, high: usize, pixels: &[[u8; 4]], good: u32) -> Vec<u8> {
+    let parts = if pixels.iter().all(|p| p[0] == p[1] && p[1] == p[2]) { 1 } else { 3 };
+    let coarse = COARSE.map(|q| ((u32::from(q) * (200 - good * 2) + 50) / 100).clamp(1, 255) as u8);
+    let wave: [[f32; 8]; 8] = std::array::from_fn(|u| {
+        std::array::from_fn(|x| {
+            ((2 * x + 1) as f32 * u as f32 * PI / 16.0).cos() * if u == 0 { FRAC_1_SQRT_2 } else { 1.0 } / 2.0
+        })
+    });
+    // What to write: which codes, which of them, and how many bits come after it.
+    let (mut all, mut often, mut last) = (Vec::new(), [[0u32; 256]; 4], [0i32; 3]);
+    for (by, bx) in (0..high.div_ceil(8)).flat_map(|y| (0..wide.div_ceil(8)).map(move |x| (y, x))) {
+        for (part, last) in last.iter_mut().enumerate().take(parts) {
+            let value = |x: usize, y: usize| {
+                let p = pixels[(by * 8 + y).min(high - 1) * wide + (bx * 8 + x).min(wide - 1)];
+                let [r, g, b] = [p[0], p[1], p[2]].map(f32::from);
+                match part {
+                    0 => 0.299 * r + 0.587 * g + 0.114 * b - 128.0,
+                    1 => -0.168_736 * r - 0.331_264 * g + 0.5 * b,
+                    _ => 0.5 * r - 0.418_688 * g - 0.081_312 * b,
+                }
+            };
+            let plain: [[f32; 8]; 8] = std::array::from_fn(|y| std::array::from_fn(|x| value(x, y)));
+            let rows = plain.map(|row| wave.map(|w| (0..8).map(|x| w[x] * row[x]).sum::<f32>()));
+            let kind = part.min(1);
+            let number = |i: usize| {
+                let (u, v) = (ORDER[i] % 8, ORDER[i] / 8);
+                ((0..8).map(|y| wave[v][y] * rows[y][u]).sum::<f32>() / f32::from(coarse[ORDER[i]])).round() as i32
+            };
+            let mut put = |table: usize, skip: usize, n: i32| {
+                let bits = 32 - n.unsigned_abs().leading_zeros() as usize;
+                often[table][skip << 4 | bits] += 1;
+                // Those below zero begin with a 0.
+                all.push((table, skip << 4 | bits, if n < 0 { n + (1 << bits) - 1 } else { n } as u32, bits));
+            };
+            let first = number(0);
+            put(kind, 0, first - *last);
+            *last = first;
+            let mut skip = 0;
+            for n in (1..64).map(number) {
+                if n == 0 {
+                    skip += 1;
+                    continue;
+                }
+                (0..skip / 16).for_each(|_| put(kind + 2, 15, 0));
+                put(kind + 2, skip % 16, n);
+                skip = 0;
+            }
+            if skip > 0 {
+                put(kind + 2, 0, 0);
+            }
+        }
+    }
+    let codes = often.map(codes);
+    let mut out = vec![0xff, 0xd8];
+    let mut piece = |name: u8, data: &[u8]| {
+        out.extend([0xff, name]);
+        out.extend((data.len() as u16 + 2).to_be_bytes());
+        out.extend(data);
+    };
+    let kinds = parts.min(2);
+    piece(0xdb, &[&[0][..], &ORDER.map(|n| coarse[n])].concat());
+    let [[h1, h2], [w1, w2]] = [high, wide].map(|n| (n as u16).to_be_bytes());
+    let each = |f: fn(u8) -> [u8; 3]| (0..parts as u8).flat_map(f).collect::<Vec<u8>>();
+    piece(0xc0, &[&[8, h1, h2, w1, w2, parts as u8][..], &each(|i| [i + 1, 0x11, 0])].concat());
+    for (i, c) in codes.iter().enumerate().filter(|(i, _)| i % 2 < kinds) {
+        piece(0xc4, &[&[(i / 2 * 16 + i % 2) as u8][..], &c.counts, &c.means].concat());
+    }
+    let which: Vec<u8> = (0..parts as u8).flat_map(|i| [i + 1, i.min(1) * 0x11]).collect();
+    piece(0xda, &[&[parts as u8][..], &which, &[0, 63, 0]].concat());
+    let bits = codes.map(|c| {
+        let (mut out, mut code, mut means) = ([(0u32, 0usize); 256], 0, c.means.iter());
+        for (long, count) in c.counts.iter().enumerate() {
+            for i in means.by_ref().take(usize::from(*count)) {
+                out[usize::from(*i)] = (code, long + 1);
+                code += 1;
+            }
+            code <<= 1;
+        }
+        out
+    });
+    let (mut now, mut have) = (0u64, 0);
+    for (table, what, n, more) in all.into_iter().chain([(4, 0, 127, 7)]) {
+        let (code, long) = if table == 4 { (0, 0) } else { bits[table][what] };
+        now = (now << long | u64::from(code)) << more | u64::from(n);
+        have += long + more;
+        while have >= 8 {
+            have -= 8;
+            let byte = (now >> have) as u8;
+            out.push(byte);
+            if byte == 0xff {
+                out.push(0);
+            }
+        }
+    }
+    out.extend([0xff, 0xd9]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +545,30 @@ mod tests {
                     let _ = read(&wrong, 64);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn what_is_written_reads_as_it_was() {
+        // Soft colors with a hard edge, in a size that no block fits.
+        let (wide, high) = (93, 50);
+        let pixel = |i: usize| {
+            let (x, y) = (i % wide, i / wide);
+            if x > 60 && y > 20 { [250, 30, 20, 255] } else { [(x * 2) as u8, (y * 4) as u8, ((x * y) / 20) as u8, 255] }
+        };
+        let color: Vec<[u8; 4]> = (0..wide * high).map(pixel).collect();
+        let grey: Vec<[u8; 4]> = color.iter().map(|p| [p[0], p[0], p[0], 255]).collect();
+        for from in [&color, &grey] {
+            let file = write(wide, high, from, 90);
+            assert!(file.len() < wide * high / 2, "{}", file.len());
+            let (w, h, to) = read(&file, 2048).unwrap();
+            let off = from.iter().flatten().zip(to.iter().flatten()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>();
+            assert!((w, h) == (wide, high) && off / (wide * high * 3) as f64 <= 2.0, "{}", off / (wide * high * 3) as f64);
+        }
+        // One color alone, and the largest jumps.
+        for from in [vec![[7, 7, 7, 255]; 64], (0..64).map(|i| if i % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] }).collect()] {
+            let (_, _, to) = read(&write(8, 8, &from, 100), 64).unwrap();
+            assert!(from.iter().zip(&to).all(|(a, b)| a[0].abs_diff(b[0]) < 4), "{to:?}");
         }
     }
 }

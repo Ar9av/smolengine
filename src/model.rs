@@ -2,6 +2,7 @@
 
 use crate::figure::{Bones, Faces, MOST_BONES, MOST_MOVES, Node, Rig};
 use crate::mesh::{FACE, Mesh, Vertex};
+use crate::squeeze;
 use crate::texture::{self, Texture};
 use crate::world::TEXTURES;
 use rapier3d::glamx::{Mat3, Mat4, Quat, Vec3};
@@ -11,13 +12,15 @@ use std::rc::Rc;
 
 const MOST_CORNERS: usize = 200_000;
 const MOST_PARTS: usize = 10_000;
+/// What a file may need, next to other ways to say how it looks.
+const KNOWN: [&str; 3] = [squeeze::NAME, "KHR_mesh_quantization", "KHR_texture_transform"];
 pub const MOST_FACES: usize = 256;
 /// Corners in all faces of a game together, each with how far it moves. Each takes 32 bytes.
 pub const MOST_MOVED: usize = 500_000;
 
 pub struct File {
     pub json: Json,
-    data: Vec<u8>,
+    pub data: Vec<u8>,
 }
 
 /// What is in a file.
@@ -346,59 +349,12 @@ impl File {
 /// The textures so far, each with the number of its material.
 type Pictures = Vec<(usize, Texture)>;
 
-/// The same model without the movements that have other names, and without what only they need. None if that changes nothing.
-pub fn lighter(bytes: &[u8], used: &BTreeSet<&str>) -> Option<Vec<u8>> {
+/// What a file says about itself, and its numbers.
+pub(crate) fn parts(bytes: &[u8]) -> Option<(Json, Vec<u8>)> {
     let word = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize);
-    let text_end = 20 + word(12).filter(|_| bytes.starts_with(b"glTF"))?;
-    let mut j: Json = serde_json::from_slice(bytes.get(20..text_end)?).ok()?;
-    let data = bytes.get(text_end + 8..)?;
-    // Names and numbers stay, so that the same movements are found.
-    for a in j["animations"].as_array_mut()?.iter_mut().filter(|a| !used.contains(a["name"].as_str().unwrap_or_default())) {
-        (a["channels"], a["samplers"]) = (Json::Array(Vec::new()), Json::Array(Vec::new()));
-    }
-    // Every number with one of these names, wherever it is.
-    fn find(j: &Json, names: &[&str], out: &mut BTreeSet<usize>) {
-        match j {
-            Json::Array(all) => all.iter().for_each(|v| find(v, names, out)),
-            Json::Object(all) => all.iter().for_each(|(name, v)| match v.as_u64() {
-                Some(n) if names.is_empty() || names.contains(&name.as_str()) => _ = out.insert(n as usize),
-                _ => find(v, if ["attributes", "targets"].contains(&name.as_str()) { &[] } else { names }, out),
-            }),
-            _ => {}
-        }
-    }
-    let (mut lists, mut views) = (BTreeSet::new(), BTreeSet::new());
-    for part in ["meshes", "skins", "animations", "extensions"] {
-        find(&j[part], &["indices", "inverseBindMatrices", "input", "output"], &mut lists);
-    }
-    for (name, v) in j.as_object()?.iter().filter(|(name, _)| *name != "bufferViews") {
-        match v.as_array().filter(|_| name == "accessors") {
-            Some(all) => lists.iter().filter_map(|i| all.get(*i)).for_each(|a| find(a, &["bufferView"], &mut views)),
-            None => find(v, &["bufferView"], &mut views),
-        }
-    }
-    let nothing = || Json::Object(Default::default());
-    j["accessors"].as_array_mut()?.iter_mut().enumerate().filter(|(i, _)| !lists.contains(i)).for_each(|(_, a)| *a = nothing());
-    j["bufferViews"].as_array_mut()?.iter_mut().enumerate().filter(|(i, _)| !views.contains(i)).for_each(|(_, v)| *v = nothing());
-    let mut kept = Vec::new();
-    for v in j["bufferViews"].as_array_mut()?.iter_mut().filter(|v| v["buffer"] == 0) {
-        let from = whole(&v["byteOffset"]);
-        let part = data.get(from..from.checked_add(whole(&v["byteLength"]))?)?;
-        (v["byteOffset"], v["byteLength"]) = (kept.len().into(), part.len().into());
-        kept.extend(part);
-        kept.resize(kept.len().next_multiple_of(4), 0);
-        // Parts that overlap would make it larger.
-        if kept.len() > data.len() {
-            return None;
-        }
-    }
-    *j["buffers"].get_mut(0)?.get_mut("byteLength")? = kept.len().into();
-    let mut text = j.to_string();
-    text.extend(std::iter::repeat_n(' ', text.len().next_multiple_of(4) - text.len()));
-    let long = |n: usize| (n as u32).to_le_bytes();
-    let all = 28 + text.len() + kept.len();
-    let head = [b"glTF", &long(2)[..], &long(all), &long(text.len()), b"JSON", text.as_bytes(), &long(kept.len()), b"BIN\0"];
-    (all < bytes.len()).then(|| [&head.concat()[..], &kept].concat())
+    let end = word(12).filter(|_| bytes.starts_with(b"glTF") && word(4) == Some(2))?.checked_add(20)?;
+    let json = serde_json::from_slice(bytes.get(20..end)?).ok()?;
+    Some((json, bytes.get(end + 8..).unwrap_or(&[]).to_vec()))
 }
 
 /// What was read so far.
@@ -438,15 +394,14 @@ pub fn read(bytes: &[u8]) -> Result<Model, String> {
     if !bytes.starts_with(b"glTF") || word(4) != Some(2) {
         return Err("this is not a .glb file (glTF 2, all in one file)".into());
     }
-    let broken = || "it is cut off or broken".to_string();
-    let text_end = word(12).and_then(|n| n.checked_add(20)).ok_or_else(broken)?;
-    let json: Json = serde_json::from_slice(bytes.get(20..text_end).ok_or_else(broken)?).map_err(|_| broken())?;
-    let file = File { json, data: bytes.get(text_end + 8..).unwrap_or(&[]).to_vec() };
-    let j = &file.json;
-    let needs = j["extensionsRequired"].as_array().into_iter().flatten().filter_map(Json::as_str);
-    if let Some(name) = needs.into_iter().find(|n| !n.starts_with("KHR_materials_") && *n != "KHR_texture_transform") {
-        return Err(format!("it needs {name}, which is not supported: export it without compression"));
+    let (mut json, mut data) = parts(bytes).ok_or("it is cut off or broken")?;
+    let needs = json["extensionsRequired"].as_array().into_iter().flatten().filter_map(Json::as_str);
+    if let Some(name) = needs.into_iter().find(|n| !n.starts_with("KHR_materials_") && !KNOWN.contains(n)) {
+        return Err(format!("it needs {name}, which is not supported: export it without compression, or with {}", squeeze::NAME));
     }
+    squeeze::expand(&mut json, &mut data)?;
+    let file = File { json, data };
+    let j = &file.json;
     if !j["buffers"][0]["uri"].is_null() {
         return Err("its data is in another file: export it as one .glb".into());
     }
