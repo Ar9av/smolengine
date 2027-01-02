@@ -96,7 +96,7 @@ impl World {
             let Some(i) = self.find(car.id) else { continue };
             let t = &mut self.things[i];
             let (Some(w), Some(body)) = (&game.kinds[t.kind].wheels, t.body) else { continue };
-            let gravity = game.pull(t.kind);
+            let (kind, gravity) = (t.kind, game.pull(t.kind));
             let [gas, steer] = t.drive.take().unwrap_or([0.0; 2]);
             let p = &mut self.physics.0;
             let b = &p.bodies[body];
@@ -114,7 +114,7 @@ impl World {
                     wheel.steering += (steer * most - wheel.steering).clamp(-0.06, 0.06);
                 }
             }
-            let own = QueryFilter::default().exclude_rigid_body(body).exclude_sensors();
+            let own = QueryFilter::default().exclude_rigid_body(body).exclude_sensors().groups(game.kinds[kind].layer);
             let (ask, bodies) = (p.narrow_phase.query_dispatcher(), &mut p.bodies);
             car.drive.update_vehicle(DT, p.broad_phase.as_query_pipeline_mut(ask, bodies, &mut p.colliders, own));
             // Parked: brakes only see the speed that gravity already gave it, so a car would creep down every slope.

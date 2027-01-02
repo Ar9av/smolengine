@@ -25,7 +25,10 @@ const MOST_LATER: usize = 10_000;
 const MOST_LOOPS: usize = 10_000;
 /// Events kept for one play. Later ones are dropped, so that a rule that prints without end cannot fill the memory.
 pub const MOST_EVENTS: usize = 50_000;
-pub const EVENTS: [&str; 5] = ["start", "tick", "touch", "break", "hear"];
+/// The last two came later: a function that takes something else can have their names, and a movement too.
+pub const EVENTS: [&str; 7] = ["start", "tick", "touch", "break", "hear", "hit", "leave"];
+pub const HIT: usize = 5;
+pub const LEAVE: usize = 6;
 
 /// A thing, as rules see it: its place in the list. That place only changes between ticks, when no rule runs.
 #[derive(Clone, Copy, PartialEq)]
@@ -1004,7 +1007,7 @@ pub struct Rules {
     ast: AST,
     shared: Rc<Shared>,
     /// For each kind, the names of the rules it has, in the order of `EVENTS`.
-    hooks: Vec<[Option<String>; 3]>,
+    hooks: Vec<[Option<String>; EVENTS.len()]>,
     /// For each kind, which field says what it does now, and the names of its rules for that.
     states: Vec<(usize, Vec<String>)>,
 }
@@ -1031,8 +1034,12 @@ impl Rules {
             return Err(mistakes);
         }
         let names = functions(&ast);
-        let hook = |kind: &str, event: &str| Some(format!("{kind}_{event}")).filter(|n| names.contains_key(n));
-        let hooks = shared.game.kind_names().map(|k| [0, 1, 2].map(|e| hook(k, EVENTS[e]))).collect();
+        let hook = |kind: &str, event: usize| {
+            let name = format!("{kind}_{}", EVENTS[event]);
+            let fits = names.get(&name).is_some_and(|n| event < 3 || n.contains(&form(event).0));
+            fits.then_some(name)
+        };
+        let hooks = shared.game.kind_names().map(|k| std::array::from_fn(|e| hook(k, e))).collect();
         Ok(Self { engine, ast, shared: shared.clone(), hooks, states })
     }
 
@@ -1066,6 +1073,13 @@ impl Rules {
         self.hooks[kind][event].as_ref().map_or(Ok(()), |name| self.run(name, me, other.map(|o| Dynamic::from(Me(o)))))
     }
 
+    /// Runs the rule for the beginning of a touch, if the thing's kind has it.
+    pub fn hit(&self, me: usize, other: usize, speed: f32) -> Result<(), String> {
+        let kind = self.shared.world.borrow().things[me].kind;
+        let with = [Dynamic::from(Me(other)), f64::from(speed).into()];
+        self.hooks[kind][HIT].as_ref().map_or(Ok(()), |name| self.run(name, me, with))
+    }
+
     /// Runs what `after` put off.
     pub fn later(&self, me: usize, rule: &str) -> Result<(), String> {
         let name = format!("{}_{rule}", self.shared.game.kinds[self.shared.world.borrow().things[me].kind].name);
@@ -1086,7 +1100,7 @@ impl Rules {
         let name = format!("{}_{rule}", self.shared.game.kinds[self.shared.world.borrow().things[me].kind].name);
         let counts: Vec<usize> = self.ast.iter_fn_def().filter(|f| f.name == name.as_str()).map(|f| f.params.len()).collect();
         // Who made that noise is gone for good.
-        if counts.is_empty() || EVENTS.contains(&rule) && with.as_ref().is_some_and(Dynamic::is_unit) {
+        if counts.is_empty() || EVENTS[..5].contains(&rule) && with.as_ref().is_some_and(Dynamic::is_unit) {
             return Ok(());
         }
         if !counts.contains(&(2 + usize::from(with.is_some()))) {
@@ -1096,14 +1110,13 @@ impl Rules {
         self.run(&name, me, with)
     }
 
-    fn run(&self, name: &str, me: usize, with: Option<Dynamic>) -> Result<(), String> {
+    fn run(&self, name: &str, me: usize, with: impl IntoIterator<Item = Dynamic>) -> Result<(), String> {
+        let with: Vec<Dynamic> = with.into_iter().collect();
         let options = CallFnOptions::new().eval_ast(false);
         let scope = &mut Scope::new();
         let before = self.shared.steps.get();
-        let result = match with.clone() {
-            Some(with) => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me), with)),
-            None => self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, (G, Me(me))),
-        };
+        let args: Vec<Dynamic> = [Dynamic::from(G), Dynamic::from(Me(me))].into_iter().chain(with.iter().cloned()).collect();
+        let result = self.engine.call_fn_with_options::<Dynamic>(options, scope, &self.ast, name, args);
         self.shared.steps.set(self.shared.steps.get() + self.shared.call.replace(0));
         if let Some(costs) = &mut *self.shared.costs.borrow_mut() {
             let (c, tick) = (costs.entry(name.to_string()).or_default(), self.shared.world.borrow().tick);
@@ -1120,7 +1133,7 @@ impl Rules {
                 format!("{} at {}", self.shared.game.kinds[t.kind].name, crate::describe::point(t.at))
             };
             // Not where it is, or one that moves would seem to be another one on each tick.
-            with.as_ref().map_or_else(|| name.to_string(), |v| format!("{name} with {}", show(v)))
+            with.first().map_or_else(|| name.to_string(), |v| format!("{name} with {}", show(v)))
         });
         result.map(drop).map_err(|e| {
             let (at, text) = explain(*e);
@@ -1392,6 +1405,15 @@ fn maps(ast: &AST) -> bool {
     found
 }
 
+/// How many values the rule for an event takes, and how it is written.
+fn form(event: usize) -> (usize, &'static str) {
+    match event {
+        0 | 1 => (2, "(g, me)"),
+        HIT => (4, "(g, me, other, speed)"),
+        _ => (3, "(g, me, other)"),
+    }
+}
+
 /// Function names, each with the parameter counts it is defined with. Unnamed inline functions are left out.
 fn functions(ast: &AST) -> HashMap<String, Vec<usize>> {
     let mut out: HashMap<String, Vec<usize>> = HashMap::new();
@@ -1432,14 +1454,14 @@ impl Reading<'_> {
             let hook =
                 f.name.rsplit_once('_').and_then(|(k, e)| Some((self.game.kind(k)?, EVENTS.iter().position(|x| *x == e)?)));
             // Other functions could already have the names of these.
-            let hook = hook.filter(|h| h.1 < 3 || f.params.len() == 3);
+            let hook = hook.filter(|h| h.1 < 3 || f.params.len() == form(h.1).0);
             let rhai::ScriptFuncPayload::Statements(body) = &f.body;
             if let Some((kind, event)) = hook {
-                let form = if event < 2 { "(g, me)" } else { "(g, me, other)" };
-                if f.params.len() != 2 + usize::from(event >= 2) {
+                let (many, form) = form(event);
+                if f.params.len() != many {
                     self.out.push(line(body.position(), format!("write it as fn {}{form}", f.name)));
                 }
-                if (2..4).contains(&event) && self.game.kinds[kind].body == Body::None {
+                if matches!(event, 2 | 3 | HIT | LEAVE) && self.game.kinds[kind].body == Body::None {
                     self.out.push(line(
                         body.position(),
                         format!("{} never runs: the body of {} is \"none\"", f.name, self.game.kinds[kind].name),
@@ -1493,11 +1515,11 @@ impl Reading<'_> {
             // A helper that is not used yet is fine. One that was meant to be a rule is not.
             let text = unknown("rule", &name, hooks.iter().map(String::as_str));
             let meant = text.contains("did you mean")
-                || EVENTS.iter().any(|e| name.ends_with(&format!("_{e}")))
+                || EVENTS[..5].iter().any(|e| name.ends_with(&format!("_{e}")))
                 || self.game.kind_names().any(|k| name.starts_with(&format!("{k}_")));
             if meant && !self.used.contains(&name) {
                 let wrong = format!("nothing ever calls {name}: {text}");
-                let form = format!("write it as fn {name}(g, me, other)");
+                let form = format!("write it as fn {name}{}", form(if name.ends_with("_hit") { HIT } else { LEAVE }).1);
                 self.out.push(line(at, if hooks.contains(&name) { form } else { wrong }));
             }
         }

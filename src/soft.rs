@@ -240,7 +240,7 @@ impl World {
         let pose = t.pose();
         b.positions.iter_mut().for_each(|p| *p = pose * *p);
         let user = b.user_data | u128::from(t.id);
-        b.collider_template = b.collider_template.map(|c| c.user_data(user));
+        b.collider_template = b.collider_template.map(|c| c.user_data(user).collision_groups(game.kinds[t.kind].layer));
         let handle = physics.insert_soft_body(b);
         // From now on it has no direction of its own.
         (t.soft, t.turn) = (Some(handle), 0.0);

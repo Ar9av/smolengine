@@ -8,7 +8,7 @@ use crate::land::{self, Land};
 use crate::mesh;
 use crate::play::Keys;
 use crate::route::Way;
-use crate::rules::{Rules, Shared};
+use crate::rules::{HIT, LEAVE, Rules, Shared};
 use crate::sow::Grown;
 use crate::things::Things;
 use crate::world::{Body, Game, Kind, Paint, Place, Value, linear};
@@ -163,6 +163,9 @@ impl Space<'_> {
         (step && self.near(&up, GAP).iter().all(|n| n.2 >= 0.0)).then_some(up)
     }
 }
+
+/// A thing, where it was before it moved, and how fast.
+type Was = (usize, [f32; 3], [f32; 3]);
 
 /// The physics shape of each kind. It comes from the same text as the picture, so the two cannot disagree.
 pub type Shapes = Vec<Option<SharedShape>>;
@@ -448,6 +451,8 @@ pub struct World {
     /// The tick, and the places looked at in it to find ways.
     pub(crate) searched: (u32, usize),
     pub(crate) cars: Vec<Car>,
+    /// The ids of those that touch now, if one of the two has a rule for the beginning or the end of that.
+    touches: BTreeSet<(u32, u32)>,
     pub(crate) physics: Physics,
 }
 
@@ -479,6 +484,7 @@ impl World {
             told: Vec::new(),
             searched: (0, 0),
             cars: Vec::new(),
+            touches: BTreeSet::new(),
             physics: Physics(PhysicsWorld::default()),
         };
         w.enter(game, shapes, level)?;
@@ -494,6 +500,7 @@ impl World {
         self.later.clear();
         self.told.clear();
         self.cars.clear();
+        self.touches.clear();
         (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
         self.entered = self.tick;
         // A place means nothing in another level.
@@ -573,6 +580,7 @@ impl World {
         if let (Some(b), Some(shape)) = (builder, &shapes[kind]) {
             let mut collider =
                 ColliderBuilder::new(shape.clone()).restitution(k.bounce).friction(k.friction).user_data(u128::from(id));
+            collider = collider.collision_groups(k.layer);
             if let Some(mass) = k.mass {
                 collider = collider.mass(mass);
             }
@@ -629,9 +637,9 @@ impl World {
         Vector::from(self.things[a].at).distance(self.things[b].at.into())
     }
 
-    /// Moves everything, and returns where each thing that is awake was before.
-    fn advance(&mut self, game: &Game, shapes: &Shapes) -> Vec<(usize, [f32; 3])> {
-        let was = self.things.awake().map(|i| (i, self.things[i].at)).collect();
+    /// Moves everything, and returns where each thing that is awake was before, and how fast.
+    fn advance(&mut self, game: &Game, shapes: &Shapes) -> Vec<Was> {
+        let was = self.things.awake().map(|i| (i, self.things[i].at, self.things[i].vel)).collect();
         let flows = self.flows(game, shapes);
         for i in self.things.awake().take_while(|_| !flows.is_empty()).collect::<Vec<_>>() {
             if self.things[i].alive && matches!(game.kinds[self.things[i].kind].body, Body::Dynamic | Body::Soft) {
@@ -776,7 +784,8 @@ impl World {
             self.tiles.entry(at).or_insert_with(|| {
                 let (place, shape) = land.tile(at);
                 let tile = ColliderBuilder::new(shape).restitution(kind.bounce).friction(kind.friction).user_data(u128::from(id));
-                p.colliders.insert_with_parent(tile.translation(place), body, &mut p.bodies)
+                let tile = tile.translation(place).collision_groups(kind.layer);
+                p.colliders.insert_with_parent(tile, body, &mut p.bodies)
             });
         }
     }
@@ -826,7 +835,8 @@ impl World {
     /// Hills have no inside, so what is fast or pressed down could fall through them for ever. It comes back up.
     fn above_ground(&mut self, i: usize, game: &Game) {
         let t = &self.things[i];
-        if !t.alive || game.kinds[t.kind].body != Body::Dynamic {
+        let through = |id: &u32| self.find(*id).is_some_and(|n| game.passes(t.kind, self.things[n].kind));
+        if !t.alive || game.kinds[t.kind].body != Body::Dynamic || self.lands.iter().any(through) {
             return;
         }
         let Some(now) = t.body.and_then(|b| self.physics.0.bodies.get(b)).map(|b| b.translation()) else { return };
@@ -884,7 +894,9 @@ impl World {
     }
 
     fn solid(&self, game: &Game, shapes: &Shapes, i: usize, ray: &Ray) -> Option<(usize, f32)> {
-        let solid = |t: &Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger);
+        let me = self.things[i].kind;
+        let solid =
+            |t: &Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger) && !game.passes(me, t.kind);
         self.meets(game, shapes, ray, |n, t| n != i && solid(t))
     }
 
@@ -896,13 +908,16 @@ impl World {
         let faces = match self.outside(shapes, n) {
             Some((pose, shape)) => shape.cast_ray_and_get_normal(&pose, &ray, 1.0, true)?.normal,
             // Wide hills have no shape of their own.
-            None => {
-                let high = |x: f32, z: f32| self.height(game, at.x + x, at.z + z).unwrap_or(at.y);
-                let [x, z] = [high(-0.1, 0.0) - high(0.1, 0.0), high(0.0, -0.1) - high(0.0, 0.1)];
-                Vector::new(x, 0.2, z).normalize()
-            }
+            None => self.slope(game, at),
         };
         Some((n, at.into(), faces.into(), ray.dir.length() * part))
+    }
+
+    /// Which way the ground of hills faces.
+    fn slope(&self, game: &Game, at: Vector) -> Vector {
+        let high = |x: f32, z: f32| self.height(game, at.x + x, at.z + z).unwrap_or(at.y);
+        let [x, z] = [high(-0.1, 0.0) - high(0.1, 0.0), high(0.0, -0.1) - high(0.0, 0.1)];
+        Vector::new(x, 0.2, z).normalize()
     }
 
     /// The first thing on a way, and how much of the way is before it. What sleeps is where the physics engine knows it.
@@ -958,7 +973,7 @@ impl World {
         self.physics.place(body, t.pose());
         let physics = &self.physics.0;
         let solid = |_: ColliderHandle, c: &Collider| c.user_data & crate::soft::PARTS == 0;
-        let filter = QueryFilter::default().exclude_rigid_body(body).predicate(&solid);
+        let filter = QueryFilter::default().exclude_rigid_body(body).predicate(&solid).groups(game.kinds[t.kind].layer);
         let space = Space { physics, filter, shape: &**shape };
         let (was_grounded, tick) = (t.grounded, self.tick);
         if t.stood.is_none() {
@@ -1054,7 +1069,7 @@ impl World {
     /// What is fixed comes from the tree of the physics engine, which knows it after the first tick. With `first` it is not asked.
     fn touching(
         &self,
-        was: &[(usize, [f32; 3])],
+        was: &[Was],
         game: &Game,
         shapes: &Shapes,
         wants: impl Fn(usize) -> bool,
@@ -1139,6 +1154,40 @@ impl World {
         out
     }
 
+    /// Whether two things that touched are still so close that this is not over. On very wide floors `touching` can miss a tick.
+    fn stay(&self, shapes: &Shapes, pair: (u32, u32)) -> bool {
+        let Some([a, b]) = self.find(pair.0).zip(self.find(pair.1)).map(|p| [p.0, p.1].map(|i| self.outside(shapes, i))) else {
+            return false;
+        };
+        a.zip(b).is_some_and(|(a, b)| way_out((&a.0, &*a.1.0), (&b.0, &*b.1.0), TOUCH * 2.0).is_some())
+    }
+
+    /// How fast two things that touch now came together, along the line between the places where they met.
+    fn closing(&self, was: &[Was], game: &Game, shapes: &Shapes, a: usize, b: usize) -> f32 {
+        let before =
+            |i: usize| was.binary_search_by_key(&i, |w| w.0).map_or((self.things[i].at, [0.0; 3]), |n| (was[n].1, was[n].2));
+        let speed = |i: usize| {
+            // The blow already changed the speed of these.
+            let struck = matches!(game.kinds[self.things[i].kind].body, Body::Dynamic | Body::Character | Body::Soft);
+            Vector::from(if struck { before(i).1 } else { self.things[i].vel })
+        };
+        let between = speed(a) - speed(b);
+        let (one, two) = (self.outside(shapes, a), self.outside(shapes, b));
+        let (Some(one), Some(two)) = (&one, &two) else {
+            let (hills, other) = if one.is_none() { (a, b) } else { (b, a) };
+            let faces = self.slope(game, self.things[other].at.into());
+            return (speed(hills) - speed(other)).dot(faces).max(0.0);
+        };
+        let way = |i: usize, pose: &Pose| pose.translation - Vector::from(before(i).0);
+        let (wa, wb) = (way(a, &one.0), way(b, &two.0));
+        let start = |pose: &Pose, way: Vector| Pose::from_parts(pose.translation - way, pose.rotation);
+        let options = ShapeCastOptions { target_distance: TOUCH, ..ShapeCastOptions::with_max_time_of_impact(1.0) };
+        let hit = cast_shapes(&start(&one.0, wa), wa, &*one.1.0, &start(&two.0, wb), wb, &*two.1.0, options);
+        let faces = hit.ok().flatten().map(|h| one.0.rotation * h.normal1);
+        let near = || way_out((&one.0, &*one.1.0), (&two.0, &*two.1.0), TOUCH * 2.0).map(|n| -n.0);
+        faces.or_else(near).filter(|n| n.is_finite()).map_or(between.length(), |n| between.dot(n).max(0.0))
+    }
+
     /// Pairs where something starts inside a solid thing, deeper than a touch.
     pub fn stuck_together(&self, game: &Game, shapes: &Shapes) -> Vec<(usize, usize)> {
         let loose = |i: usize| matches!(game.kinds[self.things[i].kind].body, Body::Character | Body::Dynamic);
@@ -1146,10 +1195,13 @@ impl World {
         let depth = |i: usize, j: usize| {
             let (a, b) = (&self.things[i], &self.things[j]);
             let (Some(sa), Some(sb)) = (&shapes[a.kind], &shapes[b.kind]) else { return 0.0 };
+            if game.passes(a.kind, b.kind) {
+                return 0.0;
+            }
             way_out((&a.pose(), &**sa), (&b.pose(), &**sb), 0.0).map_or(0.0, |c| -c.1)
         };
         // Before the first tick all are awake.
-        let still: Vec<_> = self.things.awake().map(|i| (i, self.things[i].at)).collect();
+        let still: Vec<_> = self.things.awake().map(|i| (i, self.things[i].at, [0.0; 3])).collect();
         let pairs = self.touching(&still, game, shapes, |_| true, true);
         pairs.into_iter().filter(|&(i, j)| (loose(i) || loose(j)) && solid(i) && solid(j) && depth(i, j) > 0.05).collect()
     }
@@ -1172,6 +1224,9 @@ impl World {
         }
         if !self.told.is_empty() {
             b.extend(format!("{:?}", self.told).bytes());
+        }
+        if !self.touches.is_empty() {
+            b.extend(format!("{:?}", self.touches).bytes());
         }
         if !self.grown.taken.is_empty() {
             b.extend(format!("{:?}", self.grown.taken).bytes());
@@ -1281,7 +1336,24 @@ impl Sim {
         self.shared.events.borrow_mut().retain(|e| e.tick < w.tick);
     }
 
-    /// Runs one tick: the start and tick rules, then all movement, then the touch rules, then what things were told. Does nothing once the game is over.
+    /// Tells both of each pair that touched until now and passes a test that this is over. Whether there were any.
+    fn part(&self, over: impl Fn(&World, (u32, u32)) -> bool) -> Result<bool, String> {
+        let world = &self.shared.world;
+        let gone: Vec<_> = { world.borrow().touches.iter().copied().filter(|p| over(&world.borrow(), *p)).collect() };
+        for (a, b) in &gone {
+            world.borrow_mut().touches.remove(&(*a, *b));
+            for (me, other) in [(a, b), (b, a)] {
+                // One that was removed in this tick is still there to be asked.
+                let pair = { world.borrow().find(*me).zip(world.borrow().things.binary_search_by_key(other, |t| t.id).ok()) };
+                if let Some((me, other)) = pair {
+                    self.rules.call(LEAVE, me, Some(other))?;
+                }
+            }
+        }
+        Ok(!gone.is_empty())
+    }
+
+    /// Runs one tick: the start and tick rules, then all movement, then the rules for touches, then what things were told. Does nothing once the game is over.
     pub fn step(&self, keys: Keys) -> Result<(), String> {
         let s = &self.shared;
         if s.world.borrow().over.is_some() {
@@ -1331,9 +1403,28 @@ impl Sim {
         let moved = clock();
         self.rules.look(|| "movement".into());
         let touched = clock();
-        let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, |kind| self.rules.has(kind, 2), false);
+        let meets = |kind: usize| self.rules.has(kind, HIT) || self.rules.has(kind, LEAVE);
+        let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, |kind| self.rules.has(kind, 2) || meets(kind), false);
+        let (now, speeds) = {
+            let w = s.world.borrow();
+            let ids = |p: &(usize, usize)| (w.things[p.0].id, w.things[p.1].id);
+            let wanted = pairs.iter().filter(|p| meets(w.things[p.0].kind) || meets(w.things[p.1].kind));
+            let now = wanted.map(ids).chain(w.touches.iter().copied().filter(|p| w.stay(&s.shapes, *p)));
+            let now: BTreeSet<(u32, u32)> = now.collect();
+            let new = |p: &(usize, usize)| now.contains(&ids(p)) && !w.touches.contains(&ids(p));
+            let speed = |p| new(p).then(|| w.closing(&was, &s.game, &s.shapes, p.0, p.1));
+            let speeds: Vec<Option<f32>> = pairs.iter().map(speed).collect();
+            (now, speeds)
+        };
         s.physics.set(s.physics.get() + moved - began + clock() - touched);
-        for (a, b) in pairs {
+        self.part(|_, pair| !now.contains(&pair))?;
+        s.world.borrow_mut().touches.extend(now);
+        for ((a, b), speed) in pairs.into_iter().zip(speeds) {
+            for (me, other) in [(a, b), (b, a)] {
+                if let Some(speed) = speed.filter(|_| alive(a) && alive(b)) {
+                    self.rules.hit(me, other, speed)?;
+                }
+            }
             if alive(a) && alive(b) {
                 self.rules.call(2, a, Some(b))?;
                 if alive(b) {
@@ -1349,6 +1440,8 @@ impl Sim {
                 self.rules.told(i, &rule, with.as_ref())?;
             }
         }
+        // A rule for the end of a touch can remove things too.
+        while self.part(|w, pair| w.find(pair.0).is_none() || w.find(pair.1).is_none())? {}
         // Still in this tick, so that rewinding to the start of the level keeps it.
         let next = s.world.borrow().next_level;
         if let Some(level) = next {

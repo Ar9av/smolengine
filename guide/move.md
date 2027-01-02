@@ -138,6 +138,20 @@ fn guard_tick(g, me) {
 fn guard_turn(g, me) { me.turn += 180; }
 ```
 
+## When things meet
+
+`<kind>_touch` runs on every tick of a touch. Two more rules run once:
+
+```
+fn player_hit(g, me, other, speed) { if speed > 12 { me.hp -= 1; } }
+fn door_hit(g, me, other, speed) { me.inside += 1; }
+fn door_leave(g, me, other) { me.inside -= 1; }
+```
+
+- `hit` runs when a touch begins, for solid things and triggers. `speed` is how fast the two came together where they met, in units a second: 14 for a fall of 5 units, about 0 to 2 for a step onto the next piece of floor. The speed of something that only turns does not count. Both things can have the rule; it runs before `touch`.
+- `leave` runs when the touch ends, also because `other` was removed, which can still be asked where it was. It does not run for a thing that is gone itself, nor when a new level begins.
+- Things that stand on each other when the level begins hit in the first tick, with a speed near 0.
+
 ## Telling others, noises and states
 
 - `tell(other, "hurt", 5)` runs `fn bat_hurt(g, me, value)` for a bat, at the end of the tick. Kinds without such a rule ignore it, so it can go to all that `blast`, `around` or a touch finds. Without a value the rule is `fn bat_hurt(g, me)`. What a rule tells while it is told something arrives in the next tick.

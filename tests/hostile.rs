@@ -347,6 +347,33 @@ fn the_worst_roads_are_refused_or_cost_little() {
     assert!(said.contains(r#"brook must stand where its hills are: "at": [0, 4, 0]"#), "{said}");
 }
 
+/// Layers for more kinds than there can be, and a crowd in which every touch begins and ends with something new.
+#[test]
+fn touches_and_layers_stay_within_their_limits() {
+    let kinds = |many: usize| {
+        let names: Vec<String> = (0..many).map(|i| format!("\"k{i}\"")).collect();
+        let all = names
+            .iter()
+            .map(|n| format!(r#"{n}: {{ "shape": "sphere .5", "body": "dynamic", "passes": [{}] }}"#, names.join(",")));
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ {} }}, "levels": {{ "l": [{{ "kind": "k0", "at": [0, 0, 0] }}] }} }}"#,
+            all.collect::<Vec<_>>().join(",")
+        );
+        Game::parse(&json, "").map(|g| (0..many).all(|k| g.passes(0, k))).map_err(|e| e.join("\n"))
+    };
+    assert_eq!(kinds(31), Ok(true));
+    assert!(kinds(32).unwrap_err().contains("up to 31 kinds"));
+    let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "a": { "shape": "sphere 2", "body": "trigger" } },
+        "levels": { "l": [{ "kind": "a", "at": [0, 0, 0] }, { "kind": "a", "at": [1, 0, 0] }] } }"#;
+    let rules = r#"fn a_leave(g, me, other) { if count("a") < 300 { create("a", other.x, 0, 0); } remove(me); remove(other); create("a", 0, 0, 0); }
+        fn a_hit(g, me, other, speed) { if speed < 0 { let bad = [1][7]; } remove(other); create("a", speed * 9999, 0, 0); create("a", 0, 0, 0); }"#;
+    let sim = Sim::new(&Rc::new(Game::parse(json, rules).unwrap()), 1, 0).unwrap();
+    let start = std::time::Instant::now();
+    let end = (0..30).find_map(|_| sim.step(Keys::default()).err());
+    assert!(end.as_ref().is_none_or(|e| e.contains("without end") || e.contains("never ends")), "{end:?}");
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
 /// Lamps and beams that are too many, too wide or nowhere.
 #[test]
 fn lamps_from_strangers_cannot_break_a_picture() {

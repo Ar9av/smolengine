@@ -15,6 +15,7 @@ use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::bounding_volume::Aabb;
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
+use rapier3d::prelude::{Group as Layer, InteractionGroups};
 use serde_json::{Map, Value as Json};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -143,6 +144,8 @@ pub struct Kind {
     /// What `check` says about its model.
     pub note: Option<String>,
     pub body: Body,
+    /// What goes through what, as the physics engine wants it.
+    pub layer: InteractionGroups,
     pub bounce: f32,
     pub friction: f32,
     pub paint: Paint,
@@ -378,6 +381,11 @@ impl Game {
     /// How much faster a kind falls with each second.
     pub fn pull(&self, kind: usize) -> f32 {
         self.gravity * self.kinds[kind].gravity
+    }
+
+    /// Whether things of these two kinds go through each other.
+    pub fn passes(&self, a: usize, b: usize) -> bool {
+        !self.kinds[a].layer.test(self.kinds[b].layer)
     }
 
     /// Whether a control has this key.
@@ -750,7 +758,7 @@ impl Reader {
             }
             let Some(clip) = self.clips[&key].clone() else { continue };
             let when = moments.get(name).copied();
-            if when.is_some() && plain.iter().chain(&EVENTS).any(|n| n == name) {
+            if when.is_some() && plain.iter().chain(&EVENTS[..5]).any(|n| n == name) {
                 self.say(&format!("{at}.{name}"), "cannot have \"at\": give the movement that act() plays a name of its own");
             }
             let seconds = self.number(&format!("{at}.{name}.at"), when, 0.0, 0.0, clip.seconds);
@@ -1068,6 +1076,7 @@ impl Reader {
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("wheels").is_some()) {
             kinds[i].wheels = self.wheels(&format!("kinds.{name}.wheels"), &v["wheels"], &kinds);
         }
+        self.passes(&members, &mut kinds);
         for i in 0..kinds.len() {
             if kinds[i].shape.as_ref().is_none_or(|s| s != RIVER) {
                 continue;
@@ -1285,10 +1294,10 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 35] = [
+        const KNOWN: [&str; 36] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn",
+            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1510,10 +1519,40 @@ impl Reader {
             beam,
             skin,
             body: body.unwrap_or(Body::None),
+            layer: InteractionGroups::all(),
             bounce,
             friction,
             paint,
             fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
+        }
+    }
+
+    /// Which kinds go through each other. Each one that is named gets a layer of its own.
+    fn passes(&mut self, members: &[(&str, &Json)], kinds: &mut [Kind]) {
+        const MOST: usize = 31;
+        let mut named = Vec::new();
+        for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("passes").is_some()) {
+            let at = format!("kinds.{name}.passes");
+            if matches!(kinds[i].body, Body::None | Body::Trigger) {
+                self.say(&at, "needs a solid body: everything goes through \"none\" and \"trigger\"");
+            }
+            for v in self.list(&at, v.get("passes")) {
+                let other = self.text(&at, Some(v));
+                let Some(k) = kinds.iter().position(|k| k.name == other) else {
+                    self.say(&at, unknown("kind", other, kinds.iter().map(|k| k.name.as_str())));
+                    continue;
+                };
+                if !named.contains(&k) {
+                    named.push(k);
+                }
+                let layer = named.iter().position(|n| *n == k).unwrap_or(0);
+                if layer >= MOST {
+                    return self.say(&at, format!("all lists \"passes\" together can name up to {MOST} kinds"));
+                }
+                let layer = Layer::from_bits_truncate(1 << layer);
+                kinds[k].layer.memberships = layer;
+                kinds[i].layer.filter -= layer;
+            }
         }
     }
 
