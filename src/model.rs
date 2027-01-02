@@ -1,7 +1,7 @@
 //! Reads `.glb` files into plain triangles. What it cannot show, it refuses by name instead of drawing something else.
 
-use crate::figure::{Bones, MOST_BONES, MOST_MOVES, Node, Rig};
-use crate::mesh::{Mesh, Vertex};
+use crate::figure::{Bones, Faces, MOST_BONES, MOST_MOVES, Node, Rig};
+use crate::mesh::{FACE, Mesh, Vertex};
 use crate::texture::{self, Texture};
 use crate::world::TEXTURES;
 use rapier3d::glamx::{Mat3, Mat4, Quat, Vec3};
@@ -11,6 +11,9 @@ use std::rc::Rc;
 
 const MOST_CORNERS: usize = 200_000;
 const MOST_PARTS: usize = 10_000;
+pub const MOST_FACES: usize = 256;
+/// Corners in all faces of a game together, each with how far it moves. Each takes 32 bytes.
+pub const MOST_MOVED: usize = 500_000;
 
 pub struct File {
     pub json: Json,
@@ -50,8 +53,8 @@ impl File {
     pub fn numbers<const N: usize>(&self, which: &Json) -> Result<Vec<[f32; N]>, String> {
         let a = &self.json["accessors"][whole(which)];
         let view = &self.json["bufferViews"][whole(&a["bufferView"])];
-        if !a["sparse"].is_null() || a["bufferView"].is_null() || whole(&view["buffer"]) != 0 {
-            return Err("its numbers are stored in a way that is not supported (sparse, or in another file)".into());
+        if a["sparse"].is_null() && a["bufferView"].is_null() || whole(&view["buffer"]) != 0 {
+            return Err("its numbers are stored in a way that is not supported, or in another file".into());
         }
         let parts = match a["type"].as_str() {
             Some("SCALAR") => 1,
@@ -79,9 +82,7 @@ impl File {
         if count > MOST_CORNERS * 6 {
             return Err(format!("it is too detailed: the limit is {MOST_CORNERS} corners"));
         }
-        let step = Some(whole(&view["byteStride"])).filter(|s| *s > 0).unwrap_or(parts * size);
-        let from = whole(&view["byteOffset"]).saturating_add(whole(&a["byteOffset"]));
-        let one = |at: usize| -> Option<f32> {
+        let one = |at: usize, (size, float, signed): (usize, bool, bool)| -> Option<f32> {
             let b = self.data.get(at..at.checked_add(size)?)?;
             Some(match (size, float) {
                 (1, _) if signed => f32::from(b[0] as i8),
@@ -92,14 +93,36 @@ impl File {
                 _ => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32,
             })
         };
-        let mut out = Vec::with_capacity(count);
-        for i in 0..count {
-            let mut item = [0.0; N];
-            for (n, v) in item.iter_mut().enumerate() {
-                let read = one(from.saturating_add(i * step + n * size)).filter(|v| v.is_finite());
-                *v = read.ok_or("it is cut off or broken")? / scale;
+        let items = |at: &Json, view: &Json, count: usize| {
+            let step = Some(whole(&view["byteStride"])).filter(|s| *s > 0).unwrap_or(parts * size);
+            let from = whole(&view["byteOffset"]).saturating_add(whole(&at["byteOffset"]));
+            let mut out = Vec::with_capacity(count);
+            for i in 0..count {
+                let mut item = [0.0; N];
+                for (n, v) in item.iter_mut().enumerate() {
+                    let read = one(from.saturating_add(i * step + n * size), (size, float, signed)).filter(|v| v.is_finite());
+                    *v = read.ok_or("it is cut off or broken")? / scale;
+                }
+                out.push(item);
             }
-            out.push(item);
+            Ok::<_, String>(out)
+        };
+        let mut out = if a["bufferView"].is_null() { vec![[0.0; N]; count] } else { items(a, view, count)? };
+        // Only some of them, each with its place. What lies below is often nothing at all.
+        let some = &a["sparse"];
+        if !some.is_null() {
+            let (places, values, many) = (&some["indices"], &some["values"], whole(&some["count"]).min(count));
+            let of = |v: &Json| &self.json["bufferViews"][whole(&v["bufferView"])];
+            let size = match places["componentType"].as_u64() {
+                Some(5121) => 1,
+                Some(5123) => 2,
+                _ => 4,
+            };
+            let from = whole(&of(places)["byteOffset"]).saturating_add(whole(&places["byteOffset"]));
+            for (i, item) in items(values, of(values), many)?.into_iter().enumerate() {
+                let at = one(from.saturating_add(i * size), (size, false, false)).ok_or("it is cut off or broken")?;
+                *out.get_mut(at as usize).ok_or("it is cut off or broken")? = item;
+            }
         }
         Ok(out)
     }
@@ -146,8 +169,74 @@ impl File {
         Ok(joints.iter().zip(&shares).map(one).collect())
     }
 
+    /// The faces that a part of the file can make, by their names, or by numbers if they have none.
+    pub fn faces(&self, mesh: usize) -> Vec<String> {
+        let mesh = &self.json["meshes"][mesh];
+        let all = mesh["primitives"].as_array().into_iter().flatten().filter_map(|p| p["targets"].as_array());
+        let name = |i: usize| mesh["extras"]["targetNames"][i].as_str().filter(|n| !n.is_empty());
+        let many = all.map(Vec::len).max().unwrap_or(0).min(MOST_FACES + 1);
+        (0..many).map(|i| name(i).map_or_else(|| format!("{i}"), |n| n.chars().take(60).collect())).collect()
+    }
+
+    /// Puts down how far each face moves each corner of a part, and gives for each corner where that begins, from 1. 0: it stays.
+    fn moved(&self, p: &Json, mesh: usize, count: usize, turn: Mat3, lean: Mat3, out: &mut Parts) -> Result<Vec<u32>, String> {
+        let targets = p["targets"].as_array().filter(|t| !t.is_empty() && out.faces.lost.is_none());
+        let Some(targets) = targets else { return Ok(Vec::new()) };
+        if targets.len() > MOST_FACES || !out.takes(targets.len() * (count + 200)) {
+            return Err(format!("they are too detailed, or more than {MOST_FACES}"));
+        }
+        let mut each = vec![Vec::new(); count];
+        for (target, name) in targets.iter().zip(self.faces(mesh)) {
+            let which = out.faces.names.iter().position(|n| *n == name).unwrap_or_else(|| {
+                out.faces.names.push(name);
+                out.faces.rest.push(0.0);
+                out.faces.names.len() - 1
+            });
+            if which >= MOST_FACES {
+                return Err(format!("the limit is {MOST_FACES} faces"));
+            }
+            let list = |name: &str| {
+                match &target[name] {
+                    Json::Null => Ok(vec![[0.0; 3]; count]),
+                    // Another length is wrong, and could be a long one that many parts name.
+                    v if whole(&self.json["accessors"][whole(v)]["count"]) != count => Err("they are broken".to_string()),
+                    v => self.numbers::<3>(v),
+                }
+            };
+            let (far, lean_by) = (list("POSITION")?, list("NORMAL")?);
+            let most = far.iter().map(|f| Vec3::from(*f).length()).fold(0.0, f32::max);
+            for ((each, far), by) in each.iter_mut().zip(&far).zip(&lean_by) {
+                if Vec3::from(*far).length() > most * 1e-4 {
+                    let ([x, y, z], [a, b, c]) = ((turn * Vec3::from(*far)).into(), (lean * Vec3::from(*by)).into());
+                    each.push([x, y, z, which as f32 + 1.0, a, b, c, 0.0]);
+                }
+            }
+        }
+        if out.faces.list.len() + each.iter().map(Vec::len).sum::<usize>() > MOST_MOVED {
+            return Err(format!("they move too many corners: the limit is {MOST_MOVED} in all of them together"));
+        }
+        let mut starts = Vec::with_capacity(count);
+        for mut all in each {
+            let Some(last) = all.last_mut() else {
+                starts.push(0);
+                continue;
+            };
+            last[3] = -last[3];
+            starts.push(out.faces.list.len() as u32 + 1);
+            out.faces.list.extend(all);
+        }
+        Ok(starts)
+    }
+
     /// `mirrored`: it is seen as in a mirror in the end.
-    fn primitive(&self, p: &Json, place: Mat4, mirrored: bool, hold: &Hold, out: &mut Parts) -> Result<(), String> {
+    fn primitive(
+        &self,
+        (p, mesh): (&Json, usize),
+        place: Mat4,
+        mirrored: bool,
+        hold: &Hold,
+        out: &mut Parts,
+    ) -> Result<(), String> {
         if p["mode"].as_u64().unwrap_or(4) != 4 {
             return Err("it has lines, points or strips, and only triangles can be drawn".into());
         }
@@ -206,12 +295,18 @@ impl File {
         // A mirrored part would show its inside. If only its bone mirrors it, its flat sides look the other way until then.
         let outward = if mirrored == (turn.determinant() < 0.0) { 1.0 } else { -1.0 };
         let lean = if turn.determinant().abs() > 1e-12 { turn.inverse().transpose() } else { turn };
+        // Without its faces a model can still be seen.
+        let moved = self.moved(p, mesh, at.len(), turn, lean, out).unwrap_or_else(|e| {
+            out.faces.lost = Some(e);
+            Vec::new()
+        });
         let corner = |i: u32| {
             let i = i as usize;
             let tint = tints.as_ref().map_or([1.0; 3], |t| t[i]);
             let normal = normals.as_ref().map_or(Vec3::Y, |n| (lean * Vec3::from(n[i])).normalize_or_zero());
             let at = place.transform_point3(Vec3::from(at[i])).to_array();
-            let v = Vertex::new(at, normal.to_array(), [0, 1, 2].map(|c| tint[c] * paint[c]));
+            let mut v = Vertex::new(at, normal.to_array(), [0, 1, 2].map(|c| tint[c] * paint[c]));
+            v.color[3] += moved.get(i).map_or(0.0, |from| FACE * *from as f32);
             let uv = uvs.as_ref().map_or([0.0; 2], |u| [0, 1].map(|c| u[i][c] * scale[c] + by[c]));
             Vertex { skin: skin.unwrap_or(v.skin), uv, ..v }
         };
@@ -312,8 +407,19 @@ struct Parts {
     mesh: Mesh,
     pictures: Pictures,
     holds: Vec<[u8; 8]>,
+    faces: Faces,
     /// Corners, also those that were left out.
     read: usize,
+    /// How much work faces were.
+    work: usize,
+}
+
+impl Parts {
+    /// Whether there may be so much more work for faces.
+    fn takes(&mut self, more: usize) -> bool {
+        self.work = self.work.saturating_add(more);
+        self.work <= MOST_CORNERS * 100
+    }
 }
 
 /// A part of the file that is still to be read.
@@ -416,8 +522,24 @@ pub fn read(bytes: &[u8]) -> Result<Model, String> {
             Hold::Skin(..) => (Mat4::IDENTITY, false),
         };
         for p in parts.into_iter().flatten() {
-            file.primitive(p, seen_from, mirrored, &hold, &mut out)?;
+            file.primitive((p, whole(&node["mesh"])), seen_from, mirrored, &hold, &mut out)?;
         }
+        // How it looks when nothing moves it.
+        let own = Some(&node["weights"]).filter(|w| !w.is_null()).unwrap_or(&j["meshes"][whole(&node["mesh"])]["weights"]);
+        let own = own
+            .as_array()
+            .filter(|w| parts.is_some() && !out.faces.names.is_empty() && out.takes(w.len().saturating_add(1) * 200));
+        if let Some(own) = own {
+            for (name, much) in file.faces(whole(&node["mesh"])).iter().zip(own) {
+                if let Some(i) = out.faces.names.iter().position(|n| n == name) {
+                    out.faces.rest[i] = much.as_f64().unwrap_or(0.0) as f32;
+                }
+            }
+        }
+    }
+    if out.faces.lost.is_some() {
+        out.mesh.vertices.iter_mut().for_each(|v| v.color[3] %= FACE);
+        out.faces = Faces { lost: out.faces.lost, ..Faces::default() };
     }
     let textures = out.pictures.into_iter().map(|p| p.1).collect();
     let place = |id: usize| all.iter().position(|n| n.id == id).unwrap_or(0);
@@ -427,7 +549,7 @@ pub fn read(bytes: &[u8]) -> Result<Model, String> {
         let (rig, which) = Rig::new(&all, &at, name);
         let known = at.iter().map(|n| (all[*n].id, which[*n])).collect();
         let bones = at.iter().zip(&bones).map(|(n, b)| (which[*n], b.1)).collect();
-        Rc::new(Bones { file, rig: rig.into(), known, bones, holds: out.holds.into() })
+        Rc::new(Bones { file, rig: rig.into(), known, bones, holds: out.holds.into(), faces: out.faces })
     });
     Ok(Model { mesh: out.mesh, textures, bones })
 }

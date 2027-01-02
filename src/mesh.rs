@@ -36,6 +36,8 @@ pub const FOLLOWS: f32 = 1.0;
 const RING: f32 = 2.0;
 /// The edges of a box catch the light as if they were a little round, and `uv` says where they are.
 const BOX: f32 = 4.0;
+/// So many times this comes to it for a corner that faces move: where that begins in `Shapes::faces`, from 1.
+pub const FACE: f32 = 8.0;
 const PLAIN: [f32; 4] = [1.0, 1.0, 1.0, FOLLOWS];
 /// In `uv`, where nothing else has one: a crown of this shape has needles.
 const NEEDLES: f32 = 2.0;

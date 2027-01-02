@@ -597,6 +597,8 @@ pub(crate) struct Reader {
     clips: BTreeMap<(String, usize, bool), Option<Arc<Clip>>>,
     /// How many kinds have movements, and how much room is left for all of these.
     figures: usize,
+    /// Corners in the faces of all kinds.
+    moved: usize,
     room: usize,
     lands: usize,
     /// Whether some are too wide to be stored.
@@ -660,6 +662,7 @@ impl Reader {
             movers: BTreeMap::new(),
             clips: BTreeMap::new(),
             figures: 0,
+            moved: 0,
             room: figure::ROOM,
             lands: 0,
             wide: false,
@@ -1836,8 +1839,19 @@ impl Reader {
                             return Ok((mesh, better.or((!bones.names().is_empty()).then(|| format!("note: {name}: {said}")))));
                         }
                         let mut mesh = m.mesh;
-                        figure = Some(Figure::new(moves, &bones, &mut mesh, &shape)?);
-                        Ok((mesh, Some(format!("note: {name}: {said}"))))
+                        let new = Figure::new(moves, &bones, &mut mesh, &shape)?;
+                        self.moved += new.faces.list.len();
+                        if self.moved > model::MOST_MOVED {
+                            return Err(format!("the faces of all kinds together move more than {} corners", model::MOST_MOVED));
+                        }
+                        let faces = &new.faces;
+                        let faces = match &faces.lost {
+                            Some(e) => format!("; its faces are not shown: {e}"),
+                            None if faces.names.is_empty() => String::new(),
+                            None => format!("; its faces for face() are {}", faces.names.join(", ")),
+                        };
+                        figure = Some(new);
+                        Ok((mesh, Some(format!("note: {name}: {said}{faces}"))))
                     });
                     match found {
                         Some(Ok((mut mesh, said))) => {

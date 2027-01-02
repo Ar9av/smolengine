@@ -886,6 +886,27 @@ fn engine(s: &Rc<Shared>) -> Engine {
         w.things[m.0].motion.gaze = to;
         Ok(())
     });
+    let face = |c: &Shared, m: Me, name: &str, much: Dynamic, seconds: Dynamic| -> Res<()> {
+        let (much, seconds) = (within("face", &much, 0.0, 1.0)?, within("face", &seconds, 0.0, 60.0)?);
+        let t = &mut c.world.borrow_mut().things[m.0];
+        let k = &c.game.kinds[t.kind];
+        let all = k.figure.as_ref().map_or(&[][..], |f| &f.faces.names);
+        let (Some(figure), Some(which)) = (&k.figure, all.iter().position(|n| n == name)) else {
+            return Err(match all {
+                [] => format!("{} has no faces: its model needs movements and shape keys (morph targets)", k.name),
+                _ => unknown("face", name, all.iter().map(String::as_str)),
+            }
+            .into());
+        };
+        t.motion.face(figure, which, much, seconds * TICKS_PER_SECOND as f32);
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("face", move |m: Me, name: &str| face(&c, m, name, 1.0.into(), 0.15.into()));
+    let c = s.clone();
+    e.register_fn("face", move |m: Me, name: &str, much: Dynamic| face(&c, m, name, much, 0.15.into()));
+    let c = s.clone();
+    e.register_fn("face", move |m: Me, name: &str, much: Dynamic, seconds: Dynamic| face(&c, m, name, much, seconds));
     let menu = |c: &Shared, name: &str, waits: bool| -> Res<()> {
         let (menus, mut w) = (&c.game.menus, c.world.borrow_mut());
         if c.asking.get() {
@@ -1542,6 +1563,7 @@ enum Names {
     Menu,
     /// A movement of the thing before it.
     Move,
+    Face,
     /// What follows the kind in the name of a rule, which takes this.
     Rule(&'static str),
     /// What this function began somewhere.
@@ -1551,7 +1573,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 66] = [
+const CALLS: [(&str, &str, &[Names]); 67] = [
     ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
     ("save", "save(\"one\")", &[Any]),
     ("load", "load(\"one\")", &[Any]),
@@ -1593,6 +1615,7 @@ const CALLS: [(&str, &str, &[Names]); 66] = [
     ("act", "act(me, \"wave\", true)", &[Any, Names::Move, Any]),
     ("carry", "carry(me, \"sword\", false)", &[Any, Names::Kind, Any]),
     ("gaze", "gaze(me, other)", &[Any, Any]),
+    ("face", "face(me, \"smile\", 1, 0.2)", &[Any, Names::Face, Any, Any]),
     ("shake", "shake(0.3)", &[Any]),
     ("shot", "shot(x, y, z, tx, ty, tz, 2) or shot()", &[Any; 8]),
     ("glide", "glide(me, x, y, z, 1.5)", &[Any, Any, Any, Any, Any]),
@@ -1954,6 +1977,7 @@ impl<'a> Reading<'a> {
                 && given + 1 == args.len()
                 || ["join", "route"].contains(&name) && given == 3
                 || name == "menu" && given < 2
+                || name == "face" && (2..4).contains(&given)
                 || name == "shot" && [0, 1, 7].contains(&given)
                 || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
         // Lists have a `push` of their own.
@@ -1991,6 +2015,10 @@ impl<'a> Reading<'a> {
             Names::Kind => ("kind", g.kind_names().collect()),
             Names::Menu if text.is_empty() => return,
             Names::Menu => ("menu", g.menus.iter().map(String::as_str).collect()),
+            Names::Face => {
+                let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.faces.names).map(String::as_str);
+                ("face", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())
+            }
             Names::Move => {
                 let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.name.as_str());
                 ("movement", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())

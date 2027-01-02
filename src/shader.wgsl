@@ -49,6 +49,7 @@ struct Layer { color: vec4f, look: vec4f, range: vec4f, soft: vec4f, moves: vec4
 @group(0) @binding(11) var heights: texture_2d_array<f32>; // from src/land.rs: one layer for each kind of hills
 @group(0) @binding(12) var slopes: texture_2d_array<f32>;  // which way a cell faces, how open to the sky it is, hollow or ridge
 @group(0) @binding(10) var bones: texture_2d<f32>;  // from src/figure.rs: three rows of numbers for each bone, one line for each figure
+@group(0) @binding(15) var forms: texture_2d<f32>;  // how far each face of a figure moves a corner, see `Shapes::faces`
 @group(0) @binding(14) var masks: texture_2d_array<f32>; // pictures that say where something is on hills, four in each layer
 @group(0) @binding(13) var cells: texture_2d<u32>;  // from `cells` in src/picture.rs: which lights reach each part of the world
 
@@ -64,7 +65,7 @@ struct Thing {
   @location(3) turn: vec4f,
   @location(4) color: vec4f,   // w: glow
   @location(5) surface: vec4f, // opacity, flash, size across, size upward
-  @location(6) tint: vec4f,    // w: 1 when it multiplies the color of the thing, 2 more on a ring, and 4 more on a box
+  @location(6) tint: vec4f,    // w: 1 when it multiplies the color of the thing, 2 more on a ring, 4 more on a box, and 8 times where its faces begin, from 1
   @location(7) skin: vec4f,    // glow (below 0 for that of the thing), pattern, rough, metal
   @location(8) uv: vec2f,
   @location(9) joints: vec4u,  // the bones of a figure's corner, and how much each holds it
@@ -87,8 +88,27 @@ fn rotate(q: vec4f, v: vec3f) -> vec3f {
   return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 
+// How far the faces of a figure move this corner, each as much as it is seen now, or with 1 how they change its normal.
+fn felt(t: Thing, which: i32) -> vec3f {
+  var sum = vec3f(0.0);
+  if (t.tint.w < 7.5 || t.place.w < 1.5) { return sum; }
+  let line = i32(t.place.w) - 2;
+  let first = (i32(t.tint.w / 8.0) - 1) * 2;
+  for (var i = first; i < first + 512; i += 2) {
+    let face = textureLoad(forms, vec2i(i & 2047, i >> 11u), 0);
+    let k = i32(abs(face.w)) - 1;
+    let much = textureLoad(bones, vec2i(k >> 2u, line), 0)[k & 3];
+    if (much != 0.0) {
+      if (which == 0) { sum += much * face.xyz; } else { sum += much * textureLoad(forms, vec2i((i + 1) & 2047, (i + 1) >> 11u), 0).xyz; }
+    }
+    if (face.w < 0.0) { break; }
+  }
+  return sum;
+}
+
 // A ring that has not come all the way ends early: what is beyond moves back to its end.
 fn placed(t: Thing) -> vec3f {
+  if (t.tint.w > 7.5) { return t.at + felt(t, 0); }
   if (t.tint.w < 1.5 || t.tint.w > 3.5 || t.place.w >= 1.0) { return t.at; }
   let around = atan2(t.at.x, -t.at.z);
   let turn = min(select(around, around + 2.0 * PI, around < 0.0), t.place.w * 2.0 * PI);
@@ -244,9 +264,9 @@ fn faces(in: Lit) -> Land {
   let follows = fract(t.tint.w * 0.5) * 2.0;
   let color = t.tint.rgb * mix(vec3f(1.0), t.color.rgb, follows);
   let glow = select(t.skin.x, t.color.w, t.skin.x < 0.0);
-  return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, normalize((vec4f(t.normal, 0.0) * bones) / t.surface.zwz)), at, t.normal,
+  return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, normalize((vec4f(t.normal + felt(t, 1), 0.0) * bones) / t.surface.zwz)), at, t.normal,
     vec4f(mix(color, vec3f(1.0), t.surface.y), glow + t.surface.y),
-    vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x), t.uv, vec3f(0.0, abs(t.uv.x), select(0.0, abs(t.uv.y), t.tint.w > 3.5)));
+    vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x), t.uv, vec3f(0.0, abs(t.uv.x), select(0.0, abs(t.uv.y), t.tint.w > 3.5 && t.tint.w < 7.5)));
 }
 
 @vertex fn shadow_vs(t: Thing) -> @builtin(position) vec4f {

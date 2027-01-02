@@ -1,7 +1,7 @@
 //! Figures that move, with the one of games/stroll: what each part of it does is seen in where its bones are.
 
 use rapier3d::glamx::{Quat, Vec3};
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use smolengine::figure::{Figure, Motion};
 use smolengine::picture::{Extra, Picture, Shapes};
 use smolengine::play::Keys;
@@ -291,6 +291,15 @@ fn a_movement_runs_a_rule_at_its_moment() {
 /// A bone of a made up skeleton: its name, the one that it hangs on, how it is turned and where it is.
 type Bone = (&'static str, usize, Quat, Vec3);
 
+/// A `.glb` file of both of its parts.
+fn glb(j: &Json, data: &[u8]) -> Vec<u8> {
+    let mut text = j.to_string();
+    text.extend(std::iter::repeat_n(' ', text.len().next_multiple_of(4) - text.len()));
+    let word = |n: usize| (n as u32).to_le_bytes();
+    let all = 28 + text.len() + data.len();
+    [b"glTF", &word(2)[..], &word(all), &word(text.len()), b"JSON", text.as_bytes(), &word(data.len()), b"BIN\0", data].concat()
+}
+
 /// A `.glb` with these bones, a small triangle on each if it can be seen, and a movement to how they stand in `to`, if there is one.
 fn skeleton(from: &[Bone], seen: bool, to: Option<&[Bone]>) -> Vec<u8> {
     let bytes = |all: &[f32]| all.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
@@ -339,11 +348,195 @@ fn skeleton(from: &[Bone], seen: bool, to: Option<&[Bone]>) -> Vec<u8> {
     }
     (j["nodes"], j["bufferViews"], j["accessors"]) = (nodes.into(), views.into(), lists.into());
     j["buffers"] = json!([{ "byteLength": data.len() }]);
-    let mut text = j.to_string();
-    text.extend(std::iter::repeat_n(' ', text.len().next_multiple_of(4) - text.len()));
-    let word = |n: usize| (n as u32).to_le_bytes();
-    let all = 28 + text.len() + data.len();
-    [b"glTF", &word(2)[..], &word(all), &word(text.len()), b"JSON", text.as_bytes(), &word(data.len()), b"BIN\0", &data].concat()
+    glb(&j, &data)
+}
+
+/// A `.glb` with a head of two parts on one bone: a board that looks to the front, 1 wide and 2 high, and small teeth. Both can
+/// `open`, which brings them 1 to the right, and only the board can `blink`, which brings its upper corners 1 up, and is written as
+/// the few corners that move. In `Nod` nothing happens, and in `Talk` it opens, until after a second it is open.
+fn head(curves: bool) -> Vec<u8> {
+    let bytes = |all: &[f32]| all.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+    let (mut data, mut views, mut lists) = (Vec::new(), Vec::new(), Vec::new());
+    let mut add = |part: Vec<u8>, count: usize, shape: &str| {
+        lists.push(json!({ "bufferView": views.len(), "componentType": 5126, "count": count, "type": shape }));
+        views.push(json!({ "buffer": 0, "byteOffset": data.len(), "byteLength": part.len() }));
+        data.extend(part);
+        lists.len() - 1
+    };
+    let board = |x: f32, y: f32, high: f32, z: f32| {
+        let [a, b, c, d] = [[-x, y, z], [x, y, z], [x, y + high, z], [-x, y + high, z]];
+        [a, b, c, a, c, d].concat()
+    };
+    let (skin, teeth) = (add(bytes(&board(0.5, 0.0, 2.0, 0.0)), 6, "VEC3"), add(bytes(&board(0.1, 0.5, 0.2, 0.1)), 6, "VEC3"));
+    let front = add(bytes(&[0.0, 0.0, 1.0].repeat(6)), 6, "VEC3");
+    let right = add(bytes(&[1.0, 0.0, 0.0].repeat(6)), 6, "VEC3");
+    let clock = add(bytes(&[0.0, 1.0]), 2, "SCALAR");
+    let still = add(bytes(&[0.0; 6]), 2, "VEC3");
+    // For each of the two moments the board has two numbers and the teeth one; with curves three times as many.
+    let (two, one) = if curves {
+        let odd = 7.0;
+        (vec![odd, odd, 0.0, 0.0, odd, odd, odd, odd, 1.0, 0.0, odd, odd], vec![odd, 0.0, odd, odd, 1.0, odd])
+    } else {
+        (vec![0.0, 0.0, 1.0, 0.0], vec![0.0, 1.0])
+    };
+    let (two, one) = (add(bytes(&two), two.len(), "SCALAR"), add(bytes(&one), one.len(), "SCALAR"));
+    // The third, fifth and sixth corner of the board are its upper ones.
+    let (which, far) = (views.len(), views.len() + 1);
+    for part in [vec![2_u8, 4, 5, 0], bytes(&[0.0, 1.0, 0.0].repeat(3))] {
+        views.push(json!({ "buffer": 0, "byteOffset": data.len(), "byteLength": part.len() }));
+        data.extend(part);
+    }
+    let blink = lists.len();
+    lists.push(json!({ "componentType": 5126, "count": 6, "type": "VEC3", "sparse": { "count": 3,
+        "indices": { "bufferView": which, "componentType": 5121 }, "values": { "bufferView": far } } }));
+    let way = |sampler: usize, node: usize, path: &str| json!({ "sampler": sampler, "target": { "node": node, "path": path } });
+    let track =
+        |out: usize| json!({ "input": clock, "output": out, "interpolation": if curves { "CUBICSPLINE" } else { "LINEAR" } });
+    let j = json!({
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "neck", "children": [1, 2] }, { "name": "skin", "mesh": 0 }, { "name": "teeth", "mesh": 1 }],
+        "meshes": [
+            { "primitives": [{ "attributes": { "POSITION": skin, "NORMAL": front }, "targets": [{ "POSITION": right }, { "POSITION": blink }] }],
+              "extras": { "targetNames": ["open", "blink"] } },
+            { "primitives": [{ "attributes": { "POSITION": teeth }, "targets": [{ "POSITION": right }] }], "extras": { "targetNames": ["open"] } },
+        ],
+        "animations": [
+            { "name": "Nod", "channels": [way(0, 0, "translation")], "samplers": [{ "input": clock, "output": still }] },
+            { "name": "Talk", "channels": [way(0, 1, "weights"), way(1, 2, "weights")], "samplers": [track(two), track(one)] },
+        ],
+        "bufferViews": views, "accessors": lists, "buffers": [{ "byteLength": data.len() }],
+    });
+    glb(&j, &data)
+}
+
+/// A rule and a movement show the faces of a model, in the size of each kind, and the world knows nothing of it.
+#[test]
+fn faces_move_as_rules_and_movements_say() {
+    let open = |file: Vec<u8>, rules: &str| {
+        let kind = |high: u32| {
+            format!(
+                r#"{{ "shape": "box 1 {high} 1", "model": "a.glb", "body": "none", "moves": {{ "idle": "Nod", "talk": "Talk" }} }}"#
+            )
+        };
+        let json = format!(
+            r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "small": {}, "tall": {} }},
+            "levels": {{ "a": [{{ "kind": "small", "at": [0, 1, 0] }}, {{ "kind": "tall", "at": [20, 2, 0] }}] }} }}"#,
+            kind(2),
+            kind(4)
+        );
+        Game::open(&json, rules, &|_| Ok(file.clone())).map(Rc::new).map_err(|e| e.join("\n"))
+    };
+    // After some ticks: how much is seen of `open` and `blink` of both, and the hash of the world.
+    let after = |file: Vec<u8>, rules: &str, ticks: u32| {
+        let sim = Sim::new(&open(file, rules).unwrap(), 1, 0).unwrap_or_else(|e| panic!("{e:?}"));
+        for _ in 0..ticks {
+            sim.step(Keys::default()).unwrap();
+        }
+        let (w, g) = (sim.world(), &sim.shared.game);
+        let mut all = Vec::new();
+        w.things.iter().for_each(|t| g.kinds[t.kind].figure.as_ref().unwrap().feels(&t.motion, 0, &mut all));
+        (all, w.hash())
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.03;
+    let rule = |what: &str| format!("fn small_tick(g, me) {{ if tick() == 5 {{ {what} }} }}");
+
+    let game = open(head(false), "").unwrap();
+    let figures: Vec<&Figure> = game.kinds.iter().filter_map(|k| k.figure.as_ref()).collect();
+    assert_eq!(figures[0].faces.names, ["open", "blink"]);
+    // Six corners of each part open, and three blink. The tall one moves twice as far.
+    let far = |f: &Figure| f.faces.list.iter().map(|m| m[0].abs() + m[1].abs()).fold(0.0, f32::max);
+    assert!(figures[0].faces.list.len() == 15 && near(far(figures[0]), 1.0) && near(far(figures[1]), 2.0));
+
+    let plain = after(head(false), "", 40);
+    let half = after(head(false), &rule("face(me, \"open\", 0.5);"), 40);
+    assert!(near(half.0[0], 0.5) && half.0[2] == 0.0 && plain.0[0] == 0.0, "{half:?}");
+    assert_eq!(plain.1, half.1);
+    let slow = after(head(false), &rule("face(me, \"open\", 1, 1);"), 35).0[0];
+    assert!((0.4..0.6).contains(&slow), "{slow}");
+
+    // The movement opens it, whichever way its numbers are written, and a rule counts more.
+    for curves in [false, true] {
+        let talks = after(head(curves), &rule("act(me, \"talk\");"), 35).0;
+        assert!((0.35..0.65).contains(&talks[0]) && talks[2] == 0.0, "{curves}: {talks:?}");
+    }
+    assert!(near(after(head(false), &rule("act(me, \"talk\"); face(me, \"open\", 0.1, 0);"), 50).0[0], 0.1));
+
+    // The eyes close now and then by themselves, and not when a rule holds them open.
+    let most = |rules: &str| (0..30).map(|i| after(head(false), rules, 10 + i * 9).0[1]).fold(0.0, f32::max);
+    assert!(most("") > 0.3 && near(most(&rule("face(me, \"blink\", 0.01);")), 0.01));
+
+    let says = |what: &str| Sim::new(&open(head(false), &rule(what)).unwrap(), 1, 0).err().unwrap_or_default().join("\n");
+    assert!(says("face(me, \"opens\");").contains("open"), "{}", says("face(me, \"opens\");"));
+
+    // What the browser gets has the same faces.
+    let light = smolengine::model::lighter(&head(false), &["Nod"].into()).unwrap();
+    let [light, whole] = [light, head(false)].map(|f| smolengine::model::read(&f).unwrap().bones.unwrap());
+    assert!(light.faces.list == whole.faces.list && light.faces.names == whole.faces.names);
+
+    // A file with broken faces can still be seen, without them.
+    let mut odd = head(false);
+    let which = odd.windows(4).position(|w| w == [2, 4, 5, 0]).unwrap();
+    odd[which] = 200;
+    let odd = smolengine::model::read(&odd).unwrap();
+    let faces = &odd.bones.unwrap().faces;
+    assert!(faces.names.is_empty() && faces.list.is_empty() && faces.lost.is_some());
+    // A small file that means a great deal of work is given up soon.
+    let file = head(false);
+    let long = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+    let mut j: Json = serde_json::from_slice(&file[20..20 + long]).unwrap();
+    for (i, mesh) in j["meshes"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let mut part = mesh["primitives"][0].clone();
+        part["targets"] = vec![part["targets"][0].clone(); 256 + i].into();
+        mesh["weights"] = vec![1; 256].into();
+        mesh["primitives"] = vec![part; 4000].into();
+    }
+    let begun = std::time::Instant::now();
+    let all = smolengine::model::read(&glb(&j, &file[28 + long..])).unwrap();
+    assert!(all.bones.unwrap().faces.lost.is_some() && begun.elapsed().as_secs() < 10, "{:?}", begun.elapsed());
+    assert!(odd.mesh.vertices.iter().all(|v| v.color[3] < smolengine::mesh::FACE));
+}
+
+/// The form that one sees moves with a face, and so does its shadow, near by and as the simpler form of far away.
+#[cfg(not(target_env = "musl"))]
+#[test]
+fn a_face_and_its_shadow_are_drawn_where_it_moves() {
+    use smolengine::render::Renderer;
+    const SIZE: (u32, u32) = (320, 180);
+    let see = |style: &str, rules: &str| {
+        let json = format!(
+            r##"{{ "smolengine": 1, "name": "T", "look": {{ "style": "{style}", "camera": [0, 0, 10], "follow": "aim", "sun": [0, 1, 1.5] }}, "kinds": {{
+            "aim": {{ "body": "none" }}, "wall": {{ "shape": "box 30 30 1", "body": "none", "color": "#ffffff" }},
+            "small": {{ "shape": "box 1 2 1", "model": "a.glb", "color": "#ff0000", "body": "none", "moves": {{ "idle": "Nod" }} }} }},
+            "levels": {{ "a": [{{ "kind": "aim", "at": [0, 0, 0] }}, {{ "kind": "wall", "at": [0, 0, -1.5] }}, {{ "kind": "small", "at": [0, 0, 0] }}] }} }}"##
+        );
+        let game = Rc::new(Game::open(&json, rules, &|_| Ok(head(false))).unwrap());
+        let mut r = match pollster::block_on(Renderer::offscreen(&game)) {
+            Ok(r) => r,
+            Err(e) if cfg!(target_os = "macos") => panic!("{e}"),
+            Err(_) => return None,
+        };
+        let sim = Sim::new(&game, 1, 0).unwrap();
+        (0..30).for_each(|_| sim.step(Keys::default()).unwrap());
+        r.draw(&game, &sim.world(), SIZE, &Extra::default());
+        r.draw(&game, &sim.world(), SIZE, &Extra::default());
+        let all = r.pixels().unwrap();
+        // The middle from left to right of what is red, and of what is dark on the wall.
+        let middle = |fits: &dyn Fn([u8; 3]) -> bool| {
+            let found: Vec<u32> =
+                (0..SIZE.0 * SIZE.1).filter(|i| fits([0, 1, 2].map(|c| all[(i * 4 + c) as usize]))).map(|i| i % SIZE.0).collect();
+            assert!(found.len() > 200, "{style}: {}", found.len());
+            found.iter().sum::<u32>() as f32 / found.len() as f32
+        };
+        let light = all.as_chunks::<4>().0.iter().map(|p| p[1]).max().unwrap();
+        Some((middle(&|[r, g, _]| r / 2 > g.max(20)), middle(&|[r, g, _]| r / 2 < g && g < light / 4 * 3)))
+    };
+    // One unit is 21.7 pixels wide in the middle, and less at the wall.
+    for style in ["toy", "real"] {
+        let Some(shut) = see(style, "") else { return };
+        let open = see(style, "fn small_start(g, me) { face(me, \"open\", 1, 0); }").unwrap();
+        assert!((19.0..24.0).contains(&(open.0 - shut.0)), "{style}: {shut:?} {open:?}");
+        assert!((15.0..24.0).contains(&(open.1 - shut.1)), "{style}, its shadow: {shut:?} {open:?}");
+    }
 }
 
 /// The movements of another file: that one is twice as large, lets its arms hang, names and turns its bones in another way, and has

@@ -1,4 +1,5 @@
-"""Makes assets/figure.glb: a small person, 1.8 high, who stands, walks, runs, jumps, waves and falls.
+"""Makes assets/figure.glb: a small person, 1.8 high, who stands, walks, runs, jumps, waves and falls,
+and whose face can blink, smile, open its mouth, and be sad or angry.
 
     python3 games/stroll/figure.py
 
@@ -30,7 +31,7 @@ JOINTS = {
     "foot_l": ("shin_l", (0, -SHIN, 0)),
     "foot_r": ("shin_r", (0, -SHIN, 0)),
 }
-COLORS = {"shirt": (1, 1, 1), "skin": (0.8, 0.5, 0.36), "dark": (0.06, 0.07, 0.1), "shoe": (0.16, 0.08, 0.04)}
+COLORS = {"shirt": (1, 1, 1), "skin": (0.8, 0.5, 0.36), "dark": (0.06, 0.07, 0.1), "shoe": (0.16, 0.08, 0.04), "lip": (0.3, 0.07, 0.06)}
 # On which part, its color, how square it is (1: a ball), its middle and its size.
 SHAPES = [
     ("hips", "dark", 0.6, (0, 0.02, 0), (0.33, 0.24, 0.22)),
@@ -38,9 +39,38 @@ SHAPES = [
     ("head", "skin", 1, (0, -0.02, 0.01), (0.11, 0.14, 0.11)),
     ("head", "skin", 0.85, (0, 0.14, 0.01), (0.2, 0.25, 0.22)),
     ("head", "dark", 0.85, (0, 0.19, -0.02), (0.225, 0.2, 0.22)),
+    ("head", "lip", 1, (0, 0.068, 0.106), (0.066, 0.012, 0.022)),
     ("head", "dark", 1, (0.045, 0.14, 0.113), (0.026, 0.034, 0.02)),
     ("head", "dark", 1, (-0.045, 0.14, 0.113), (0.026, 0.034, 0.02)),
+    ("head", "dark", 0.8, (0.045, 0.172, 0.112), (0.042, 0.009, 0.02)),
+    ("head", "dark", 0.8, (-0.045, 0.172, 0.112), (0.042, 0.009, 0.02)),
 ]
+# The faces: for the parts above by their place, where a corner goes, as a part of the size. x, y and z go from -0.5 to 0.5.
+MOUTH, EYES, BROWS = (0, 0.068, 0.106), (0.14, 0.113), (0.172, 0.112)
+
+
+def faces(at):
+    """What each face adds to a corner of the part that is there."""
+    way = 1 if at[0] > 0 else -1
+    if at == MOUTH:
+        return {
+            "smile": lambda x, y, z: (x * 0.35, 6 * x * x - 0.6, -abs(x) * 0.3),
+            "sad": lambda x, y, z: (-x * 0.1, 0.4 - 5 * x * x, 0),
+            "angry": lambda x, y, z: (-x * 0.3, 0, 0),
+            "open": lambda x, y, z: (-x * 0.35, y * 2.4 - 0.9, 0),
+        }
+    if at[1:] == EYES:
+        return {"blink": lambda x, y, z: (0, -y * 0.88 - 0.1, 0), "smile": lambda x, y, z: (0, -y * 0.25, 0)}
+    if at[1:] == BROWS:
+        return {
+            "smile": lambda x, y, z: (0, 0.5, 0),
+            "sad": lambda x, y, z: (0, -x * way * 1.6 + 0.3, 0),
+            "angry": lambda x, y, z: (-way * 0.1, x * way * 1.9 - 0.9, 0),
+            "open": lambda x, y, z: (0, 0.6, 0),
+        }
+    return {}
+
+
 for side in "lr":
     SHAPES += [
         (f"arm_{side}", "shirt", 0.8, (0, -0.12, 0), (0.12, 0.34, 0.13)),
@@ -203,6 +233,13 @@ for part, color, square, at, size in SHAPES:
         balls[square] = put(corners, 5126, "f", "VEC3", min=low, max=high), put(normals, 5126, "f", "VEC3"), put(order, 5123, "H", "SCALAR")
     a, b, c = balls[square]
     mesh = {"primitives": [{"attributes": {"POSITION": a, "NORMAL": b}, "indices": c, "material": list(COLORS).index(color)}]}
+    moves = faces(at)
+    if moves:
+        corners = ball(square)[0]
+        rows = [[move(*c) for c in corners] for move in moves.values()]
+        ends = [{"min": [min(d[i] for d in row) for i in range(3)], "max": [max(d[i] for d in row) for i in range(3)]} for row in rows]
+        mesh["primitives"][0]["targets"] = [{"POSITION": put(row, 5126, "f", "VEC3", **end)} for row, end in zip(rows, ends)]
+        mesh["extras"] = {"targetNames": list(moves)}
     if mesh not in meshes:
         meshes.append(mesh)
     nodes[names.index(part)]["children"].append(len(nodes))

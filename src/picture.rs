@@ -37,6 +37,8 @@ const MOST_LIGHTS: usize = 200;
 const CELL: [usize; 3] = [32, 8, 32];
 /// How large the picture is that holds them: first where the list of each part begins, then the lists.
 pub const CELLS: (u32, u32) = (256, 128);
+/// How wide the picture is that says how faces move corners. As in shader.wgsl and web/player.js.
+pub const FACES_WIDE: u32 = 2048;
 /// How close the feet of a figure must be to find steps and slopes.
 const WALKS: f32 = 30.0;
 /// Names on the screen at once. More could not be read, and would need a very large buffer.
@@ -280,6 +282,11 @@ pub struct Shapes {
     pub holds: Vec<[u8; 8]>,
     /// How many bones the picture of them is wide, and how many figures it is high. 0: no kind has any.
     pub bones: [usize; 2],
+    /// How far each face of a figure moves each of its corners, see `figure::Faces::list`: after that of the corner comes that of its
+    /// normal. Which face it is says where in the line of its bones one finds how much of it is seen, four of them in each color.
+    pub faces: Vec<[f32; 8]>,
+    /// What the faces of each kind add to the last number of a color, see `mesh::FACE`.
+    firsts: Vec<f32>,
     /// Three for each triangle.
     pub indices: Vec<u32>,
     /// The part of `indices` for each kind, and then that of a spark, of a puff, of a tuft of grass and of a thin one.
@@ -318,15 +325,31 @@ impl Shapes {
         let mut s = Self { half: sizes(game), means: last.chunks(4).map(mean).collect(), layers, ..Self::default() };
         let figures = || game.kinds.iter().filter_map(|k| k.figure.as_ref());
         let soft = game.kinds.iter().filter_map(|k| Some(k.soft.as_ref()?.points()));
-        s.bones = figures().map(|f| f.bones()).chain(soft).max().map_or([0; 2], |wide| [wide, MOST_FIGURES + MOST_KINDS]);
+        s.bones = figures()
+            .map(|f| f.bones() + f.faces.names.len().div_ceil(12))
+            .chain(soft)
+            .max()
+            .map_or([0; 2], |wide| [wide, MOST_FIGURES + MOST_KINDS]);
         let holds = |k: &'_ Kind| k.figure.as_ref().map(|f| f.holds.to_vec()).or_else(|| Some(k.soft.as_ref()?.holds.clone()));
         let all = game.kinds.iter().map(|k| (k.drawn(), holds(k)));
         let small = [mesh::shape("box 1 1 1"), mesh::shape("plane 1 1"), Ok(puffs::tuft(false)), Ok(puffs::tuft(true))];
+        for k in &game.kinds {
+            s.firsts.push(s.faces.len() as f32 * mesh::FACE);
+            if let Some(f) = &k.figure {
+                let more = f.bones() as f32 * 12.0;
+                s.faces.extend(
+                    f.faces
+                        .list
+                        .iter()
+                        .map(|[x, y, z, which, a, b, c, d]| [*x, *y, *z, which + more * which.signum(), *a, *b, *c, *d]),
+                );
+            }
+        }
         for (m, holds) in all.chain(small.into_iter().flatten().map(|m| (Cow::Owned(m), None))) {
             s.holds.extend(holds.into_iter().flatten());
             s.holds.resize(s.corners.len() / 16 + m.vertices.len(), [0; 8]);
             let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 16);
-            s.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
+            s.put(&m, s.meshes.len());
             s.indices.extend(m.indices.iter().map(|i| i + base));
             s.meshes.push(from..s.indices.len() as u32);
         }
@@ -392,10 +415,20 @@ impl Shapes {
         std::array::from_fn(|i| all.get(i).copied().unwrap_or_default())
     }
 
+    /// Adds the corners of a kind.
+    fn put(&mut self, m: &mesh::Mesh, i: usize) {
+        let first = self.firsts.get(i).copied().unwrap_or(0.0);
+        for v in &m.vertices {
+            let [r, g, b, flags] = v.color;
+            let color = [r, g, b, if flags >= mesh::FACE { flags + first } else { flags }];
+            self.corners.extend([&v.at[..], &v.normal, &color, &v.skin, &v.uv].into_iter().flatten());
+        }
+    }
+
     /// Adds another look of a kind, and says which mesh it is.
     fn more(&mut self, i: usize, m: &mesh::Mesh, holds: &[[u8; 8]]) -> usize {
         let (from, base) = (self.indices.len() as u32, self.corners.len() as u32 / 16);
-        self.corners.extend(m.vertices.iter().flat_map(|v| [&v.at[..], &v.normal, &v.color, &v.skin, &v.uv]).flatten());
+        self.put(m, i);
         self.holds.extend(holds);
         self.holds.resize(self.corners.len() / 16, [0; 8]);
         self.indices.extend(m.indices.iter().map(|i| i + base));
@@ -701,6 +734,8 @@ impl Picture {
                         let near = t.rot.is_none() && scale.y > 0.01 && (Vec3::from(t.at) - eye).length() < WALKS;
                         let lies = if w.limps.is_empty() { None } else { w.find(t.id).and_then(|i| w.lies(i)) };
                         figure.pose_limp(&t.motion, extra.after, near.then_some(&ground), lies, &mut bones);
+                        bones.resize(own * line + figure.bones() * 12, 0.0);
+                        figure.feels(&t.motion, extra.after, &mut bones);
                     }
                     if let (Some(soft), Some(points)) = (&game.kinds[t.kind].soft, points) {
                         soft.pose(&points, t.at.into(), &mut bones);

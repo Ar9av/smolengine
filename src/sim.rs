@@ -772,9 +772,10 @@ impl World {
             let to = to.map(|n| (eyes(n) - eyes(i)).into());
             self.things[i].motion.sees(to);
         }
-        for t in self.things.awake_mut().filter(|t| t.alive && !t.limp) {
+        for t in self.things.awake_mut().filter(|t| t.alive) {
             let kind = &game.kinds[t.kind];
-            if let Some(figure) = &kind.figure {
+            t.motion.feel();
+            if let Some(figure) = kind.figure.as_ref().filter(|_| !t.limp) {
                 let size = t.paint.unwrap_or(kind.paint).looks[3].max(0.01);
                 let flies = kind.body == Body::Character && !t.grounded;
                 let flies = flies.then_some(t.vel[1].abs() > game.gravity * 0.1);

@@ -3,7 +3,7 @@
 
 use crate::bounce::Bounce;
 use crate::land::Maps;
-use crate::picture::{CELLS, Globals, LAMP_SIZE, Picture, SHADOW_SIZE, Shapes};
+use crate::picture::{CELLS, FACES_WIDE, Globals, LAMP_SIZE, Picture, SHADOW_SIZE, Shapes};
 pub use crate::picture::{Extra, button_at, camera};
 use crate::sim::World;
 use crate::texture::{Layers, Masks};
@@ -87,6 +87,7 @@ pub struct Renderer {
     holds: Buffer,
     /// How the bones of all figures stand in this picture.
     bones: Texture,
+    faces: TextureView,
     /// Which lights reach each part of the world.
     cells: Texture,
     /// The heights and the slopes of all hills.
@@ -244,6 +245,18 @@ fn masks(d: &Device, queue: &Queue, all: &Masks) -> TextureView {
     t.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
 }
 
+/// Puts how faces move their corners on the graphics card, in lines of `FACES_WIDE`.
+fn faces(d: &Device, queue: &Queue, all: &[[f32; 8]]) -> TextureView {
+    let mut all = all.as_flattened().to_vec();
+    all.resize(all.len().max(1).next_multiple_of(FACES_WIDE as usize * 4), 0.0);
+    let high = (all.len() / 4) as u32 / FACES_WIDE;
+    let usage = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+    let t = texture(d, (FACES_WIDE, high), TextureFormat::Rgba32Float, 1, usage);
+    let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(FACES_WIDE * 16), rows_per_image: None };
+    queue.write_texture(t.as_image_copy(), bytemuck::cast_slice(&all), layout, t.size());
+    t.create_view(&Default::default())
+}
+
 /// Room for how the bones stand.
 fn bones(d: &Device, [wide, high]: [usize; 2]) -> Texture {
     let size = (wide.max(1) as u32 * 3, high.max(1) as u32);
@@ -266,16 +279,18 @@ fn shadow_groups(
     pipes: [&RenderPipeline; 3],
     globals: &Buffer,
     bones: &Texture,
+    faces: &TextureView,
     heights: &TextureView,
 ) -> [BindGroup; 3] {
     let bones = bones.create_view(&Default::default());
     let all = [
         (0, globals.as_entire_binding()),
         (10, BindingResource::TextureView(&bones)),
+        (15, BindingResource::TextureView(faces)),
         (11, BindingResource::TextureView(heights)),
     ];
     // No lamp asks for the shadow of hills.
-    [0, 1, 2].map(|i| group(d, pipes[i], &all[..if i == 2 { 2 } else { 3 }]))
+    [0, 1, 2].map(|i| group(d, pipes[i], &all[..if i == 2 { 3 } else { 4 }]))
 }
 
 /// Hills have a second shadow map beside the first, for what is further away. Then come those of the lamps.
@@ -413,12 +428,13 @@ impl Renderer {
             ..linear
         });
         let bones = bones(&device, [0; 2]);
+        let faces = faces(&device, &queue, &[]);
         let cells =
             texture(&device, CELLS, TextureFormat::Rgba8Uint, 1, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
         let ground = ground(&device, &queue, &Maps::default());
         let masks = masks(&device, &queue, &Masks::default());
         let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe];
-        let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &ground[0]);
+        let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &faces, &ground[0]);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
         let no_bounces = bounces(&device, &queue, None);
@@ -426,6 +442,7 @@ impl Renderer {
             corners: empty(BufferUsages::VERTEX),
             holds: empty(BufferUsages::VERTEX),
             bones,
+            faces,
             cells,
             ground,
             masks,
@@ -493,6 +510,7 @@ impl Renderer {
         self.holds = buffer(&self.device, self.shapes.holds.len() * 8, BufferUsages::VERTEX);
         self.queue.write_buffer(&self.holds, 0, self.shapes.holds.as_flattened());
         self.bones = bones(&self.device, self.shapes.bones);
+        self.faces = faces(&self.device, &self.queue, &std::mem::take(&mut self.shapes.faces));
         self.ground = ground(&self.device, &self.queue, &self.shapes.ground);
         self.masks = masks(&self.device, &self.queue, &std::mem::take(&mut self.shapes.masks));
         // They are only needed there too, unless they move.
@@ -500,7 +518,7 @@ impl Renderer {
             self.shapes.ground = Maps::default();
         }
         let pipes = [&self.shadow_pipe, &self.shadow_far_pipe, &self.shadow_lamp_pipe];
-        self.shadow_groups = shadow_groups(&self.device, pipes, &self.globals, &self.bones, &self.ground[0]);
+        self.shadow_groups = shadow_groups(&self.device, pipes, &self.globals, &self.bones, &self.faces, &self.ground[0]);
         self.indices = buffer(&self.device, indices.len() * 4, BufferUsages::INDEX);
         self.queue.write_buffer(&self.corners, 0, bytemuck::cast_slice(corners));
         self.queue.write_buffer(&self.indices, 0, bytemuck::cast_slice(indices));
@@ -546,6 +564,7 @@ impl Renderer {
             (13, BindingResource::TextureView(&cells)),
             (0, self.globals.as_entire_binding()),
             (10, BindingResource::TextureView(&bones)),
+            (15, BindingResource::TextureView(&self.faces)),
             (1, BindingResource::TextureView(&self.shadow)),
             (2, BindingResource::Sampler(&self.compare)),
             (5, color),

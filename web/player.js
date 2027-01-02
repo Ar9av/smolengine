@@ -136,12 +136,22 @@ function prepare() {
     return t;
   });
   // The pictures that say where something is on hills.
-  const [pixels, pictures, texels] = room.slice(8);
+  const [pixels, pictures, texels, moved, movedCount] = room.slice(8);
   masks = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, masks);
   gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, pixels || 1, pixels || 1, pictures || 1);
   if (pictures) gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, pixels, pixels, pictures, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, texels, pixels * pixels * 4 * pictures));
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  // How far each face of a figure moves its corners. Nothing else is ever bound here.
+  const lines = Math.ceil(movedCount / 8192);
+  gl.activeTexture(gl.TEXTURE15);
+  texture(gl.RGBA32F, 2048, lines || 1, gl.NEAREST);
+  if (lines) {
+    const all = new Float32Array(lines * 8192);
+    all.set(f32(moved, movedCount));
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 2048, lines, gl.RGBA, gl.FLOAT, all);
+  }
+  gl.activeTexture(gl.TEXTURE0);
   // Which lights reach each part of the world.
   cells = texture(gl.RGBA8UI, 256, 128, gl.NEAREST);
   bones = { texture: texture(gl.RGBA32F, 3 * Math.max(1, room[0]), Math.max(1, room[1]), gl.NEAREST), wide: 3 * room[0] };

@@ -113,6 +113,20 @@ pub struct Bones {
     pub bones: Vec<(usize, Mat4)>,
     /// For each corner, four bones and how much each of them holds it, 255 in all.
     pub holds: Arc<Vec<[u8; 8]>>,
+    pub faces: Faces,
+}
+
+/// Other forms of a model, like a smile, each of which can be seen a little or wholly.
+#[derive(Clone, Debug, Default)]
+pub struct Faces {
+    pub names: Vec<String>,
+    /// How much is seen of each when nothing moves it.
+    pub rest: Vec<f32>,
+    /// How far one of them moves a corner, and how its normal changes. In between stands which one it is, from 1, and below 0 for
+    /// the last one of this corner.
+    pub list: Vec<[f32; 8]>,
+    /// Why it has none, although the file has some.
+    pub lost: Option<String>,
 }
 
 /// One movement: how every joint stands in each of its frames.
@@ -122,6 +136,8 @@ pub struct Clip {
     pub name: String,
     /// One after the other for each joint, and then the next frame.
     frames: Vec<Stand>,
+    /// The faces that it moves, and how much is seen of each of them in each frame.
+    faces: (Vec<usize>, Vec<f32>),
     pub seconds: f32,
     /// The legs are a part of it, as when somebody falls or sits down.
     pub whole: bool,
@@ -148,6 +164,22 @@ impl Clip {
     /// How long it takes.
     pub fn ticks(&self) -> u32 {
         (self.seconds * TICKS_PER_SECOND as f32).ceil() as u32
+    }
+
+    /// The same for faces. Those that do not move in it stay as they are.
+    fn mix_faces(&self, part: f32, all: &mut [f32], share: f32) {
+        let (which, frames) = &self.faces;
+        if which.is_empty() {
+            return;
+        }
+        let last = frames.len() / which.len() - 1;
+        let at = part.clamp(0.0, 1.0) * last as f32;
+        let from = (at as usize).min(last);
+        let [a, b] = [from, (from + 1).min(last)].map(|n| &frames[n * which.len()..]);
+        for (i, n) in which.iter().enumerate() {
+            let to = a[i] + (b[i] - a[i]) * (at - from as f32);
+            all[*n] += (to - all[*n]) * share;
+        }
     }
 
     /// Brings joints toward how they stand in it, each as much as `share` says. `part` is how much of it is over.
@@ -344,7 +376,11 @@ impl Bones {
         let mut tracks = Vec::new();
         let mut clocks: BTreeMap<usize, Rc<Vec<f32>>> = BTreeMap::new();
         for c in j["animations"][which]["channels"].as_array().into_iter().flatten() {
-            let Some(part) = ["translation", "rotation", "scale"].iter().position(|p| c["target"]["path"] == *p) else {
+            // ponytail: only its own faces. Those of another file, by their names, when a library has some.
+            let faces = c["target"]["path"] == "weights" && fit.is_none() && !self.faces.names.is_empty();
+            let Some(part) =
+                ["translation", "rotation", "scale"].iter().position(|p| c["target"]["path"] == *p).or(faces.then_some(3))
+            else {
                 continue;
             };
             let Some(joint) = c["target"]["node"].as_u64().and_then(|id| self.known.get(&(id as usize))) else { continue };
@@ -360,12 +396,30 @@ impl Bones {
                 new.insert(Rc::new(times));
             }
             let times = clocks[&clock].clone();
+            let cubic = s["interpolation"] == "CUBICSPLINE";
+            if part == 3 {
+                let names = self.file.faces(whole(&j["nodes"][whole(&c["target"]["node"])]["mesh"]));
+                take(names.len())?;
+                let all = self.file.numbers::<1>(&s["output"])?;
+                if all.len() != times.len() * names.len() * if cubic { 3 } else { 1 } {
+                    return Err(broken());
+                }
+                for (i, name) in names.iter().enumerate() {
+                    // Each key has the values of all of them one after the other, for curves between those for its two sides.
+                    let at = |k: usize| all[if cubic { (k * 3 + 1) * names.len() } else { k * names.len() } + i][0];
+                    let values = (0..times.len()).map(|k| Vec4::splat(at(k))).collect();
+                    if let Some(joint) = self.faces.names.iter().position(|n| n == name) {
+                        tracks.push(Track { joint, part, jumps: s["interpolation"] == "STEP", times: times.clone(), values });
+                    }
+                }
+                continue;
+            }
             let mut values: Vec<Vec4> = if part == 1 {
                 self.file.numbers::<4>(&s["output"])?.into_iter().map(Vec4::from).collect()
             } else {
                 self.file.numbers::<3>(&s["output"])?.into_iter().map(|v| Vec3::from(v).extend(0.0)).collect()
             };
-            if s["interpolation"] == "CUBICSPLINE" {
+            if cubic {
                 // ponytail: straight lines between the keys, without their curves. Exporters set keys close to each other.
                 values = values.into_iter().skip(1).step_by(3).collect();
             }
@@ -386,6 +440,7 @@ impl Bones {
         take(count * (many + tracks.len() + fit.map_or(0, |_| self.rig.joints.len())))?;
 
         let usual = self.rig.rest();
+        let mut faces = (tracks.iter().filter(|t| t.part == 3).map(|t| t.joint).collect(), Vec::new());
         // Where the joints are, for the feet below.
         let (mut frames, mut joints) = (Vec::with_capacity(count * many), Vec::<Vec3>::new());
         for i in 0..count {
@@ -400,6 +455,10 @@ impl Bones {
                 // The short way round.
                 let b = if t.part == 1 && a.dot(b) < 0.0 { -b } else { b };
                 let v = a.lerp(b, part);
+                if t.part == 3 {
+                    faces.1.push(v.x);
+                    continue;
+                }
                 let own = &mut own[t.joint];
                 match t.part {
                     0 => own.at = v.truncate(),
@@ -415,7 +474,7 @@ impl Bones {
         }
         let name = j["animations"][which]["name"].as_str().unwrap_or_default().to_string();
         let mut clip =
-            Clip { name, frames, seconds: long.max(DT), whole: rig.whole(&joints), speed: None, strides: 1.0, ahead: 0.0 };
+            Clip { name, frames, faces, seconds: long.max(DT), whole: rig.whole(&joints), speed: None, strides: 1.0, ahead: 0.0 };
         if steps {
             let middle = |i: usize| joints[i * many..][..many].iter().sum::<Vec3>() / many as f32;
             let gone = (middle(count - 1) - middle(0)) * Vec3::new(1.0, 0.0, 1.0);
@@ -654,6 +713,10 @@ pub struct Figure {
     /// As in `Bones`.
     bones: Vec<(usize, Mat4)>,
     pub holds: Arc<Vec<[u8; 8]>>,
+    /// As large as it is seen.
+    pub faces: Faces,
+    /// The eyes close by themselves with these.
+    blinks: Vec<usize>,
     /// The kinds that it carries. The last bones are theirs.
     pub carried: Vec<usize>,
     /// How high its feet are when it stands, as large as in the file.
@@ -690,6 +753,12 @@ impl Figure {
         let by = Vec3::new((low.x + high.x) / 2.0, low.y, (low.z + high.z) / 2.0) - Vec3::new(middle.x, from.y, middle.z) * scale;
         let plain = PLAIN.map(|p| moves.iter().position(|m| m.name == p.0));
         let (rig, holds) = (bones.rig.clone(), bones.holds.clone());
+        let mut faces = bones.faces.clone();
+        faces.list.iter_mut().for_each(|f| f[..3].iter_mut().for_each(|a| *a *= scale * inner));
+        let words: Vec<String> = faces.names.iter().map(|n| n.to_lowercase()).collect();
+        // One that closes both eyes, or else one for each.
+        let both = words.iter().position(|n| ["blink", "eyesclosed", "eyes_closed"].contains(&n.as_str()));
+        let blinks = both.map_or_else(|| (0..words.len()).filter(|i| words[*i].contains("blink")).collect(), |i| vec![i]);
         let falls = Fit::new(&rig, &crate::limp::rig()).ok().map(|f| f.0);
         Ok(Self {
             falls,
@@ -698,6 +767,8 @@ impl Figure {
             rig,
             bones: bones.bones.clone(),
             holds,
+            faces,
+            blinks,
             carried: Vec::new(),
             sole,
             scale,
@@ -831,6 +902,48 @@ impl Figure {
         }
     }
 
+    /// The movements that are seen now: which, how much of it is over, how much of it is seen over those before, and whether a rule
+    /// asked for it.
+    fn playing<'a>(&'a self, m: &'a Motion, after: u32) -> impl Iterator<Item = (&'a Clip, f32, f32, bool)> {
+        // After the end of a game nobody walks on, but whoever falls still falls.
+        let (more, mut sum) = (after as f32 * DT, 0.0);
+        let plain = m.shares.iter().enumerate().filter(|s| *s.1 > 0.0).map(move |(i, share)| {
+            sum += share;
+            let which = self.plain[i].unwrap_or(0);
+            let clip = &*self.moves[which].clip;
+            let part = match i {
+                0 => self.part(which, m.time + if self.plain[0].is_some() { more } else { 0.0 }),
+                3 => self.part(which, m.fell),
+                _ => ((m.stride - clip.ahead) / clip.strides).rem_euclid(1.0),
+            };
+            (clip, part, share / sum, false)
+        });
+        let acts = m.acts.iter().rev().filter(|a| a.share > 0.0).map(move |a| {
+            // A game that was changed while it runs can have fewer movements.
+            let clip = &*self.moves[a.which.min(self.moves.len() - 1)].clip;
+            (clip, (a.ticks + after) as f32 * DT / clip.seconds, a.share * a.share * (3.0 - 2.0 * a.share), true)
+        });
+        plain.chain(acts)
+    }
+
+    /// How much is seen of each of its faces. What a rule said counts more than its movements.
+    pub fn feels(&self, m: &Motion, after: u32, out: &mut Vec<f32>) {
+        let from = out.len();
+        out.extend(&self.faces.rest);
+        let all = &mut out[from..];
+        if all.is_empty() {
+            return;
+        }
+        self.playing(m, after).for_each(|(clip, part, share, _)| clip.mix_faces(part, all, share));
+        // Every few seconds for a moment, and not in the same rhythm.
+        let time = m.time + after as f32 * DT;
+        let beat = (time / 3.7).fract() * 3.7 - if (time / 3.7) as u32 % 3 == 1 { 1.1 } else { 0.0 };
+        let closed = if (0.0..0.2).contains(&beat) { (beat * std::f32::consts::PI / 0.2).sin() } else { 0.0 };
+        self.blinks.iter().for_each(|i| all[*i] = all[*i].max(closed));
+        // A game that was changed while it runs can have fewer.
+        m.feels.iter().for_each(|f| all.get_mut(f.which).into_iter().for_each(|now| *now = f.now));
+    }
+
     /// Twelve numbers for each bone, as the shaders want them.
     pub fn pose(&self, m: &Motion, after: u32, ground: Option<Ground>, out: &mut Vec<f32>) {
         self.pose_limp(m, after, ground, None, out);
@@ -838,27 +951,11 @@ impl Figure {
 
     /// The same for one that is limp, as `World::lies` says.
     pub fn pose_limp(&self, m: &Motion, after: u32, ground: Option<Ground>, lies: Option<(Vec<Mat4>, f32)>, out: &mut Vec<f32>) {
-        // After the end of a game nobody walks on, but whoever falls still falls.
-        let more = after as f32 * DT;
-        let (mut own, mut sum) = (self.rig.rest(), 0.0);
-        for (i, share) in m.shares.iter().enumerate().filter(|s| *s.1 > 0.0) {
-            sum += share;
-            let which = self.plain[i].unwrap_or(0);
-            let clip = &self.moves[which].clip;
-            let part = match i {
-                0 => self.part(which, m.time + if self.plain[0].is_some() { more } else { 0.0 }),
-                3 => self.part(which, m.fell),
-                _ => ((m.stride - clip.ahead) / clip.strides).rem_euclid(1.0),
-            };
-            clip.mix(part, &mut own, |_| share / sum);
-        }
+        let mut own = self.rig.rest();
         let upper = self.rig.waist.map_or(0..own.len(), |w| self.rig.part(w));
-        for a in m.acts.iter().rev().filter(|a| a.share > 0.0) {
-            // A game that was changed while it runs can have fewer movements.
-            let clip = &self.moves[a.which.min(self.moves.len() - 1)].clip;
-            let share = a.share * a.share * (3.0 - 2.0 * a.share);
-            let legs = share * (1.0 - m.apart);
-            clip.mix((a.ticks + after) as f32 * DT / clip.seconds, &mut own, |i| if upper.contains(&i) { share } else { legs });
+        for (clip, part, share, asked) in self.playing(m, after) {
+            let legs = if asked { share * (1.0 - m.apart) } else { share };
+            clip.mix(part, &mut own, |i| if upper.contains(&i) { share } else { legs });
         }
         let mut awake = 1.0;
         if let (Some(fit), Some((lies, share))) = (&self.falls, lies) {
@@ -907,8 +1004,18 @@ struct Act {
     stay: bool,
 }
 
+/// A face that a rule asked for.
+#[derive(Clone, Debug)]
+struct Feel {
+    which: usize,
+    now: f32,
+    to: f32,
+    /// How much it changes in a tick.
+    by: f32,
+}
+
 /// Which movements a thing shows, and how far it is in them.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Motion {
     /// How much is seen of each of `PLAIN`.
     shares: [f32; 7],
@@ -921,6 +1028,8 @@ pub struct Motion {
     backs: bool,
     /// What a rule asked for goes over these, and then what it asked for before.
     acts: [Act; 2],
+    /// Not more than it has faces, and mostly none.
+    feels: Vec<Feel>,
     /// How much the legs go on by themselves meanwhile.
     apart: f32,
     /// How much the feet look for the ground.
@@ -955,6 +1064,7 @@ impl Motion {
             aside: 0.0,
             backs: false,
             acts: [Act::default(); 2],
+            feels: Vec::new(),
             apart: 0.0,
             planted: 1.0,
             bare: 0,
@@ -974,6 +1084,24 @@ impl Motion {
             self.acts = [Act { which, on: true, ..Act::default() }, now];
         }
         self.acts[0].stay = stay;
+    }
+
+    /// Shows so much of a face after so many ticks. Nothing of it leaves it to the movements again.
+    pub fn face(&mut self, figure: &Figure, which: usize, to: f32, ticks: f32) {
+        let i = self.feels.iter().position(|f| f.which == which).unwrap_or_else(|| {
+            let mut all = Vec::new();
+            figure.feels(self, 0, &mut all);
+            self.feels.push(Feel { which, now: all[which], to, by: 0.0 });
+            self.feels.len() - 1
+        });
+        let f = &mut self.feels[i];
+        (f.to, f.by) = (to, (to - f.now).abs() / ticks.max(1.0));
+    }
+
+    /// One tick of all faces.
+    pub fn feel(&mut self) {
+        self.feels.iter_mut().for_each(|f| f.now += (f.to - f.now).clamp(-f.by, f.by));
+        self.feels.retain(|f| f.to != 0.0 || f.now != 0.0);
     }
 
     /// The next `act` begins anew.

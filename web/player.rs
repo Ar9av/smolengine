@@ -222,7 +222,8 @@ pub extern "C" fn shapes() -> *const usize {
         let ground = [wide, deep, count, g.levels, at(&g.heights)[0], at(&g.slopes)[0]];
         let m = &p.shapes.masks;
         let masks = [m.side, m.count, at(&m.texels)[0]];
-        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures, &bones, &ground, &masks].concat()
+        let faces = at(p.shapes.faces.as_flattened());
+        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures, &bones, &ground, &masks, &faces].concat()
     }))
 }
 
