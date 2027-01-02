@@ -64,6 +64,7 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --level cave  --seed 7  --ticks 600
       --film out.png         save six moments as one picture
       --at 30,45,60          film these ticks instead
+      --size 400x800         film them as large as this, here on an upright phone
       --labels               film with a box and a name around everything
       --feel                 how late each key is seen, and what happens without sound or effect
       --why score            which rule changed this, and when; also --why player.vy
@@ -245,11 +246,15 @@ fn run_window(folder: &str, level: Option<&str>, host: bool, fresh: bool) -> Res
         live.new_game(seed);
         live.load(&saved);
     }
+    // Apart from what was reached, because that goes to the other computer too.
+    let keys = |file: &Path| file.with_extension("keys");
+    live.load_keys(&shelf.as_ref().and_then(|f| fs::read_to_string(keys(f)).ok()).unwrap_or_default());
     let load: Load = Box::new(load);
     let keep = shelf.map(|file| -> window::Keep {
-        Box::new(move |saved| {
+        Box::new(move |saved, own_keys| {
+            let file = if own_keys { keys(&file) } else { file.clone() };
             if let Err(e) = put_away(&file, saved) {
-                eprintln!("cannot keep what was reached in {}: {e}", file.display());
+                eprintln!("cannot keep {} in {}: {e}", if own_keys { "the keys" } else { "what was reached" }, file.display());
             }
         })
     });
@@ -383,8 +388,7 @@ fn export_web(folder: &str, to: &str, out: &mut Out) -> Result<(), Vec<String>> 
     let size = |files: &pack::Files| files.values().map(Vec::len).sum::<usize>() >> 10;
     let before = size(&files);
     // A picture of the HUD keeps its shape, and one of heights its heights.
-    let flat =
-        |path: &str| game.exact.iter().any(|p| p == path) || game.hud.iter().flat_map(|h| &h.picture).any(|p| p.0.path == path);
+    let flat = |path: &str| game.exact.iter().any(|p| p == path) || game.icons.iter().any(|i| i.path == path);
     for (_, file) in files.iter_mut().filter(|f| !flat(f.0)) {
         if let Some(small) = smolengine::texture::smaller(file).or_else(|| smolengine::model::lighter(file, &moves)) {
             *file = small;
@@ -475,6 +479,7 @@ fn export(_: &str, _: &str, _: &mut Out) -> Result<(), Vec<String>> {
 struct Film {
     at: Vec<u32>,
     labels: bool,
+    size: Option<[usize; 2]>,
 }
 
 #[cfg(target_env = "musl")]
@@ -556,7 +561,7 @@ fn run_find(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
 fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
     let (words, flags) = options(
         args,
-        &["until", "while", "expect", "level", "seed", "ticks", "film", "at", "labels", "feel", "cost", "why", "vary"],
+        &["until", "while", "expect", "level", "seed", "ticks", "film", "at", "size", "labels", "feel", "cost", "why", "vary"],
     )?;
     let (mut film, mut to, mut felt, mut costs) = (Film::default(), None, false, false);
     let (mut asked, mut changes) = (Vec::new(), Vec::new());
@@ -606,6 +611,11 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
                     .filter(|t| t.len() <= 12)
                     .ok_or_else(|| vec!["--at needs up to 12 ticks, like 30,45,60".into()])?;
             }
+            "size" => {
+                let sides = value.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?]));
+                let fits = sides.filter(|s| s.iter().all(|n| (100..=1920).contains(n)));
+                film.size = Some(fits.ok_or_else(|| vec!["--size needs two sides from 100 to 1920, like 400x800".into()])?);
+            }
             _ => one.ticks = Some(whole(name, &value)?.try_into().unwrap_or(u32::MAX)),
         }
     }
@@ -645,7 +655,9 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             },
             Err(e) => r.notes.push(format!("no film: {e}; the world is described below instead")),
         },
-        None if film.labels || !film.at.is_empty() => return Err(vec!["--at and --labels need --film out.png".into()]),
+        None if film.labels || film.size.is_some() || !film.at.is_empty() => {
+            return Err(vec!["--at, --size and --labels need --film out.png".into()]);
+        }
         None => {}
     }
     show(&r, out);

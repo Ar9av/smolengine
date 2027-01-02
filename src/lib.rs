@@ -72,6 +72,7 @@ pub mod film;
 #[cfg(not(target_family = "wasm"))]
 pub mod find;
 pub mod forces;
+pub mod hud;
 mod jpeg;
 pub mod land;
 pub mod limp;

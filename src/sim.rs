@@ -271,6 +271,8 @@ pub struct Show {
     pub loops: BTreeMap<(Option<u32>, usize), [f32; 2]>,
     /// Where rules want the camera of each player.
     pub shot: [Option<Shot>; 2],
+    /// What lines of the HUD said last that move when they change, and when that was.
+    pub stirred: BTreeMap<(usize, u32), (String, Option<u32>)>,
 }
 
 /// The camera on its way: an eye and what it looks at. `None` is where the game has it, which can move.
@@ -1399,6 +1401,8 @@ pub enum What {
     /// The kind, and the movement.
     Act(usize, String),
     Shake,
+    /// The gamepad or the phone of a player shakes: how strongly, for how many seconds, and whose.
+    Rumble([f32; 2], usize),
     Shot,
     Created(usize),
     Removed(usize),
@@ -1466,15 +1470,36 @@ impl Sim {
     }
 
     /// Runs one tick: the start and tick rules, then all movement, then the rules for touches, then what things were told. Does nothing once the game is over.
+    /// What was slid, switched or chosen on the screen goes into the fields of the game, in a menu that waits too.
+    fn set(&self, keys: &Keys) {
+        let s = &self.shared;
+        let open = s.world.borrow().menu.map(|m| m.0);
+        for (line, n) in &keys.sets {
+            // The other computer may say anything, and a play can choose what is not there.
+            let Some((h, sets)) = s.game.hud.get(*line).and_then(|h| Some((h, h.sets.as_ref()?))) else { continue };
+            let w = &mut *s.world.borrow_mut();
+            match sets.value(*n, &w.game).filter(|_| h.menu.is_none() || h.menu == open) {
+                Some(v) => w.game[sets.field] = v,
+                None => {
+                    let text = format!("{} cannot be chosen: it is not on the screen", s.game.fields[sets.field].0);
+                    s.events.borrow_mut().push(Event { tick: w.tick, what: What::Print(text) });
+                }
+            }
+        }
+    }
+
     pub fn step(&self, keys: Keys) -> Result<(), String> {
         let s = &self.shared;
         if s.world.borrow().over.is_some() {
             return Ok(());
         }
+        self.set(&keys);
         if let Some((menu, true)) = { s.world.borrow().menu } {
             let chosen = |b: usize| s.game.controls.get(b).is_some_and(|c| keys.pressed.contains(&c.0));
             if !s.game.hud.iter().any(|h| h.menu == Some(menu) && h.button.is_some_and(chosen)) {
-                s.world.borrow_mut().wait();
+                let w = &mut *s.world.borrow_mut();
+                w.wait();
+                crate::hud::stir(&s.game, w);
                 return Ok(());
             }
         }
@@ -1589,6 +1614,7 @@ impl Sim {
             });
             w.waits = waits;
         }
+        crate::hud::stir(&s.game, &mut w);
         drop(w);
         if next.is_some() {
             self.rules.look(|| "the new level".into());

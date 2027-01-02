@@ -3,7 +3,7 @@
 //! What carries the lines is not known here, so a browser runs the same code: see src/net.rs and web/player.rs.
 
 use crate::aim::Aim;
-use crate::play::Keys;
+use crate::play::{FULL, Keys};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 
@@ -88,6 +88,19 @@ const AGAIN: &str = "!";
 
 /// Where a player points, among the controls: @ for the first player and & for the second, then a place or the number of a kind.
 const POINTS: [char; 2] = ['@', '&'];
+
+/// Before the name of a control, with how far down it is after a colon.
+const LEANS: char = '~';
+/// Before the number of a line of the HUD, with which of its values was chosen after a colon.
+const SETS: char = '=';
+/// Lines with such choices that one computer can send for one tick.
+const MOST_SETS: usize = 16;
+
+/// What follows such a sign: a name, and a number.
+fn read_pair(text: &str, sign: char) -> Option<(&str, u32)> {
+    let (name, n) = text.strip_prefix(sign)?.split_once(':')?;
+    Some((name, n.parse().ok()?))
+}
 
 fn aim_text(player: usize, aim: Aim) -> String {
     match aim {
@@ -175,6 +188,8 @@ impl Link {
             let mut held: Vec<String> = keys.held.iter().filter_map(own).chain(pressed).collect();
             let me = usize::from(self.second);
             // In a script, the one who points is the first player of its own computer.
+            held.extend(keys.amounts.iter().filter_map(|a| Some(format!("{LEANS}{}:{}", own(&a.0)?, a.1))));
+            held.extend(keys.sets.iter().take(MOST_SETS).map(|s| format!("{SETS}{}:{}", s.0, s.1)));
             held.extend(keys.aim[me].or(keys.aim[0]).map(|aim| aim_text(me, aim)));
             held.extend(std::mem::take(&mut self.again).then(|| AGAIN.to_string()));
             let seen = if self.turns.is_multiple_of(COMPARE) { world() } else { 0 };
@@ -194,6 +209,19 @@ impl Link {
         if a.1 != b.1 {
             return Err("the two computers do not see the same world any more: do both have the same smolengine?".into());
         }
+        // One that is all the way down on one computer does not lean because it does on the other.
+        let down = |name: &str| {
+            [&a.0, &b.0].iter().any(|one| {
+                let leans = |h: &String| read_pair(h, LEANS).is_some_and(|l| l.0 == name);
+                one.iter().any(|h| h == name) && !one.iter().any(leans)
+            })
+        };
+        let leans = [&a.0, &b.0].into_iter().flatten().filter_map(|h| read_pair(h, LEANS)).filter(|l| !down(l.0));
+        let mut amounts = std::collections::BTreeMap::<String, u8>::new();
+        for (name, n) in leans {
+            let most = amounts.entry(name.to_string()).or_default();
+            *most = (*most).max(n.min(FULL.into()) as u8);
+        }
         let mut held = [a.0, b.0].concat();
         held.sort();
         held.dedup();
@@ -203,8 +231,9 @@ impl Link {
         let pressed = held.iter().filter_map(|h| h.strip_prefix('+')).map(str::to_string).collect();
         let mut aim = [None; 2];
         held.iter().filter_map(|h| read_aim(h)).for_each(|(player, a)| aim[player] = Some(a));
-        held.retain(|h| !h.starts_with('+') && !h.starts_with(POINTS));
-        Ok(Next::Step(Keys { held, pressed, aim }))
+        let sets = held.iter().filter_map(|h| read_pair(h, SETS)).filter_map(|(line, n)| Some((line.parse().ok()?, n))).collect();
+        held.retain(|h| !h.starts_with(['+', LEANS, SETS]) && !h.starts_with(POINTS));
+        Ok(Next::Step(Keys { held, pressed, aim, amounts: amounts.into_iter().collect(), sets }))
     }
 
     fn left(&self) -> String {

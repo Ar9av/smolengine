@@ -293,18 +293,47 @@ fn a_hud_from_strangers_stays_small() {
         (r#"{ "picture": "../a.png" }"#, "inside the game's folder"),
         (r#"{ "picture": "a.png", "size": 1e30 }"#, "hud[0].size"),
         (r#"{ "text": "x", "picture": 5 }"#, "hud[0].picture"),
+        (r#"{ "text": "x", "slider": "n", "from": 3, "to": 1 }"#, "\"from\" below \"to\""),
+        (r#"{ "text": "x", "slider": "n", "to": 1000000, "step": 0.01 }"#, "a thousandth"),
+        (r#"{ "text": "x", "slider": "all" }"#, "a number"),
+        (r#"{ "text": "x", "switch": "n" }"#, "true or false"),
+        (r#"{ "text": "x", "choice": "n", "among": ["one"] }"#, "2 to 100"),
+        (r#"{ "text": "x", "slider": "n", "button": "hop" }"#, "a button and a slider at once"),
+        (r#"{ "text": "x", "pick": "n" }"#, "need \"each\""),
+        (r#"{ "text": "x", "step": 1 }"#, "only for a \"slider\""),
+        (r#"{ "row": [{ "text": "x", "at": "top" }] }"#, "hud[0].row[0].at"),
+        (r#"{ "row": [], "text": "x" }"#, "holds lines"),
+        (r#"{ "row": [{ "text": "x", "menu": "m" }] }"#, "the box around it"),
+        (r#"{ "text": "x", "wide": "140%" }"#, "a part like"),
+        (r#"{ "text": "x", "move": ["rest", 1] }"#, "hud[0].move"),
+        (r##"{ "text": "x", "fill": "#1234567" }"##, "two more digits"),
+        (r#"{ "text": "x", "picture": "{n}" }"#, "name some"),
     ] {
         let said = open(hud, "").unwrap_err();
         assert!(said.contains(says), "{hud}: {said}");
     }
-    let many: Vec<String> = (0..40).map(|i| format!(r#"{{ "picture": "{i}.png" }}"#)).collect();
-    assert!(open(&many.join(", "), "").unwrap_err().contains("32 different pictures"));
+    let many: Vec<String> = (0..110).map(|i| format!(r#"{{ "picture": "{i}.png" }}"#)).collect();
+    assert!(open(&many.join(", "), "").unwrap_err().contains("100 different pictures"));
     let line = r#"{ "text": "EACH", "each": "all", "picture": "a.png", "size": 200 }"#.replace("EACH", &"{each}".repeat(100));
     let rules = r#"fn a_start(g, me) { let t = "{each}"; for i in 0..6 { t += t; } for i in 0..24 { g.all.push(t); } }"#;
     let start = std::time::Instant::now();
     let game = open(&vec![line; 500].join(", "), rules).unwrap();
     let sim = Sim::new(&game, 1, 0).unwrap();
     sim.step(Keys::default()).unwrap();
+    let p = Picture::new(&game, &mut Shapes::new(&game), &sim.world(), (100, 100), &Extra::default());
+    assert!(p.rects.len() < 100_000 && start.elapsed().as_secs() < 8, "{} {:?}", p.rects.len(), start.elapsed());
+    // Boxes in boxes, each with a long list of boxes in it.
+    let deep = |n: usize| {
+        (0..n).fold(r#"{ "text": "EACH" }"#.to_string(), |all, i| {
+            format!(r#"{{ "{}": [{all}, {all}], "each": "all", "pick": "n", "high": "rest" }}"#, ["row", "column", "grid"][i % 3])
+        })
+    };
+    assert!(open(&deep(9), "").unwrap_err().contains("boxes can be 8 deep"));
+    assert!(open(&vec![deep(7); 20].join(", "), "").unwrap_err().contains("up to 2000 lines and boxes"));
+    let game = open(&deep(7).replace("EACH", &"{each}".repeat(100)), rules).unwrap();
+    let sim = Sim::new(&game, 1, 0).unwrap();
+    sim.step(Keys { sets: vec![(0, u32::MAX), (usize::MAX, 1)], ..Keys::default() }).unwrap();
+    let start = std::time::Instant::now();
     let p = Picture::new(&game, &mut Shapes::new(&game), &sim.world(), (100, 100), &Extra::default());
     assert!(p.rects.len() < 100_000 && start.elapsed().as_secs() < 8, "{} {:?}", p.rects.len(), start.elapsed());
 }

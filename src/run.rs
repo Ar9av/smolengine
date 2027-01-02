@@ -532,6 +532,7 @@ fn events(game: &Game, sim: &Sim, loud: &Loud) -> Vec<String> {
             What::Squash(kind) => format!("squash of {}", game.kinds[*kind].name),
             What::Act(kind, which) => format!("{} of {}", which, game.kinds[*kind].name),
             What::Shake => "shake".to_string(),
+            What::Rumble(..) => "rumble".to_string(),
             What::Shot => "shot".to_string(),
             What::Level(i) => format!("level \"{}\"", game.levels[*i].0),
             What::Print(text) => {

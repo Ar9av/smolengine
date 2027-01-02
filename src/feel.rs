@@ -1,6 +1,6 @@
 //! Measures what an agent cannot feel: how late a key press is seen, and what happens in silence.
 
-use crate::picture::lines;
+use crate::hud::lines;
 use crate::play::{Inputs, Keys, TICKS_PER_SECOND};
 use crate::run::Play;
 use crate::sim::{Over, Sim, What, World};
@@ -60,6 +60,7 @@ fn effect(game: &Game, what: &What) -> Option<String> {
         What::Squash(kind) => of("squash", *kind),
         What::Act(kind, which) => of(which, *kind),
         What::Shake => Some("shake".into()),
+        What::Rumble(..) => Some("rumble".into()),
         What::Shot => Some("shot".into()),
         _ => None,
     }
@@ -102,7 +103,8 @@ pub fn feel(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec
             for n in 0..WAIT {
                 let keys = input.keys(now + n);
                 let left = |names: &[String]| names.iter().filter(|k| *k != name).cloned().collect::<Vec<_>>();
-                let other = Keys { held: left(&keys.held), pressed: left(&keys.pressed), aim: keys.aim };
+                let mut other = Keys { held: left(&keys.held), pressed: left(&keys.pressed), ..keys.clone() };
+                other.amounts.retain(|a| a.0 != *name);
                 // These go on after the end of the play, where a mistake is not its mistake.
                 if with.step(keys).and_then(|()| without.step(other)).is_err() {
                     break;

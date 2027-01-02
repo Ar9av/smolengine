@@ -4,8 +4,10 @@
 
 use smolengine::bounce::Mirror;
 use smolengine::link::{DELAY, Link, NOW, Wire, version};
-use smolengine::live::Live;
-use smolengine::picture::{Extra, Globals, Picture, Shapes, button_at};
+use smolengine::live::{Live, Touch};
+use smolengine::picture::{Extra, Globals, Picture, Shapes};
+use smolengine::sim::What;
+use smolengine::texture::Layers;
 use smolengine::{audio, pack, world::View};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -22,6 +24,10 @@ struct Player {
     shapes: Shapes,
     picture: Option<Picture>,
     sounds: Vec<Vec<f32>>,
+    /// The pictures of the HUD.
+    icons: Layers,
+    /// How strongly a gamepad shakes from now on, and for how many milliseconds.
+    rumble: [f32; 2],
     labels: bool,
     touch: bool,
     mail: Rc<RefCell<Mail>>,
@@ -173,11 +179,14 @@ pub extern "C" fn start(seed: u32) -> bool {
             .to_string();
             let sounds = audio::load(g, RATE);
             let shapes = Shapes::new(g);
+            let icons = Layers::icons(&g.icons);
             PLAYER.set(Some(Player {
                 live,
                 shapes,
                 picture: None,
                 sounds,
+                icons,
+                rumble: [0.0; 2],
                 labels: false,
                 touch: false,
                 mail: Rc::default(),
@@ -202,6 +211,41 @@ pub extern "C" fn load() {
 #[unsafe(no_mangle)]
 pub extern "C" fn saved() -> bool {
     with(|p| p.live.saved()).map(|text| OUTPUT.set(text)).is_some()
+}
+
+/// The text in the room is the keys that the player chose the last time.
+#[unsafe(no_mangle)]
+pub extern "C" fn load_keys() {
+    if let Ok(text) = String::from_utf8(input()) {
+        with(|p| p.live.load_keys(&text));
+    }
+}
+
+/// The text is then what to keep of the keys that the player chose.
+#[unsafe(no_mangle)]
+pub extern "C" fn own_keys() {
+    OUTPUT.set(with(|p| p.live.own_keys()));
+}
+
+/// The text is then the controls with the keys that count now.
+#[unsafe(no_mangle)]
+pub extern "C" fn controls() {
+    OUTPUT.set(with(|p| serde_json::json!(p.live.controls).to_string()));
+}
+
+/// The letters: how wide and high their picture is, and where. Then the pictures of the HUD: how large, how many, and where.
+#[unsafe(no_mangle)]
+pub extern "C" fn flat() -> *const usize {
+    list(with(|p| {
+        let (font, icons) = (p.live.game.letters(), &p.icons);
+        vec![font.texels.len() / font.high, font.high, at(&font.texels)[0], icons.side, icons.count, at(&icons.color)[0]]
+    }))
+}
+
+/// How strongly the gamepad or the phone shakes from now on, from 0 to 255, and for how many milliseconds, if a rule said so.
+#[unsafe(no_mangle)]
+pub extern "C" fn rumble() -> *const usize {
+    list(with(|p| std::mem::take(&mut p.rumble).map(|n| n as usize).to_vec()))
 }
 
 /// The last text, as an address and a length.
@@ -270,6 +314,14 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
     list(with(|p| {
         let events = p.live.advance(seconds);
         let heard = p.live.heard(&events);
+        for e in &events {
+            if let What::Rumble([much, seconds], player) = e.what
+                && player == p.live.player()
+                && much * 255.0 >= p.rumble[0]
+            {
+                p.rumble = [much * 255.0, seconds * 1000.0];
+            }
+        }
         let numbers = |v: &audio::Voice| {
             let [left, right, pitch] = [v.sides[0], v.sides[1], v.pitch].map(|n| n.to_bits() as usize);
             [v.sound, v.of as usize, left, right, pitch]
@@ -285,6 +337,7 @@ pub extern "C" fn advance(seconds: f64) -> *const usize {
 pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
     list(with(|p| {
         let l = &p.live;
+        let (hands, pause) = l.hands();
         let extra = Extra {
             labels: p.labels,
             alarm: l.alarm(),
@@ -294,7 +347,8 @@ pub extern "C" fn draw(wide: u32, high: u32) -> *const usize {
             note: l.note.clone(),
             player: l.player(),
             look: l.looked(),
-            chosen: l.chosen(),
+            hands,
+            pause,
             ..Extra::default()
         };
         let new = Picture::new(&l.game, &mut p.shapes, &l.sim.world(), (wide, high), &extra);
@@ -336,15 +390,32 @@ pub extern "C" fn key(down: bool) -> bool {
     })
 }
 
-/// A finger, or the mouse, went down or up at a pixel. True when a button of the game is there.
+/// How far down the stick or trigger is that stands for the key in the room. Whether that key is down comes with `key`.
+#[unsafe(no_mangle)]
+pub extern "C" fn lean(part: f32) {
+    let name = String::from_utf8(input()).unwrap_or_default();
+    with(|p| p.live.lean(&name, part));
+}
+
+/// A finger, or the mouse, went down or up at a pixel. True when something of the game's screen is there.
 #[unsafe(no_mangle)]
 pub extern "C" fn click(finger: i32, touch: bool, down: bool, x: f32, y: f32, wide: u32, high: u32) -> bool {
     with(|p| {
         p.touch |= touch;
-        let hit = down.then(|| button_at(&p.live.game, &p.live.sim.world(), (wide, high), (x, y))).flatten();
-        p.live.click(finger, hit);
-        hit.is_some()
+        p.live.finger(finger, if down { Touch::Down } else { Touch::Up }, (x, y), (wide, high))
     })
+}
+
+/// A finger, or the mouse, moved to a pixel. True when it slides or scrolls something there.
+#[unsafe(no_mangle)]
+pub extern "C" fn slide(finger: i32, x: f32, y: f32, wide: u32, high: u32) -> bool {
+    with(|p| p.live.finger(finger, Touch::Move, (x, y), (wide, high)))
+}
+
+/// A wheel turned at a pixel. True when something scrolls there.
+#[unsafe(no_mangle)]
+pub extern "C" fn wheel(lines: f32, x: f32, y: f32, wide: u32, high: u32) -> bool {
+    with(|p| p.live.wheel(lines, (x, y), (wide, high)))
 }
 
 /// The mouse or a finger is at a pixel, for games in which the player points at something.
@@ -392,7 +463,8 @@ pub extern "C" fn moment() -> u32 {
 }
 
 /// 1 when paused, 2 when muted, 4 when the game can start again, 8 with another computer, 16 when the mouse turns the
-/// player, 32 when nothing should be heard, 64 when the game waits for a choice in a menu: their sum.
+/// player, 32 when nothing should be heard, 64 when keys choose something on the screen, 128 when the next one is for a
+/// control: their sum.
 #[unsafe(no_mangle)]
 pub extern "C" fn state() -> u32 {
     with(|p| {
@@ -404,7 +476,8 @@ pub extern "C" fn state() -> u32 {
             live.link.is_some(),
             live.steers(),
             live.quiet(),
-            live.chosen().is_some(),
+            live.chooses()[0],
+            live.chooses()[1],
         ];
         all.iter().rev().fold(0, |sum, is| sum * 2 + u32::from(*is))
     })

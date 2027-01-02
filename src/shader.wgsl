@@ -1496,6 +1496,7 @@ fn shafts(to: vec3f, pixel: vec2f) -> f32 {
 @group(0) @binding(1) var smooth_sampler: sampler;
 @group(0) @binding(2) var bloom: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> late: Globals;        // `g`, whose place is taken here
+@group(0) @binding(7) var icons: texture_2d_array<f32>; // the pictures of the HUD, their colors as strong as they are solid
 @group(0) @binding(4) var wide_bloom: texture_2d<f32>; // the same again, four times as wide
 @group(0) @binding(6) var depths: texture_2d<f32>;     // `deep`
 
@@ -1633,27 +1634,38 @@ fn unsharp(uv: vec2f) -> vec2f {
   return vec4f(textureSampleLevel(source, smooth_sampler, in.uv, 0.0).rgb, 1.0);
 }
 
-// ---- Flat boxes with round corners: letters, labels and bars
+// ---- Flat boxes with round corners, letters and pictures, see `Rect` in src/text.rs
 
 struct Flat {
   @builtin(position) at: vec4f,
   @location(0) color: vec4f,
   @location(1) place: vec2f,                      // in pixels, from the middle
-  @location(2) @interpolate(flat) shape: vec4f,   // half the size, the radius, and how far it is turned
+  @location(2) @interpolate(flat) shape: vec4f,   // half the size, the radius, and how thick the edge is, or what else it is
+  @location(3) uv: vec2f,
+  @location(4) @interpolate(flat) soft: vec2f,    // below 0 for a box, and then how soft its edge is
 }
 
-@vertex fn rect_vs(@builtin(vertex_index) i: u32, @location(0) middle: vec4f, @location(1) shape: vec4f, @location(2) color: vec4f) -> Flat {
+@vertex fn rect_vs(@builtin(vertex_index) i: u32, @location(0) middle: vec4f, @location(1) shape: vec4f, @location(2) part: vec4f,
+  @location(3) color: vec4f, @location(4) clip: vec4f) -> Flat {
   let corner = (vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0) * (shape.xy + 1.0);
-  // An edge is never turned: there the last number says how thick it is.
-  let turn = select(shape.w, 0.0, shape.z < 0.0);
-  let turned = vec2f(corner.x * cos(turn) - corner.y * sin(turn), corner.x * sin(turn) + corner.y * cos(turn));
-  return Flat(vec4f(middle.xy + turned * middle.zw, 0.0, 1.0), color, corner, shape);
+  // Both in pixels from here on. What is outside of `clip` is cut off.
+  let place = clamp(middle.xy + corner, clip.xy, clip.zw) - middle.xy;
+  let at = (middle.xy + place) * middle.zw + vec2f(-1.0, 1.0);
+  return Flat(vec4f(at, 0.0, 1.0), color, place, shape, mix(part.xy, part.zw, place / shape.xy * 0.5 + 0.5), part.xy);
 }
 
 @fragment fn rect_fs(in: Flat) -> @location(0) vec4f {
-  let radius = abs(in.shape.z);
+  let radius = in.shape.z;
   let q = abs(in.place) - in.shape.xy + radius;
   var out = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-  if (in.shape.z < 0.0) { out = max(out, -out - in.shape.w); }
-  return vec4f(in.color.rgb, in.color.a * clamp(0.5 - out, 0.0, 1.0));
+  // All are read here, because a graphics card wants to know at once how large a picture is on the screen.
+  let near = textureSampleLevel(source, smooth_sampler, in.uv, 0.0).r;
+  let drawn = textureSample(icons, smooth_sampler, in.uv, u32(max(-in.shape.w - 1.0, 0.0)));
+  if (in.soft.x < 0.0) {
+    if (in.shape.w > 0.0) { out = max(out, -out - in.shape.w); }
+    let much = clamp(-out / max(in.soft.y, 1.0), 0.0, 1.0);
+    return vec4f(in.color.rgb, in.color.a * select(clamp(0.5 - out, 0.0, 1.0), much * much * (3.0 - 2.0 * much), in.soft.y > 1.0));
+  }
+  if (in.shape.w > 0.0) { return vec4f(in.color.rgb, in.color.a * clamp(0.5 + radius - (1.0 - near) * in.shape.w, 0.0, 1.0)); }
+  return vec4f(drawn.rgb / max(drawn.a, 0.001) * in.color.rgb, drawn.a * in.color.a * clamp(0.5 - out, 0.0, 1.0));
 }

@@ -4,13 +4,14 @@
 use crate::aim::{self, Aim};
 use crate::bounce::{Bounce, MIRRORS};
 use crate::figure::MOST_KINDS;
+use crate::hud::{self, Hands, Scene, places};
 use crate::land::{Land, Maps};
 use crate::mesh;
 use crate::puffs;
 use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
 use crate::soft::PARTS;
 use crate::sow::{SHRINKS, Sown};
-use crate::text::{Flat, HIGH, wrap};
+use crate::text::{Flat, HIGH, Rect};
 use crate::texture::{Grey, Layers, MOST, Masks};
 use crate::things::Square;
 use crate::tree;
@@ -44,6 +45,8 @@ pub const FACES_WIDE: u32 = 2048;
 const WALKS: f32 = 30.0;
 /// Names on the screen at once. More could not be read, and would need a very large buffer.
 const MOST_LABELS: usize = 300;
+/// So many things can say something above them at once.
+const MOST_ABOVE: usize = 40;
 /// Half the view, from its middle to its top: 22.5 degrees.
 const HALF_VIEW: f32 = std::f32::consts::FRAC_PI_8;
 /// How far one sees under water.
@@ -105,8 +108,10 @@ pub struct Extra {
     pub player: usize,
     /// Which way, in degrees, when that is already known before the next tick.
     pub look: Option<[f32; 2]>,
-    /// The control whose button in a menu has the light.
-    pub chosen: Option<usize>,
+    /// What has the light on the screen, and how far its lists are scrolled.
+    pub hands: Hands,
+    /// What one can choose in a pause, over everything.
+    pub pause: Option<(Vec<Hud>, Hands)>,
     /// Somebody changes the level.
     pub edit: Option<Edit>,
     /// A thing with a frame.
@@ -634,8 +639,8 @@ pub struct Picture {
     pub clear: Vec<(usize, u32, f32)>,
     /// Smoke and the like, drawn last: which things, and how much they glow.
     pub puffs: Vec<(Range<u32>, f32)>,
-    /// Each flat box: its middle from -1 to 1, the size of a pixel, then its shape in pixels and its color.
-    pub rects: Vec<[f32; 12]>,
+    /// Each flat box: its middle in pixels, the size of a pixel, and then as in `Rect`.
+    pub rects: Vec<[f32; 20]>,
 }
 
 impl Picture {
@@ -975,10 +980,14 @@ impl Picture {
         }
         shapes.meadow = meadow;
         let flat = over(game, w, target, view, size, extra);
-        // From pixels to the graphics card's -1 to 1.
+        // What the shader needs to come from pixels to the graphics card's -1 to 1.
         let (x, y) = (2.0 / size.0 as f32, 2.0 / size.1 as f32);
-        let place = |[left, top, a, b, c, d, e, f, g, h]: &[f32; 10]| {
-            [left * x - 1.0, 1.0 - top * y, x, -y, *a, *b, *c, *d, *e, *f, *g, *h]
+        let place = |r: &Rect| {
+            let ([a, b, c, d], [e, f]) = (r.at, r.form);
+            let mut all = [0.0; 20];
+            all[..8].copy_from_slice(&[a, b, x, -y, c, d, e, f]);
+            [r.of, r.color, r.clip].iter().enumerate().for_each(|(i, v)| all[8 + i * 4..][..4].copy_from_slice(v));
+            all
         };
         Self {
             globals,
@@ -1226,124 +1235,6 @@ fn globals(
     (all, cells)
 }
 
-/// How long a bar is, in dots.
-const BAR: f32 = 62.0;
-/// After so many boxes, the rest of the HUD is left out. No screen shows more, and a graphics card has no room for millions.
-const MOST_RECTS: usize = 20_000;
-/// The box of a line of the HUD, in dots: how high, and the space beside the text.
-const BOX: f32 = 14.0;
-const BUTTON: f32 = 20.0;
-const PAD: f32 = 5.0;
-
-/// More space on each side of a button, in dots. Texts are small on an upright phone, but thumbs are not.
-fn spare(h: &Hud, size: (u32, u32)) -> f32 {
-    if h.button.is_some() && size.0 < size.1 { 8.0 } else { 0.0 }
-}
-
-/// Lines of the HUD, and how many of them one list can have.
-const MOST_LINES: usize = 200;
-const MOST_EACH: usize = 20;
-
-/// The lines of the HUD now, with their texts: one for each value of a list, and those of a menu only while it is open, at the end.
-pub fn lines<'a>(game: &'a Game, w: &World) -> Vec<(&'a Hud, String)> {
-    let here = |menu: bool| game.hud.iter().filter(move |h| h.menu.is_some() == menu);
-    let open = here(true).filter(|h| h.menu == w.menu.map(|m| m.0));
-    let short = |text: String, most: usize| text.chars().take(most).collect::<String>();
-    let all = here(false).chain(open).flat_map(|h| {
-        let text = fill(&h.text, &game.fields, &w.game);
-        match h.each.map(|f| &w.game[f]) {
-            None => vec![(h, text)],
-            Some(Value::List(all)) => {
-                let line = |v: &Value| (h, short(text.replace("{each}", &short(v.to_string(), 200)), 1000));
-                all.iter().take(MOST_EACH).map(line).collect()
-            }
-            Some(_) => Vec::new(),
-        }
-    });
-    all.take(MOST_LINES).collect()
-}
-
-/// The controls that the open menu has buttons for.
-pub fn choices(game: &Game, w: &World) -> Vec<usize> {
-    lines(game, w).iter().filter(|l| l.0.menu.is_some()).filter_map(|l| l.0.button).collect()
-}
-
-/// A line of the HUD, and its box in pixels: left, top, width and height. What is in it begins at `from`.
-struct Line<'a> {
-    hud: &'a Hud,
-    text: String,
-    /// How many of its list are not there, because the screen is too small for them.
-    more: usize,
-    from: f32,
-    at: [f32; 4],
-}
-
-/// Where each line of the HUD is. Lines without anything to see are not there.
-fn places<'a>(game: &'a Game, w: &World, size: (u32, u32), caption: bool) -> Vec<Line<'a>> {
-    let flat = Flat::new(size);
-    let (wide, high, d) = (size.0 as f32, size.1 as f32, flat.dot);
-    let edge = 4.0 * d;
-    // A caption has the lowest line for itself.
-    let floor = if caption { high - 13.0 * d } else { high };
-    let full = lines(game, w).into_iter().filter(|(h, t)| !t.trim().is_empty() || h.bar.is_some() || h.picture.is_some());
-    let mut all: Vec<Line> = full
-        .map(|(hud, text)| {
-            let gap = if text.is_empty() { 0.0 } else { PAD * d };
-            let (picture, tall) = hud.picture.as_ref().map_or((0.0, 0.0), |p| (p.0.wide * p.1 * d + gap, (p.1 + 4.0) * d));
-            let long = flat.width(&text) + 2.0 * (PAD + spare(hud, size)) * d + hud.bar.map_or(0.0, |_| BAR * d + gap);
-            let high = if hud.button.is_some() { (BUTTON + 2.0 * spare(hud, size)) * d } else { BOX * d };
-            Line { hud, text, more: 0, from: (PAD + spare(hud, size)) * d, at: [0.0, 0.0, long + picture, high.max(tall)] }
-        })
-        .collect();
-    // A list that is too long for the screen ends with how many more there are, so that it pushes nothing else out.
-    while let Some(last) = {
-        let same = |i: &usize, j: &usize| std::ptr::eq(all[*i].hud, all[*j].hud);
-        let room = |at: &str| all.iter().filter(|l| l.hud.at == at).map(|l| l.at[3] + 2.0 * d).sum::<f32>() + 20.0 * d <= floor;
-        // The longest gives first, and keeps one line.
-        let long = |i: &usize| (0..all.len()).filter(|j| same(i, j)).count();
-        let lists = (0..all.len()).filter(|i| all[*i].hud.each.is_some() && long(i) > 1 && !room(&all[*i].hud.at));
-        lists.max_by_key(|i| (long(i), *i))
-    } {
-        let more = all.remove(last).more + 1;
-        let (text, before) = (format!("... {} more", more + 1), &mut all[last - 1]);
-        before.at[2] += flat.width(&text) - flat.width(&before.text);
-        (before.text, before.more) = (text, more);
-    }
-    // The buttons of a menu are all as wide.
-    let widest = all.iter().filter(|l| l.hud.menu.is_some()).map(|l| l.at[2]).fold(0.0, f32::max);
-    for l in all.iter_mut().filter(|l| l.hud.menu.is_some()) {
-        l.from += (widest - l.at[2]) / 2.0;
-        l.at[2] = widest;
-    }
-    // Lines in the same place go below each other.
-    let below = |before: &[Line], at: &str| -> f32 { before.iter().filter(|l| l.hud.at == at).map(|l| l.at[3] + 2.0 * d).sum() };
-    for i in 0..all.len() {
-        let (at, [_, _, long, tall]) = (all[i].hud.at.as_str(), all[i].at);
-        let x = match at {
-            a if a.ends_with("left") => edge,
-            a if a.ends_with("right") => wide - edge - long,
-            _ => (wide - long) / 2.0,
-        };
-        let whole = below(&all, at) - 2.0 * d;
-        let y = match at {
-            a if a.starts_with("top") => edge,
-            a if a.starts_with("bottom") => floor - edge - whole,
-            _ => (high - whole) / 2.0,
-        };
-        all[i].at = [x.round(), (y + below(&all[..i], at)).round(), long.round(), tall];
-    }
-    // On a narrow screen, those in the middle make room for those at the sides.
-    for (at, way) in [("top", 1.0), ("bottom", -1.0)] {
-        let sides: Vec<[f32; 4]> = all.iter().filter(|l| l.hud.at.starts_with(at) && l.hud.at != at).map(|l| l.at).collect();
-        let hits =
-            |[x, y, w, h]: [f32; 4]| sides.iter().any(|s| x < s[0] + s[2] && s[0] < x + w && y < s[1] + s[3] && s[1] < y + h);
-        while let Some(size) = all.iter().filter(|l| l.hud.at == at).find(|l| hits(l.at)).map(|l| l.at[3]) {
-            all.iter_mut().filter(|l| l.hud.at == at).for_each(|l| l.at[1] += way * size);
-        }
-    }
-    all
-}
-
 /// The way from the eye through a pixel.
 pub(crate) fn through(eye: Vec3, target: Vec3, size: (u32, u32), (x, y): (f32, f32)) -> Vec3 {
     let back = view(eye, target, size).inverse();
@@ -1388,14 +1279,13 @@ pub fn pointed(game: &Game, shapes: &crate::sim::Shapes, w: &World, size: (u32, 
 
 /// The control whose button is at this pixel.
 pub fn button_at(game: &Game, w: &World, size: (u32, u32), (x, y): (f32, f32)) -> Option<usize> {
-    let hit = |[left, top, wide, high]: [f32; 4]| (left..left + wide).contains(&x) && (top..top + high).contains(&y);
-    // What lies over others is last.
-    places(game, w, size, false).iter().rev().filter(|l| hit(l.at)).find_map(|l| l.hud.button)
+    let scene = Scene::new(game, w);
+    hud::at(&scene, &places(&scene, size, false, &Hands::default()), size, (x, y))?.button
 }
 
 /// Everything flat that lies over the game.
 fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extra: &Extra) -> Flat {
-    let mut flat = Flat::new(size);
+    let mut flat = Flat::new(size, game.theme.smooth);
     let (wide, high, d) = (size.0 as f32, size.1 as f32, flat.dot);
     if extra.labels {
         labels(game, w.things.iter().filter(|t| t.alive).collect(), target, view, (wide, high), &mut flat);
@@ -1407,64 +1297,18 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
     if let Some(edit) = &extra.edit {
         let some = edit.chosen.iter().filter_map(|i| w.things.get(*i)).filter(|_| !extra.labels);
         labels(game, some.collect(), target, view, (wide, high), &mut flat);
-        let lines: Vec<String> =
-            edit.lines.iter().flat_map(|l| wrap(l, ((wide - 2.0 * edge) / flat.width("n")) as usize)).collect();
+        let lines: Vec<String> = edit.lines.iter().flat_map(|l| flat.wrap(l, wide - 2.0 * edge)).collect();
         for (i, line) in lines.iter().rev().enumerate() {
             flat.plate(edge, high - edge - 7.0 * d - i as f32 * (HIGH + 1.0) * d, line, WHITE);
         }
         return flat;
     }
-    let all = places(game, w, size, !extra.caption.is_empty());
-    let first = all.iter().position(|l| l.hud.menu.is_some());
-    for (i, l) in all.iter().enumerate() {
-        if flat.rects.len() > MOST_RECTS {
-            break;
-        }
-        let (h, [x, y, long, tall]) = (l.hud, l.at);
-        if first == Some(i) {
-            let (more, last) = (8.0 * d, all[all.len() - 1].at);
-            let at = [x - more, y - more, long + 2.0 * more, last[1] + last[3] - y + 2.0 * more];
-            if w.menu.is_some_and(|m| m.1) {
-                flat.rect(0.0, 0.0, wide, high, [0.01, 0.01, 0.03, 0.35]);
-            }
-            flat.round(at, 8.0 * d, [0.03, 0.035, 0.08, 0.9]);
-            flat.frame(at, 8.0 * d, [1.0, 1.0, 1.0, 0.3]);
-        }
-        let color = seen(h.color);
-        let [r, g, b, _] = color;
-        // A menu is a box already.
-        if h.menu.is_none() || h.button.is_some() {
-            let light = h.menu.is_some() && h.button.is_some() && extra.chosen == h.button;
-            flat.round([x, y, long, tall], 4.0 * d, if light { [r * 0.4, g * 0.4, b * 0.4, 1.0] } else { DARK });
-            flat.frame([x, y, long, tall], 4.0 * d, [r, g, b, if h.button.is_some() { 0.9 } else { 0.28 }]);
-        }
-        let mut from = x + l.from;
-        if let Some((icon, size)) = &h.picture {
-            let (size, top) = (size * d, y + (tall - size * d) / 2.0);
-            for ([a, b, c, e], color) in &icon.boxes {
-                // Each ends on the pixel where the next one begins.
-                let [a, b, c, e] = [from + a * size, top + b * size, from + c * size, top + e * size].map(f32::round);
-                flat.rect(a, b, c - a, e - b, *color);
-            }
-            from += icon.wide * size + PAD * d;
-        }
-        flat.text(from, y + (tall - 7.0 * d) / 2.0, &l.text, color);
-        if let Some((field, of)) = h.bar {
-            let now = match w.game[field] {
-                Value::Int(n) => n as f32,
-                Value::Float(n) => n as f32,
-                _ => 0.0,
-            };
-            let (x, y, full) =
-                (x + long - (PAD + spare(h, size) + BAR) * d, y + (tall - 6.0 * d) / 2.0, (now / of).clamp(0.0, 1.0));
-            flat.round([x, y, BAR * d, 6.0 * d], 3.0 * d, [1.0, 1.0, 1.0, 0.18]);
-            // Red when little is left.
-            let color = if full > 0.3 { color } else { [1.0, 0.35, 0.25, 1.0] };
-            if full > 0.0 {
-                flat.round([x, y, (BAR * full).max(6.0) * d, 6.0 * d], 3.0 * d, color);
-            }
-        }
+    let waits = w.menu.is_some_and(|m| m.1);
+    if w.over.is_none() && !waits {
+        above(game, w, target, view, &mut flat);
     }
+    let scene = Scene::new(game, w);
+    hud::draw(&scene, &places(&scene, size, !extra.caption.is_empty(), &extra.hands), &extra.hands, waits, &mut flat);
     let playing = w.over.is_none() && !extra.paused && w.show.shot(extra.player, w.tick).is_none();
     if game.aims && game.look.view != View::Fixed && playing && w.followed(game, extra.player).is_some() {
         // What is in the middle is what the player points at.
@@ -1476,15 +1320,17 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
             flat.rect(at(x), at(y), d, d, [1.0, 1.0, 1.0, 0.9]);
         }
     }
-    if !extra.labels {
+    if let Some((all, hands)) = extra.pause.as_ref().filter(|_| !extra.labels) {
+        let scene = Scene { all, menu: Some(0), stirred: None, ..scene };
+        hud::draw(&scene, &places(&scene, size, false, hands), hands, true, &mut flat);
+    } else if !extra.labels {
         end(game, w, size, extra, &mut flat);
     }
-    let fits = ((wide - 2.0 * edge) / flat.width("n")) as usize;
-    for (i, line) in extra.caption.lines().flat_map(|l| wrap(l, fits)).rev().enumerate() {
+    for (i, line) in flat.wrap(&extra.caption, wide - 2.0 * edge).into_iter().rev().enumerate() {
         flat.plate(edge, high - edge - 7.0 * d - i as f32 * (HIGH + 1.0) * d, &line, WHITE);
     }
     if !extra.alarm.is_empty() {
-        let lines = wrap(&extra.alarm, ((wide - 2.0 * edge) / flat.width(" ")) as usize);
+        let lines = flat.wrap(&extra.alarm, wide - 2.0 * edge);
         flat.rect(0.0, 0.0, wide, 2.0 * edge + lines.len() as f32 * HIGH * d, [0.35, 0.02, 0.02, 0.92]);
         for (i, line) in lines.iter().enumerate() {
             flat.text(edge, edge + i as f32 * HIGH * d, line, WHITE);
@@ -1493,10 +1339,31 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
     flat
 }
 
-/// The color of a text as it is on the screen.
-fn seen(color: u32) -> [f32; 4] {
-    let part = |by: u32| (color >> by & 255) as f32 / 255.0;
-    [part(16), part(8), part(0), 1.0]
+/// What kinds say above their things, the nearest in front of the others.
+fn above(game: &Game, w: &World, target: Vec3, view: Mat4, flat: &mut Flat) {
+    if game.kinds.iter().all(|k| k.label.is_empty()) {
+        return;
+    }
+    let (sizes, far) = (sizes(game), |t: &Thing| (Vec3::from(t.at) - target).length());
+    let named = w.things.iter().filter(|t| t.alive && !game.kinds[t.kind].label.is_empty());
+    let mut near: Vec<(f32, &Thing)> =
+        named.map(|t| (far(t) / game.kinds[t.kind].label[0].far, t)).filter(|t| t.0 < 1.0).collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+    near.truncate(MOST_ABOVE);
+    for (part, t) in near.into_iter().rev() {
+        let kind = &game.kinds[t.kind];
+        let top = Vec3::from(t.at) + Vec3::Y * (sizes[t.kind].y * paint(game, t).looks[2] + 0.15);
+        let at = view * top.extend(1.0);
+        if at.w < 0.05 {
+            continue;
+        }
+        let on_screen = [(at.x / at.w * 0.5 + 0.5) * flat.clip[2], (0.5 - at.y / at.w * 0.5) * flat.clip[3]];
+        let fields: Vec<_> = kind.fields.iter().chain(&game.fields).cloned().collect();
+        let values: Vec<Value> = t.fields.iter().chain(&w.game).cloned().collect();
+        let scene = Scene { game, all: &kind.label, fields: &fields, values: &values, menu: None, stirred: None, now: w.tick };
+        // They come and go softly.
+        hud::above(&scene, on_screen, ((1.0 - part) * 6.0).min(1.0), flat);
+    }
 }
 
 /// Over the game when it is over or stands still: what happened, and how to go on.
@@ -1522,8 +1389,7 @@ fn end(game: &Game, w: &World, size: (u32, u32), extra: &Extra, flat: &mut Flat)
     let large = (small * 2.2).min(small * most / flat.width(&title).max(1.0));
     flat.dot = small * 1.25;
     let texts = [more, extra.note.clone()];
-    let lines: Vec<String> =
-        texts.iter().filter(|t| !t.trim().is_empty()).flat_map(|t| wrap(t, (most / flat.width("n")) as usize)).collect();
+    let lines: Vec<String> = texts.iter().filter(|t| !t.trim().is_empty()).flat_map(|t| flat.wrap(t, most)).collect();
     let longest = lines.iter().map(|l| flat.width(l)).fold(0.0, f32::max);
     let (step, pill) = (HIGH * flat.dot, 15.0 * small);
     let all = 7.0 * large + 4.0 * small + lines.len() as f32 * step + 3.0 * small + pill;
@@ -1536,14 +1402,15 @@ fn end(game: &Game, w: &World, size: (u32, u32), extra: &Extra, flat: &mut Flat)
     let (side, edge) = (14.0 * small, 8.0 * small);
     let panel = title_wide.max(longest).max(long) + 2.0 * side;
     let (left, right) = ((wide - panel) / 2.0, (wide + panel) / 2.0);
-    let placed = places(game, w, size, false);
-    let above = placed.iter().filter(|l| l.hud.at.starts_with("top")).map(|l| l.at);
+    let scene = Scene::new(game, w);
+    let placed = places(&scene, size, false, &extra.hands);
+    let above = placed.iter().filter(|l| !l.hud.within && l.hud.at.starts_with("top")).map(|l| l.at);
     let hits = above.filter(|p| p[0] < right && left < p[0] + p[2]);
     let top = hits.map(|p| p[1] + p[3]).fold(0.0, f32::max) + 4.0 * small;
     let mut y = (top + edge).min((high - all) / 2.0).round();
     let at = [left.round(), y - edge, panel.round(), (all + 2.0 * edge).round()];
-    flat.round(at, 8.0 * small, [0.03, 0.035, 0.08, 0.9]);
-    flat.frame(at, 8.0 * small, [color[0], color[1], color[2], 0.45]);
+    flat.dot = small;
+    hud::panel(game, at, flat);
     let line = |flat: &mut Flat, dot: f32, y: f32, text: &str, color| {
         flat.dot = dot;
         flat.text((wide - flat.width(text)) / 2.0, y, text, color);
@@ -1626,23 +1493,6 @@ mod tests {
         let [x, y, z] = [0, 1, 2].map(|k| (at[k] * each).floor() as i32 as usize & (CELL[k] - 1));
         let [low, high, many, _] = all[x + y * 32 + z * 256].map(usize::from);
         (0..many).map(|n| all[low + high * 256 + n / 4][n % 4].into()).collect()
-    }
-
-    #[test]
-    fn a_long_list_pushes_no_button_off_the_screen() {
-        let json = r#"{ "smolengine": 1, "name": "T", "controls": { "leave": "Q" }, "game": { "all": [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19] },
-            "kinds": { "one": { "body": "none" } }, "levels": { "a": [{ "kind": "one", "at": [0, 0, 0] }] },
-            "hud": [{ "text": "Bag", "menu": "bag" }, { "text": "n{each}", "each": "all", "menu": "bag" }, { "text": "Leave", "button": "leave", "menu": "bag" }] }"#;
-        let game = Rc::new(Game::parse(json, r#"fn one_start(g, me) { menu("bag", true); }"#).unwrap());
-        let s = Sim::new(&game, 1, 0).unwrap();
-        s.step(Keys::default()).unwrap();
-        for (size, some) in [((1280, 720), true), ((400, 300), true), ((1280, 4000), false)] {
-            let all = places(&game, &s.world(), size, false);
-            let (first, last) = (&all[0], &all[all.len() - 1]);
-            assert!(first.at[1] > 0.0 && last.at[1] + last.at[3] < size.1 as f32 && last.text == "Leave", "{size:?}");
-            let more = &all[all.len() - 2];
-            assert_eq!(more.text, if some { format!("... {} more", 20 - (all.len() - 3)) } else { "n19".into() });
-        }
     }
 
     #[test]

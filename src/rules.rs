@@ -537,6 +537,8 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.register_fn("held", move |name: &str| action(&c, name).map(|()| i64::from(c.keys.borrow().held.iter().any(|k| k == name))));
     let c = s.clone();
+    e.register_fn("amount", move |name: &str| action(&c, name).map(|()| c.keys.borrow().amount(name)));
+    let c = s.clone();
     e.register_fn("pressed", move |name: &str| action(&c, name).map(|()| c.keys.borrow().pressed.iter().any(|k| k == name)));
     let c = s.clone();
     e.register_fn("jump", move |m: Me, name: &str, height: Dynamic| -> Res<bool> {
@@ -994,6 +996,15 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.log(What::Shake);
         Ok(())
     });
+    let rumble = |c: &Shared, much: &Dynamic, seconds: &Dynamic, player: usize| -> Res<()> {
+        let (much, seconds) = (within("rumble", much, 0.0, 1.0)?, within("rumble", seconds, 0.01, 5.0)?);
+        c.log(What::Rumble([much, seconds], player));
+        Ok(())
+    };
+    let c = s.clone();
+    e.register_fn("rumble", move |much: Dynamic, seconds: Dynamic| rumble(&c, &much, &seconds, 0));
+    let c = s.clone();
+    e.register_fn("rumble", move |much: Dynamic, seconds: Dynamic, player: i64| rumble(&c, &much, &seconds, second(player)?));
     let shot = move |c: &Shared, to: Option<[Dynamic; 6]>, seconds: f32, player: usize| -> Res<()> {
         let at = |v: &[Dynamic]| -> Res<[f32; 3]> { Ok([coordinate(&v[0])?, coordinate(&v[1])?, coordinate(&v[2])?]) };
         let to = to.map(|v| Ok::<_, Box<EvalAltResult>>([at(&v[..3])?, at(&v[3..])?])).transpose()?;
@@ -1615,7 +1626,9 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 70] = [
+const CALLS: [(&str, &str, &[Names]); 72] = [
+    ("amount", "amount(\"right\")", &[Control]),
+    ("rumble", "rumble(0.5, 0.2)", &[Any, Any, Any]),
     ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
     ("save", "save(\"one\")", &[Any]),
     ("load", "load(\"one\")", &[Any]),

@@ -3,14 +3,14 @@ import { deepStrictEqual as same } from 'node:assert';
 import { readFileSync } from 'node:fs';
 
 const code = readFileSync(new URL('../web/player.js', import.meta.url), 'utf8').match(/\/\/ ---- A gamepad\n[^]*?(?=\n\/\/ ---- )/)[0];
-let pad, state = 0, said = [];
+let pad, state = 0, said = [], leans = {};
 const say = (name) => (...all) => { said.push([name, ...all].join(' ')); };
 const engine = { state: () => state, pause: say('pause'), again: say('again'), steer: (...n) => say('steer')(...n.map(Math.round)) };
-const { hold, gamepad } = new Function('engine', 'key', 'document', 'navigator', `${code}; return { hold, gamepad };`)(
-  engine, (name, down) => say(down ? '+' : '-')(name), { hasFocus: () => true }, { getGamepads: () => [null, pad] });
+const { hold, gamepad } = new Function('engine', 'key', 'lean', 'document', 'navigator', `${code}; return { hold, gamepad };`)(
+  engine, (name, down) => say(down ? '+' : '-')(name), (name, part) => { leans[name] = part; }, { hasFocus: () => true }, { getGamepads: () => [null, pad] });
 /** What happens when these buttons are down and the sticks are there. */
 const now = (buttons = [], axes = [0, 0, 0, 0]) => {
-  pad = { connected: true, axes, buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: buttons.includes(i) })) };
+  pad = { connected: true, axes, buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: buttons.includes(i), value: buttons.includes(i) ? 0.5 : 0 })) };
   said = [];
   gamepad(0.1);
   return said.join(', ');
@@ -47,11 +47,11 @@ same(now([], [0.1, 0.1, 1, -0.5]), 'steer 20 5');
 same(now([0]), '+ W');
 state = 64;
 same(now([0]), '- W');
-same(now([0, 13]), '+ Down');
-same(now(), '- Down');
-same(now([0]), '+ Enter');
+same(now([0, 13]), '+ MenuDown');
+same(now(), '- MenuDown');
+same(now([0]), '+ MenuGo');
 state = 0;
-same(now([0]), '- Enter', 'who presses the last button does not hop');
+same(now([0]), '- MenuGo', 'who presses the last button does not hop');
 same(now(), '');
 same(now([0]), '+ W');
 state = 4;
@@ -65,4 +65,29 @@ pad = undefined;
 said = [];
 gamepad(0.1);
 same(said, ['- W'], 'a gamepad that is gone lets go');
+
+// A stick says how far, and the arrows of the pad are all the way down. So is a button, but not a trigger.
+hold({ left: 'A', right: 'D' }, [['left', ['A']], ['right', ['D']], ['go', ['G', 'PadR2']], ['hop', ['Space']]], []);
+pad = undefined;
+gamepad(0.1);
+leans = {};
+same([now([7], [0.3, 0]), leans], ['+ G', { A: 0, D: (0.3 - 0.1) / 0.85, G: 0.5 }]);
+same([now([15], [0.3, 0]), leans], ['- G, + D', { A: 0, D: 0, G: 0 }]);
+now();
+// A gamepad that is gone lets go once, and then the stick on the glass says how far.
+pad = undefined;
+gamepad(0.1);
+leans = {};
+gamepad(0.1);
+same(leans, {}, 'nothing is said about sticks that are not there');
+// The player gives hopping another key and the button X.
+const own = [['left', ['A']], ['right', ['D']], ['hop', ['Space']]];
+hold({ left: 'A', right: 'D' }, own, [], { left: ['A'], right: ['D'], hop: ['J', 'PadX'] });
+same([now([2]), now(), now([0])], ['+ J', '- J', '']);
+now();
+state = 192;
+same(now([3]), '');
+now();
+same(now([3]), '+ PadY', 'a pause listens to what a control gets');
+
 console.log('ok: a gamepad plays, turns, pauses, chooses and starts again');
