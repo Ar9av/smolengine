@@ -983,6 +983,8 @@ pub struct Globals {
     /// Then how many of the parts of `cells` are on one unit, and 1 if anything can mirror.
     pub valley: [f32; 4],
     pub woods: [[f32; 12]; WOODS],
+    /// Exposure, contrast, saturation and focus, and then the tint.
+    pub film: [[f32; 4]; 2],
     /// Last, as web/player.js knows where `look` is.
     pub lights: [[f32; 12]; MOST_LIGHTS],
 }
@@ -1144,6 +1146,7 @@ fn globals(
         sun_far: if hills { around(reach * FURTHER).0 } else { sun_view }.to_cols_array(),
         valley: [valley[0], valley[1], each, 0.0],
         woods,
+        film: [[3, 4, 5, 6].map(|i| w.show.scene(game, i, now)[0]), four(w.show.scene(game, 7, now).into(), 0.0)],
         lights,
     };
     (all, cells)

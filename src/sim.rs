@@ -254,8 +254,8 @@ pub struct Show {
     pub bursts: Vec<(u32, [f32; 3], usize)>,
     /// When, and how far the camera moves.
     pub shake: Option<(u32, f32)>,
-    /// What rules changed about the sky, the sunlight and the fog.
-    pub scene: [Option<Fade>; 3],
+    /// What rules changed about the looks in `SCENE`.
+    pub scene: [Option<Fade>; 8],
     /// What was said with `win`.
     pub said: String,
     /// Which way the camera of each player looks, if it turns with what it follows, in degrees.
@@ -296,7 +296,9 @@ pub struct Fade {
 }
 
 /// What `look` can change, in the order of `Show::scene`.
-pub const SCENE: [&str; 3] = ["sky", "sunlight", "fog"];
+pub const SCENE: [&str; 8] = ["sky", "sunlight", "fog", "exposure", "contrast", "saturation", "focus", "tint"];
+/// The largest number of each. Those with 0 are colors.
+pub const MOST_SCENE: [f32; 8] = [0.0, 0.0, 10000.0, 16.0, 2.0, 2.0, 10000.0, 0.0];
 
 impl Show {
     /// The shot that a player sees, until the camera is back where the game has it.
@@ -304,7 +306,7 @@ impl Show {
         self.shot[player].filter(|s| s.to.is_some() || s.part(now) < 1.0)
     }
 
-    /// The sky, the sunlight or the fog at a tick.
+    /// One of the looks in `SCENE` at a tick.
     pub fn scene(&self, game: &Game, which: usize, now: u32) -> [f32; 3] {
         if let Some(f) = &self.scene[which] {
             let part = (now.saturating_sub(f.start) as f32 / f.ticks.max(1) as f32).min(1.0);
@@ -313,7 +315,9 @@ impl Show {
         match which {
             0 => linear(game.look.sky),
             1 => linear(game.look.sunlight),
-            _ => [game.look.fog; 3],
+            2 => [game.look.fog; 3],
+            7 => linear(game.look.tint),
+            _ => [game.look.film[which - 3]; 3],
         }
     }
 }
@@ -541,7 +545,7 @@ impl World {
         // A place means nothing in another level.
         self.aim.iter_mut().for_each(|a| *a = a.filter(|a| matches!(a, Aim::Kind(_))));
         self.show.bursts.clear();
-        self.show.scene = [None; 3];
+        self.show.scene = [None; 8];
         self.show.shot = [None; 2];
         self.physics = Physics(PhysicsWorld { gravity: Vector::new(0.0, -game.gravity, 0.0), ..PhysicsWorld::default() });
         self.physics.0.integration_parameters.dt = DT;

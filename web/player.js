@@ -362,7 +362,7 @@ function draw() {
   if (real) {
     full(pipes.bright, wider, bloom);
     full(pipes.blur, widest, wider);
-    full(pipes.film, picture, light, bloom, widest);
+    full(pipes.film, picture, light, bloom, widest, { texture: deep.texture });
   } else full(pipes.final, picture, light, bloom);
   if (rectCount) {
     gl.enable(gl.BLEND);

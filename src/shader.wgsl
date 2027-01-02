@@ -19,6 +19,8 @@ struct Globals {
   sun_far: mat4x4f,   // the second shadow map, for what is further away
   valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there; then how many cells of `cells` are on one unit, and 1 if anything here can mirror
   woods: array<Wood, 4>,
+  film: vec4f,        // exposure, contrast, saturation, and how far away it is sharp, 0 for everywhere
+  tint: vec4f,
   lights: array<Light, 200>,
 }
 
@@ -1223,7 +1225,9 @@ fn shafts(to: vec3f, pixel: vec2f) -> f32 {
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var smooth_sampler: sampler;
 @group(0) @binding(2) var bloom: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> late: Globals;        // `g`, whose place is taken here
 @group(0) @binding(4) var wide_bloom: texture_2d<f32>; // the same again, four times as wide
+@group(0) @binding(6) var depths: texture_2d<f32>;     // `deep`
 
 const WEIGHTS = array(0.1996, 0.1761, 0.1210, 0.0648, 0.0270, 0.0088);
 
@@ -1263,13 +1267,13 @@ fn tone(color: vec3f) -> vec3f {
 
 // A place of the finished picture. w: how bright it looks.
 fn shade(uv: vec2f, halo: vec3f) -> vec4f {
-  let c = clamp(tone(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb + halo), vec3f(0.0), vec3f(1.0));
+  let c = clamp(tone((textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb + halo) * late.film.x), vec3f(0.0), vec3f(1.0));
   return vec4f(c, sqrt(dot(c, vec3f(0.3, 0.6, 0.1))));
 }
 
 // About the same brightness, for less work: most pixels are not at an edge.
 fn bright(uv: vec2f, halo: vec3f) -> f32 {
-  return sqrt(min(dot(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb + halo, vec3f(0.3, 0.6, 0.1)), 1.0));
+  return sqrt(min(dot(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb + halo, vec3f(0.3, 0.6, 0.1)) * late.film.x, 1.0));
 }
 
 fn finished(uv: vec2f, halo: vec3f) -> vec3f {
@@ -1296,19 +1300,56 @@ fn finished(uv: vec2f, halo: vec3f) -> vec3f {
 // As a screen wants it.
 fn coded(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)); }
 
+// The colors as the game wants them.
+fn graded(c: vec3f) -> vec3f {
+  let gray = vec3f(dot(c, vec3f(0.3, 0.6, 0.1)));
+  let d = coded(clamp(mix(gray, c, late.film.z) * late.tint.rgb, vec3f(0.0), vec3f(1.0)));
+  return clamp(mix(vec3f(0.45), d, late.film.y), vec3f(0.0), vec3f(1.0));
+}
+
+// How large a point becomes that the camera does not see sharply, as a part of the height of the picture, and how near it is.
+fn unsharp(uv: vec2f) -> vec2f {
+  let z = vec3f(late.view[0].z, late.view[1].z, late.view[2].z);
+  let w = vec3f(late.view[0].w, late.view[1].w, late.view[2].w);
+  let a = dot(z, w) / dot(w, w);
+  let size = vec2f(textureDimensions(depths));
+  let deep = textureLoad(depths, vec2i(clamp(uv * size, vec2f(0.0), size - 1.0)), 0).x;
+  // 1 by how far away it is. Nothing is near when the focus is very far.
+  let near = max((deep - a) / (late.view[3].z - a * late.view[3].w), 0.0);
+  return vec2f(min(abs(near - 1.0 / late.film.w) * min(0.06, 3.0 / late.film.w), 0.018), near);
+}
+
 @fragment fn final_fs(in: Screen) -> @location(0) vec4f {
-  return vec4f(coded(finished(in.uv, textureSampleLevel(bloom, smooth_sampler, in.uv, 0.0).rgb * 0.6)), 1.0);
+  return vec4f(graded(finished(in.uv, textureSampleLevel(bloom, smooth_sampler, in.uv, 0.0).rgb * 0.6)), 1.0);
 }
 
 // The same in the real style, as a film would show it.
 @fragment fn film_fs(in: Screen) -> @location(0) vec4f {
   let halo = textureSampleLevel(bloom, smooth_sampler, in.uv, 0.0).rgb * 0.6 + textureSampleLevel(wide_bloom, smooth_sampler, in.uv, 0.0).rgb * 0.9;
   var c = finished(in.uv, halo);
+  if (late.film.w > 0.0) {
+    let size = vec2f(textureDimensions(source));
+    let here = unsharp(in.uv);
+    var sum = vec4f(textureSampleLevel(source, smooth_sampler, in.uv, 0.0).rgb, 1.0);
+    var wide = here.x;
+    for (var i = 1; i < 56; i++) {
+      let angle = f32(i) * 2.399963;
+      let far = sqrt(f32(i) / 56.0) * 0.018;
+      let to = in.uv + vec2f(cos(angle) * size.y / size.x, sin(angle)) * far;
+      // What is not sharp reaches over its edges, but not over what is nearer.
+      let seen = unsharp(to);
+      let there = select(seen.x, min(seen.x, here.x), seen.y < here.y);
+      let part = smoothstep(far - 0.002, far + 0.001, there);
+      sum += vec4f(min(textureSampleLevel(source, smooth_sampler, to, 0.0).rgb, vec3f(8.0)), 1.0) * part;
+      wide = max(wide, there * part);
+    }
+    c = mix(c, clamp(tone((sum.rgb / sum.a + halo) * late.film.x), vec3f(0.0), vec3f(1.0)), smoothstep(0.5, 1.5, wide * size.y));
+  }
   // Cool shadows and warm light, and darker toward the corners.
   let side = in.uv - 0.5;
   let light = dot(c, vec3f(0.3, 0.6, 0.1));
   c = max(mix(vec3f(light), c, 1.1), vec3f(0.0)) * mix(vec3f(0.9, 0.98, 1.12), vec3f(1.03, 1.0, 0.97), smoothstep(0.0, 0.35, light));
-  c = coded(min(c * (1.0 - 1.1 * dot(side, side) * dot(side, side)), vec3f(1.0)));
+  c = graded(c * (1.0 - 1.1 * dot(side, side) * dot(side, side)));
   // A little more contrast, and less than one step of noise, so that the sky has no bands.
   c = mix(c, c * c * (3.0 - 2.0 * c), 0.16);
   return vec4f(c + (scatter(in.at.xy) - 0.5) / 255.0, 1.0);

@@ -213,6 +213,30 @@ fn glow_light_and_fog_do_what_they_say() {
 }
 
 #[test]
+fn the_camera_has_film_and_a_focus() {
+    let kinds = r##""back": { "shape": "box 40 40 1", "color": "#c04020", "body": "none" },
+        "far": { "shape": "box 2 8 1", "color": "#ffffff", "body": "none" }"##;
+    let things = r#"{ "kind": "back", "at": [0, 0, -1.5] }, { "kind": "far", "at": [0, 0, -0.5] }"#;
+    let see = |look_: &str| look(&game(&format!(r#", "style": "real"{look_}"#), kinds, things, ""), &Extra::default());
+    let Some(plain) = see("") else { return };
+    let (gray, bright, blue) =
+        (see(r#", "saturation": 0"#).unwrap(), see(r#", "exposure": 1.8"#).unwrap(), see(r##", "tint": "#4040ff""##).unwrap());
+    let [r, g, b] = plain.at(0.1, 0.5);
+    assert!(r > g + 30 && r > b + 30, "red: {r} {g} {b}");
+    let [r2, g2, b2] = gray.at(0.1, 0.5);
+    assert!((r2 - g2).abs() < 12 && (g2 - b2).abs() < 12, "gray: {r2} {g2} {b2}");
+    assert!(bright.light(0.1, 0.5) > plain.light(0.1, 0.5) + 10, "brighter");
+    assert!(blue.at(0.1, 0.5)[0] < r - 30, "less red behind blue glass");
+    // Everything is further away than where the camera is sharp, so the edge of the white box gets wider.
+    let steps = |p: &Picture| {
+        let row: Vec<i32> = (0..400).map(|i| p.light(0.3 + i as f32 / 1000.0, 0.5)).collect();
+        row.windows(2).map(|w| (w[0] - w[1]).abs()).max().unwrap()
+    };
+    let soft = see(r#", "focus": 0.5"#).unwrap();
+    assert!(steps(&soft) * 2 < steps(&plain), "{} against {}", steps(&soft), steps(&plain));
+}
+
+#[test]
 fn what_one_can_see_through_does_not_show_its_own_insides() {
     let see = |inside: &str| {
         let ghost = format!(

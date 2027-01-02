@@ -88,9 +88,11 @@ fn eye_tick(g, me) {
 - `style` is `toy`, the default, or `real`.
 - `sun` is where the sunlight comes from, `sunlight` its color and strength: `#000000` is none. `sky` is also the color of the light in shadows.
 - `fog`: things that far away are mostly hidden. 0, the default, is none.
+- The film in the camera: `exposure` is how bright, 0 to 16, `contrast` and `saturation` 0 to 2, all 1 by default. `tint` is the color of a glass before it, `#ffffff` by default. `"saturation": 0` is black and white; `"exposure": 1.3, "contrast": 1.2, "tint": "#ffe8c8"` is a hot afternoon.
+- `focus` is how far from the camera things are sharp; what is nearer or further away is blurred, more so the nearer the focus is: 3 for a talk, 10 for a yard. 0, the default, is sharp everywhere. Only with `"style": "real"`.
 - `weather` is `rain` or `snow`. It stops at roofs and at the ground. It looks right with a gray `sky`, `#7f8a94`, and weak `sunlight`, `#7a7f86`.
 
-Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` happens at once, `look("sunlight", "#ffd9b0", 3)` lets the sun rise. A level starts with the looks of game.json again.
+Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` happens at once, `look("sunlight", "#ffd9b0", 3)` lets the sun rise, `look("saturation", 0.2, 1)` shows that someone is nearly dead, and `look("focus", 3, 0.5)` turns to who talks. `exposure`, `contrast` and `tint` change the same way. A level starts with the looks of game.json again.
 
 ## Each kind
 

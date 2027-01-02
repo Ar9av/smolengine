@@ -504,7 +504,9 @@ impl Renderer {
             (0, BindingResource::TextureView(&light)),
             (1, BindingResource::Sampler(&self.sampler)),
             (2, BindingResource::TextureView(&bloom)),
+            (3, self.globals.as_entire_binding()),
             (4, BindingResource::TextureView(&wide[1])),
+            (6, BindingResource::TextureView(&deep)),
         ];
         // What all surfaces need for their light.
         let [color, relief] = self.layers.each_ref().map(BindingResource::TextureView);
@@ -562,7 +564,7 @@ impl Renderer {
             to_bright: from(&self.bright_pipe, &light),
             to_bloom: from(&self.blur_pipe, &bright),
             to_copy: from(&self.copy_pipe, &view),
-            to_final: group(d, &self.final_pipe, &last[..3]),
+            to_final: group(d, &self.final_pipe, &last[..4]),
             to_film: group(d, &self.film_pipe, &last),
             to_wide: [from(&self.bright_pipe, &bloom), from(&self.blur_pipe, &wide[0])],
             light,

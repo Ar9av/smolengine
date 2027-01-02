@@ -7,7 +7,7 @@ use crate::mesh::{self, Mesh};
 use crate::play::TICKS_PER_SECOND;
 use crate::puffs::{self, Emits, Weather};
 use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
-use crate::sim::{self, Rng};
+use crate::sim::{self, MOST_SCENE, Rng, SCENE};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown};
 use crate::texture::{self, Icon, Texture};
@@ -273,6 +273,10 @@ pub struct Look {
     pub weather: Weather,
     /// A sky with clouds, and light and colors as on film.
     pub real: bool,
+    /// Exposure, contrast and saturation, all usually 1, and how far away the camera is sharp. 0 is everywhere.
+    pub film: [f32; 4],
+    /// The color of a glass before the camera.
+    pub tint: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -1435,7 +1439,26 @@ impl Reader {
     }
 
     fn look(&mut self, v: Option<&Json>, kinds: &[Kind]) -> Look {
-        self.object("look", v, &["sun", "sunlight", "sky", "fog", "camera", "view", "follow", "weather", "style"]);
+        self.object(
+            "look",
+            v,
+            &[
+                "sun",
+                "sunlight",
+                "sky",
+                "fog",
+                "camera",
+                "view",
+                "follow",
+                "weather",
+                "style",
+                "exposure",
+                "contrast",
+                "saturation",
+                "focus",
+                "tint",
+            ],
+        );
         self.one_of("look.view", "view", v.and_then(|l| l.get("view")), &["fixed", "behind", "eyes"]);
         self.one_of("look.style", "style", v.and_then(|l| l.get("style")), &["toy", "real"]);
         self.one_of("look.weather", "weather", v.and_then(|l| l.get("weather")), &["rain", "snow"]);
@@ -1467,6 +1490,9 @@ impl Reader {
                 self.say("look.follow", unknown("kind", name, kinds.iter().map(|k| k.name.as_str())));
             }
         }
+        if get("focus").is_some() && get("style").is_none_or(|s| s != "real") {
+            self.say("look.focus", "needs \"style\": \"real\"");
+        }
         Look {
             sun,
             sunlight: self.color("look.sunlight", get("sunlight")).unwrap_or(0xfffaef),
@@ -1485,6 +1511,9 @@ impl Reader {
                 _ => Weather::None,
             },
             real: get("style").is_some_and(|s| s == "real"),
+            film: [(3, 1.0), (4, 1.0), (5, 1.0), (6, 0.0)]
+                .map(|(i, usual)| self.number(&format!("look.{}", SCENE[i]), get(SCENE[i]), usual, 0.0, MOST_SCENE[i])),
+            tint: self.color("look.tint", get("tint")).unwrap_or(0xffffff),
         }
     }
 
