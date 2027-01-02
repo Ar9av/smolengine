@@ -313,6 +313,15 @@ impl World {
         all.map(|top| top - at[1]).fold(0.0, f32::max)
     }
 
+    /// How much of something is under water whose middle is here and that goes `high` up and down from it, and which water that is.
+    fn wet(&self, game: &Game, shapes: &Shapes, waters: &[usize], at: Vector, high: f32) -> Option<(f32, usize)> {
+        let all = waters.iter().filter_map(|w| {
+            let top = self.surface(game, shapes, *w, Vector::new(at.x, at.y - high, at.z))?;
+            Some((((top - at.y + high) / (2.0 * high)).clamp(0.0, 1.0), *w))
+        });
+        all.reduce(|a, b| if b.0 > a.0 { b } else { a }).filter(|w| w.0 > 0.0)
+    }
+
     /// Lifts what is in water, at four points, so that a raft lies flat.
     fn float(&mut self, game: &Game, shapes: &Shapes) {
         let waters = self.waters(game);
@@ -328,19 +337,28 @@ impl World {
             let mut volume = None;
             for (x, z) in [(-0.6, -0.6), (0.6, -0.6), (-0.6, 0.6), (0.6, 0.6)] {
                 let at = pose * (middle + Vector::new(half.x * x, 0.0, half.z * z));
-                let wet = waters.iter().filter_map(|w| {
-                    let top = self.surface(game, shapes, *w, Vector::new(at.x, at.y - high, at.z))?;
-                    Some((((top - at.y + high) / (2.0 * high)).clamp(0.0, 1.0), game.kinds[self.things[*w].kind].liquid))
-                });
-                let Some((under, heavy)) = wet.reduce(|a, b| if b.0 > a.0 { b } else { a }).filter(|w| w.0 > 0.0) else {
-                    continue;
-                };
+                let Some((under, water)) = self.wet(game, shapes, &waters, at, high) else { continue };
+                let heavy = game.kinds[self.things[water].kind].liquid;
                 let volume = *volume.get_or_insert_with(|| shape.mass_properties(1.0).mass());
                 let Some(b) = self.physics.0.bodies.get_mut(body) else { continue };
                 let slower = b.velocity_at_point(at) * b.mass() * 2.5;
                 let lift = Vector::Y * heavy * volume * game.gravity;
                 b.apply_impulse_at_point((lift - slower) * under * DT / 4.0, at, true);
             }
+        }
+        // Each part of a limp figure by itself. They are as heavy as most things, and go along with a river.
+        let parts = self.limps.iter().filter(|_| !waters.is_empty()).flat_map(|l| l.bodies.clone());
+        for part in parts.collect::<Vec<_>>() {
+            let p = &self.physics.0;
+            let Some((b, c)) = p.bodies.get(part).and_then(|b| Some((b, p.colliders.get(*b.colliders().first()?)?))) else {
+                continue;
+            };
+            let (at, high) = (b.center_of_mass(), c.compute_aabb().half_extents().y.max(1e-3));
+            let Some((under, water)) = self.wet(game, shapes, &waters, at, high) else { continue };
+            let (k, turn) = (&game.kinds[self.things[water].kind], self.things[water].pose().rotation);
+            let slower = (b.linvel() - turn * Vector::from(k.flow)) * 2.5;
+            let push = (Vector::Y * k.liquid * game.gravity - slower) * under * b.mass() * DT;
+            self.physics.0.bodies[part].apply_impulse(push, true);
         }
     }
 

@@ -20,7 +20,7 @@ const MASS: f32 = 80.0;
 pub struct Limp {
     id: u32,
     /// Nothing while it gets up, and how they lay then, seen from the thing.
-    bodies: Vec<RigidBodyHandle>,
+    pub(crate) bodies: Vec<RigidBodyHandle>,
     lay: Vec<Mat4>,
     pub(crate) since: u32,
 }
