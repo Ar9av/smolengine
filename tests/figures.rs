@@ -738,3 +738,28 @@ fn who_is_limp_is_met_where_the_body_lies() {
     assert!((12..=25).contains(&said[0].parse::<i32>().unwrap()), "{said:?}");
     assert_eq!(said[1..], ["true", "false"]);
 }
+
+/// Under water it comes up, lies there, and goes along with a river. In a copy of the world it does the same.
+#[test]
+fn who_is_limp_floats_and_drifts() {
+    let lake = |flow: &str| {
+        let more = format!(r#" }}, "lake": {{ "shape": "plane 90 90", "body": "trigger", "liquid": 2 {flow}"#);
+        let rules = r#"fn walker_start(g, me) { create("lake", 0, 4, 0); }
+            fn walker_tick(g, me) { if tick() == 20 { limp(me); } }"#;
+        let sim = played(&more, rules, 300).unwrap();
+        let then = sim.snapshot();
+        let after = || {
+            (0..300).for_each(|_| sim.step(Keys::default()).unwrap());
+            let w = sim.world();
+            (w.things[w.alive(sim.shared.game.kind("walker").unwrap()).next().unwrap()].at, w.hash())
+        };
+        let first = after();
+        sim.restore(&then);
+        assert_eq!(after(), first);
+        first.0
+    };
+    // The place of somebody limp is 0.91 over the lowest part of the body.
+    let (still, drifts) = (lake(""), lake(r#", "flow": [1, 0, 0]"#));
+    assert!((3.3..4.0).contains(&(still[1] - 0.91)), "it lies in the water, not on the ground: {still:?}");
+    assert!((drifts[0] - still[0] - 9.6).abs() < 1.0, "{drifts:?}");
+}

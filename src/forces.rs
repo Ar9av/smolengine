@@ -313,34 +313,52 @@ impl World {
         all.map(|top| top - at[1]).fold(0.0, f32::max)
     }
 
+    /// How much of something is under water whose middle is here and that goes `high` up and down from it, and which water that is.
+    fn wet(&self, game: &Game, shapes: &Shapes, waters: &[usize], at: Vector, high: f32) -> Option<(f32, usize)> {
+        let all = waters.iter().filter_map(|w| {
+            let top = self.surface(game, shapes, *w, Vector::new(at.x, at.y - high, at.z))?;
+            Some((((top - at.y + high) / (2.0 * high)).clamp(0.0, 1.0), *w))
+        });
+        all.reduce(|a, b| if b.0 > a.0 { b } else { a }).filter(|w| w.0 > 0.0)
+    }
+
     /// Lifts what is in water, at four points, so that a raft lies flat.
     fn float(&mut self, game: &Game, shapes: &Shapes) {
         let waters = self.waters(game);
         for i in self.things.awake().take_while(|_| !waters.is_empty()).collect::<Vec<_>>() {
             let t = &self.things[i];
-            if !t.alive || game.kinds[t.kind].body != Body::Dynamic {
+            if !t.alive || t.held() || game.kinds[t.kind].body != Body::Dynamic {
                 continue;
             }
-            let (Some(shape), Some(body), pose) = (&shapes[t.kind], t.body, t.pose()) else { continue };
+            let (Some(shape), Some(body), pose) = (t.solid(shapes), t.body, t.pose()) else { continue };
             let (local, high) = (shape.compute_local_aabb(), shape.compute_aabb(&pose).half_extents().y.max(1e-3));
             let (middle, half) = (local.center(), local.half_extents());
             // Working out how much room it takes is slow, so only for what is in water.
             let mut volume = None;
             for (x, z) in [(-0.6, -0.6), (0.6, -0.6), (-0.6, 0.6), (0.6, 0.6)] {
                 let at = pose * (middle + Vector::new(half.x * x, 0.0, half.z * z));
-                let wet = waters.iter().filter_map(|w| {
-                    let top = self.surface(game, shapes, *w, Vector::new(at.x, at.y - high, at.z))?;
-                    Some((((top - at.y + high) / (2.0 * high)).clamp(0.0, 1.0), game.kinds[self.things[*w].kind].liquid))
-                });
-                let Some((under, heavy)) = wet.reduce(|a, b| if b.0 > a.0 { b } else { a }).filter(|w| w.0 > 0.0) else {
-                    continue;
-                };
+                let Some((under, water)) = self.wet(game, shapes, &waters, at, high) else { continue };
+                let heavy = game.kinds[self.things[water].kind].liquid;
                 let volume = *volume.get_or_insert_with(|| shape.mass_properties(1.0).mass());
                 let Some(b) = self.physics.0.bodies.get_mut(body) else { continue };
                 let slower = b.velocity_at_point(at) * b.mass() * 2.5;
                 let lift = Vector::Y * heavy * volume * game.gravity;
                 b.apply_impulse_at_point((lift - slower) * under * DT / 4.0, at, true);
             }
+        }
+        // Each part of a limp figure by itself. They are as heavy as most things, and go along with a river.
+        let parts = self.limps.iter().filter(|_| !waters.is_empty()).flat_map(|l| l.bodies.clone());
+        for part in parts.collect::<Vec<_>>() {
+            let p = &self.physics.0;
+            let Some((b, c)) = p.bodies.get(part).and_then(|b| Some((b, p.colliders.get(*b.colliders().first()?)?))) else {
+                continue;
+            };
+            let (at, high) = (b.center_of_mass(), c.compute_aabb().half_extents().y.max(1e-3));
+            let Some((under, water)) = self.wet(game, shapes, &waters, at, high) else { continue };
+            let (k, turn) = (&game.kinds[self.things[water].kind], self.things[water].pose().rotation);
+            let slower = (b.linvel() - turn * Vector::from(k.flow)) * 2.5;
+            let push = (Vector::Y * k.liquid * game.gravity - slower) * under * b.mass() * DT;
+            self.physics.0.bodies[part].apply_impulse(push, true);
         }
     }
 
@@ -370,7 +388,7 @@ impl World {
                 return self.surface(game, shapes, *n, pose.translation).is_some_and(|top| top > area.mins.y);
             }
             let apart = |other: &SharedShape| distance(&pose, &*shape.0, &t.pose(), &*other.0).is_ok_and(|d| d.distance <= TOUCH);
-            near.intersects(&area) && shapes[t.kind].as_ref().is_some_and(apart)
+            near.intersects(&area) && t.solid(shapes).is_some_and(apart)
         };
         flows.iter().find(inside).map_or(Vector::ZERO, |f| f.2)
     }
@@ -613,11 +631,29 @@ impl World {
     }
 
     /// Everything closer than `radius`. What is loose flies off, the faster the closer it is.
-    pub fn blast(&mut self, game: &Game, i: usize, radius: f32, speed: f32) -> Vec<usize> {
+    pub fn blast(&mut self, game: &Game, shapes: &Shapes, i: usize, radius: f32, speed: f32) -> Result<Vec<usize>, String> {
         let from = Vector::from(self.things[i].at);
         let solid = |t: &Thing| game.kinds[t.kind].has_shape() && game.kinds[t.kind].land.is_none();
-        let all = self.around(game, i, radius, solid);
-        for n in &all {
+        let mut all = self.around(game, i, radius, solid);
+        let mut pushed = all.clone();
+        if game.kinds.iter().any(|k| k.breaks.is_some()) {
+            // The end of a long wall can be close when its middle is far away.
+            let area = Aabb::new(from - Vector::splat(radius), from + Vector::splat(radius));
+            let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
+            let near = |c: &Collider| c.shape().project_point(c.position(), from, true).point.distance(from) < radius;
+            let near = fixed.intersect_aabb_conservative(area).filter(|(_, c)| near(c));
+            let breaks = |n: &usize| *n != i && (self.things[*n].held() || game.kinds[self.things[*n].kind].breaks.is_some());
+            let near: Vec<usize> = near.filter_map(|(_, c)| self.find(c.user_data as u32)).filter(breaks).collect();
+            all.extend(near);
+            all.sort_unstable();
+            all.dedup();
+            let strength = |at: Vector| speed * (1.0 - at.distance(from) / radius).max(0.0);
+            let pieces = self.blown_up(game, shapes, &all, from, strength)?;
+            pushed = all.iter().copied().chain(pieces).filter(|i| self.things[*i].alive && !self.things[*i].held()).collect();
+            pushed.sort_unstable();
+            pushed.dedup();
+        }
+        for n in &pushed {
             if self.things[*n].limp {
                 self.toss(*n, from, radius, speed);
             }
@@ -626,19 +662,20 @@ impl World {
             }
             let t = &mut self.things[*n];
             let way = Vector::from(t.at) - from;
-            let strength = speed * (1.0 - way.length() / radius);
+            let strength = speed * (1.0 - way.length() / radius).max(0.0);
             // A little upward, or things would only slide over the floor.
             let way = (way.normalize_or_zero() + Vector::Y * 0.5).normalize_or_zero() * strength;
             t.vel = (Vector::from(t.vel) + way).into();
         }
-        all
+        Ok(all)
     }
 
     /// Puts as many of another kind as fit into a thing in its place.
     pub fn shatter(&mut self, game: &Game, shapes: &Shapes, i: usize, into: usize) -> Result<Vec<usize>, String> {
         let (k, chip) = (&game.kinds[self.things[i].kind], &game.kinds[into]);
-        let size = |kind: usize| shapes[kind].as_ref().map(|s| s.compute_local_aabb());
-        let (Some(whole), Some(part), true) = (size(self.things[i].kind), size(into), chip.body == Body::Dynamic) else {
+        let size = |shape: Option<&SharedShape>| shape.map(|s| s.compute_local_aabb());
+        let sizes = (size(self.things[i].solid(shapes)), size(shapes[into].as_ref()));
+        let (Some(whole), Some(part), true) = (sizes.0, sizes.1, chip.body == Body::Dynamic) else {
             return Err(format!("{} cannot break into {}: both need a shape, and {1} the body \"dynamic\"", k.name, chip.name));
         };
         let room = [0, 1, 2].map(|a| whole.extents()[a] / part.extents()[a].max(1e-3));

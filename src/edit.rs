@@ -685,7 +685,7 @@ impl Editor {
             }
             "Z" => self.again(shift),
             "Tab" => {
-                let many = self.game.kinds.len().max(1);
+                let many = self.game.kinds.iter().filter(|k| k.of.is_none()).count().max(1);
                 self.kind = (self.kind + if shift { many - 1 } else { 1 }) % many;
                 self.moment += 1;
                 false

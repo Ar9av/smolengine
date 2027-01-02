@@ -1,5 +1,6 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
+use crate::broken::{self, Breaks};
 use crate::figure::{self, Bones, Clip, Figure, Fit, Move, Path, Set};
 use crate::forces;
 use crate::land::{self, Land, Line, Way};
@@ -160,6 +161,10 @@ pub struct Kind {
     pub wheels: Option<Wheels>,
     /// What stands above its things on the screen: one line or box, and all in it.
     pub label: Vec<Hud>,
+    /// What makes it break into its own pieces.
+    pub breaks: Option<Breaks>,
+    /// The kind whose pieces these are. Such a kind is in no file, and comes after all others.
+    pub of: Option<usize>,
     /// The points that it is made of, if it is soft.
     pub soft: Option<Arc<Soft>>,
     /// The movements of its model.
@@ -181,6 +186,11 @@ impl Kind {
     /// Whether there is something of it that others can touch.
     pub fn has_shape(&self) -> bool {
         self.shape.is_some() || !self.solid.is_empty()
+    }
+
+    /// Whether it is laid of bricks, which are at the start of `PATTERNS`.
+    pub(crate) fn is_bricks(&self) -> bool {
+        self.skin[1] == 1.0
     }
 
     /// Whether a field can have this value, if it is the one for the stance.
@@ -1927,6 +1937,9 @@ impl Reader {
             kinds[i].wheels = self.wheels(&format!("kinds.{name}.wheels"), &v["wheels"], &kinds);
         }
         self.passes(&members, &mut kinds);
+        for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("breaks").is_some()) {
+            kinds[i].breaks = self.breaks(&format!("kinds.{name}.breaks"), &v["breaks"], &kinds[i]);
+        }
         for i in 0..kinds.len() {
             if kinds[i].shape.as_ref().is_none_or(|s| s != RIVER) {
                 continue;
@@ -2018,6 +2031,31 @@ impl Reader {
             let mut above = Screen { fields: &all, icons, pictures, label: true, color: theme.color, ..Screen::default() };
             self.line(&format!("kinds.{name}.label"), v, load, &mut above, None, 0);
             (kinds[i].label, icons) = (above.all, above.icons);
+        }
+        // No name in a file has a space, so nothing there can mean these by mistake.
+        for of in 0..kinds.len() {
+            let piece = kinds.len();
+            let Some(b) = &mut kinds[of].breaks else { continue };
+            b.piece = piece;
+            let whole = &kinds[of];
+            kinds.push(Kind {
+                name: format!("{} piece", whole.name),
+                of: Some(of),
+                body: Body::Dynamic,
+                breaks: None,
+                wheels: None,
+                figure: None,
+                note: None,
+                stances: Vec::new(),
+                model: None,
+                far: None,
+                fine: None,
+                fields: Vec::new(),
+                emits: Vec::new(),
+                label: Vec::new(),
+                grass: 0.0,
+                ..whole.clone()
+            });
         }
         self.object("end", get("end"), &["won", "lost"]);
         let end = [("won", "You won"), ("lost", "You lost")].map(|(key, usual)| {
@@ -2474,11 +2512,11 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 42] = [
+        const KNOWN: [&str; 43] = [
             "label", "stances", "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size",
             "opacity", "arc", "metal", "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels",
             "emits", "grass", "fields", "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges",
-            "worn", "passes", "solid", "clips", "heights", "layers",
+            "worn", "passes", "solid", "clips", "heights", "layers", "breaks",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -2766,6 +2804,8 @@ impl Reader {
             },
             wheels: None,
             label: Vec::new(),
+            breaks: None,
+            of: None,
             shape,
             solid,
             model,
@@ -2918,6 +2958,42 @@ impl Reader {
         }
         [e.ahead, e.once, e.lands] = ["ahead", "once", "lands"].map(|name| self.flag(&on(name), v.get(name)));
         Ok(e)
+    }
+
+    fn breaks(&mut self, at: &str, v: &Json, k: &Kind) -> Option<Breaks> {
+        let simple = v.is_number().then_some(v);
+        if simple.is_none() {
+            self.object(at, Some(v), &["blow", "pieces", "seconds", "holds"]);
+        }
+        let blow = simple.or(v.get("blow"));
+        let usual = if k.is_bricks() { 60.0 } else { 16.0 };
+        let most = broken::MOST_CUT as f32;
+        let holds = v.get("holds");
+        self.one_of(&format!("{at}.holds"), "way to hold", holds, &["bottom", "edges"]);
+        if holds.is_some() && k.body != Body::Fixed {
+            self.say(&format!("{at}.holds"), "needs the body \"fixed\": nothing else stays where it is");
+        }
+        let solid = k.has_shape() && matches!(k.body, Body::Fixed | Body::Dynamic | Body::Moving);
+        let flat = |s: &String| ["hills", "plane"].iter().any(|n| s.starts_with(n));
+        if !solid || k.figure.is_some() || k.shape.as_ref().is_some_and(flat) {
+            self.say(
+                at,
+                "needs a solid thing with the body \"fixed\", \"moving\" or \"dynamic\", and no hills, plane or model that moves",
+            );
+            return None;
+        }
+        let many = k.drawn().indices.len() / 3;
+        if many > broken::MOST_TRIANGLES {
+            self.say(at, format!("is for things with up to {} triangles, and this one has {many}", broken::MOST_TRIANGLES));
+            return None;
+        }
+        Some(Breaks {
+            blow: blow.map_or(f32::INFINITY, |b| self.number(&format!("{at}.blow"), Some(b), 8.0, 0.1, 1000.0)),
+            pieces: self.number(&format!("{at}.pieces"), v.get("pieces"), usual, 2.0, most) as usize,
+            ticks: (self.number(&format!("{at}.seconds"), v.get("seconds"), 8.0, 0.0, 3600.0) * TICKS_PER_SECOND as f32) as u32,
+            holds: holds.map(|h| h == "edges"),
+            piece: 0,
+        })
     }
 
     fn wheels(&mut self, at: &str, v: &Json, kinds: &[Kind]) -> Option<Wheels> {

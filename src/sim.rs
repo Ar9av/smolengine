@@ -2,6 +2,7 @@
 //! Same build, same start and same keys give exactly the same world.
 
 use crate::aim::Aim;
+use crate::broken::Part;
 use crate::figure::Motion;
 use crate::forces::{Car, along};
 use crate::land::{self, Land};
@@ -28,7 +29,7 @@ pub(crate) const TOUCH: f32 = 0.03;
 const GAP: f32 = 0.01;
 /// More than this means a rule creates things without end.
 pub(crate) const MOST_THINGS: usize = 10_000;
-const CHARACTER_MASS: f32 = 80.0;
+pub(crate) const CHARACTER_MASS: f32 = 80.0;
 /// The highest step a character walks up.
 pub(crate) const STEP: f32 = 0.3;
 /// A jump still counts this many ticks after the feet left the ground, or when the key went down this many ticks too early.
@@ -171,7 +172,7 @@ impl Space<'_> {
 }
 
 /// A thing, where it was before it moved, and how fast.
-type Was = (usize, [f32; 3], [f32; 3]);
+pub(crate) type Was = (usize, [f32; 3], [f32; 3]);
 
 /// The physics shape of each kind. It comes from the same text as the picture, so the two cannot disagree.
 pub type Shapes = Vec<Option<SharedShape>>;
@@ -385,6 +386,8 @@ pub struct Thing {
     pub(crate) soft: Option<SoftBodyHandle>,
     /// Where something fixed was when the physics engine last heard of it.
     told: Option<([f32; 3], f32)>,
+    /// What it is a piece of.
+    pub part: Option<Part>,
     /// For how many ticks nothing happened to it, see `Things`.
     pub(crate) calm: u8,
 }
@@ -499,6 +502,8 @@ pub struct World {
     pub(crate) cars: Vec<Car>,
     /// The ids of those that touch now, if one of the two has a rule for the beginning or the end of that.
     touches: BTreeSet<(u32, u32)>,
+    /// How everything turned before this tick, in games where things break.
+    spins: Vec<(usize, Vector)>,
     pub(crate) limps: Vec<Limp>,
     /// The menu that is open, and whether the game waits until one of its buttons is pressed.
     pub menu: Option<(usize, bool)>,
@@ -538,6 +543,7 @@ impl World {
             searched: (0, 0),
             cars: Vec::new(),
             touches: BTreeSet::new(),
+            spins: Vec::new(),
             limps: Vec::new(),
             menu: None,
             physics: Physics(PhysicsWorld::default()),
@@ -591,6 +597,23 @@ impl World {
         turn: f32,
         fields: Vec<Value>,
     ) -> Result<usize, String> {
+        if game.kinds[kind].of.is_some() {
+            return Err(format!("a {} only comes from something that breaks", game.kinds[kind].name));
+        }
+        self.make(game, shapes, kind, at, turn, fields, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn make(
+        &mut self,
+        game: &Game,
+        shapes: &Shapes,
+        kind: usize,
+        at: [f32; 3],
+        turn: f32,
+        fields: Vec<Value>,
+        part: Option<Part>,
+    ) -> Result<usize, String> {
         let most = self.most(game);
         if self.things.len() >= most {
             return Err(format!("there are already {most} things, a rule may be creating them without end"));
@@ -628,6 +651,7 @@ impl World {
             body: None,
             soft: None,
             told: None,
+            part,
             calm: 0,
         };
         let k = &game.kinds[kind];
@@ -640,7 +664,7 @@ impl World {
             Body::Moving | Body::Character => Some(RigidBodyBuilder::kinematic_position_based()),
             Body::Dynamic => Some(RigidBodyBuilder::dynamic().gravity_scale(k.gravity)),
         };
-        if let (Some(b), Some(shape)) = (builder, &shapes[kind]) {
+        if let (Some(b), Some(shape)) = (builder, t.solid(shapes)) {
             let mut collider =
                 ColliderBuilder::new(shape.clone()).restitution(k.bounce).friction(k.friction).user_data(u128::from(id));
             collider = collider.collision_groups(k.layer);
@@ -703,6 +727,12 @@ impl World {
     /// Moves everything, and returns where each thing that is awake was before, and how fast.
     fn advance(&mut self, game: &Game, shapes: &Shapes) -> Vec<Was> {
         let was: Vec<Was> = self.things.awake().map(|i| (i, self.things[i].at, self.things[i].vel)).collect();
+        self.spins.clear();
+        if game.kinds.iter().any(|k| k.breaks.is_some()) {
+            // A blow changes this too, and who breaks something goes on as before.
+            let spin = |i: usize| Some((i, self.physics.0.bodies.get(self.things[i].body?)?.angvel()));
+            self.spins = self.things.awake().filter_map(spin).collect();
+        }
         let flows = self.flows(game, shapes);
         for i in self.things.awake().take_while(|_| !flows.is_empty()).collect::<Vec<_>>() {
             if self.things[i].alive && matches!(game.kinds[self.things[i].kind].body, Body::Dynamic | Body::Soft) {
@@ -1020,7 +1050,7 @@ impl World {
         let asleep = fixed.intersect_aabb_conservative(area).filter_map(|(_, c)| Some((self.find(c.user_data as u32)?, c)));
         let asleep = asleep.filter(|(n, _)| solid(*n) && (self.things.asleep(*n) || wide == Some(*n)));
         let asleep = asleep.filter_map(|(n, c)| meet(n, c.position(), c.shape()));
-        let awake = self.things.awake().filter(|n| solid(*n) && shapes[self.things[*n].kind].is_some());
+        let awake = self.things.awake().filter(|n| solid(*n) && self.things[*n].solid(shapes).is_some());
         let awake = awake.filter_map(|n| self.outside(shapes, n).and_then(|(at, its)| meet(n, &at, &*its.0)));
         asleep.chain(awake).min_by(|a, b| a.3.total_cmp(&b.3).then(a.0.cmp(&b.0)))
     }
@@ -1057,7 +1087,7 @@ impl World {
     /// How far a character is from the closest thing it could stand on, other than the `known` ones, and how far its feet are above
     /// the top of that. Measured between the boxes around them, so it is only roughly right for ramps and round things.
     pub fn closest_ground(&self, game: &Game, shapes: &Shapes, i: usize, known: &BTreeSet<u32>) -> Option<(usize, f32, f32)> {
-        let area = |t: &Thing| shapes[t.kind].as_ref().map(|s| s.compute_aabb(&t.pose()));
+        let area = |t: &Thing| t.solid(shapes).map(|s| s.compute_aabb(&t.pose()));
         let me = self.body_of(shapes, i)?.compute_aabb(&self.things[i].pose());
         let ground = |t: &Thing| {
             let k = &game.kinds[t.kind];
@@ -1244,6 +1274,7 @@ impl World {
         // Wide hills have no shape, but that of each square.
         let solid = |i: usize, tile: Option<&Collider>| {
             let (t, k) = (&self.things[i], &game.kinds[self.things[i].kind]);
+            let held = t.held();
             if !t.alive || k.body == Body::None {
                 return None;
             }
@@ -1252,7 +1283,17 @@ impl World {
             let soft = t.soft.is_some();
             let moved = if soft || t.limp || k.land.is_some() { Vector::ZERO } else { pose.translation - Vector::from(was(i)) };
             let area = shape.compute_swept_aabb(&start(&pose, moved), &pose).loosened(TOUCH);
-            Some(Solid { i, pose, moved, shape, area, wants: wants(t.kind), body: k.body, land: k.land.is_some(), soft })
+            Some(Solid {
+                i,
+                pose,
+                moved,
+                shape,
+                area,
+                wants: wants(t.kind) && (k.of.is_none() || held),
+                body: if held { Body::Fixed } else { k.body },
+                land: k.land.is_some(),
+                soft,
+            })
         };
         let meet = |a: &Solid, b: &Solid| {
             if a.soft || b.soft {
@@ -1421,6 +1462,9 @@ impl World {
             }
             if let Some(d) = &t.deed {
                 b.extend(format!("{d:?}").bytes());
+            }
+            if let Some(p) = &t.part {
+                b.extend(format!("{} {}", p.piece.key, p.held).bytes());
             }
             if let Some(m) = &t.mood {
                 b.extend(format!("{m:?} {:?}", t.motion.went).bytes());
@@ -1610,8 +1654,13 @@ impl Sim {
         let moved = clock();
         self.rules.look(|| "movement".into());
         let touched = clock();
+        let breaks = |kind: usize| {
+            let k = &s.game.kinds[kind];
+            k.breaks.is_some() || k.of.is_some_and(|of| s.game.kinds[of].breaks.as_ref().is_some_and(|b| b.holds.is_some()))
+        };
         let meets = |kind: usize| self.rules.has(kind, HIT) || self.rules.has(kind, LEAVE);
-        let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, |kind| self.rules.has(kind, 2) || meets(kind), false);
+        let wants = |kind: usize| self.rules.has(kind, 2) || meets(kind) || breaks(kind);
+        let pairs = s.world.borrow().touching(&was, &s.game, &s.shapes, wants, false);
         let (now, speeds) = {
             let w = s.world.borrow();
             let ids = |p: &(usize, usize)| (w.things[p.0].id, w.things[p.1].id);
@@ -1623,10 +1672,18 @@ impl Sim {
             let speeds: Vec<Option<f32>> = pairs.iter().map(speed).collect();
             (now, speeds)
         };
+        // Worked out before any rule runs, as these can move things.
+        let blows = {
+            let w = s.world.borrow();
+            let blow = |me: usize, other: usize| {
+                breaks(w.things[me].kind).then(|| w.blow(&s.game, me, other, w.closing(&was, &s.game, &s.shapes, me, other)))?
+            };
+            pairs.iter().map(|(a, b)| [blow(*a, *b), blow(*b, *a)]).collect::<Vec<_>>()
+        };
         s.physics.set(s.physics.get() + moved - began + clock() - touched);
         self.part(|_, pair| !now.contains(&pair))?;
         s.world.borrow_mut().touches.extend(now);
-        for ((a, b), speed) in pairs.into_iter().zip(speeds) {
+        for (((a, b), speed), blows) in pairs.into_iter().zip(speeds).zip(blows) {
             for (me, other) in [(a, b), (b, a)] {
                 if let Some(speed) = speed.filter(|_| alive(a) && alive(b)) {
                     self.rules.hit(me, other, speed)?;
@@ -1636,6 +1693,28 @@ impl Sim {
                 self.rules.call(2, a, Some(b))?;
                 if alive(b) {
                     self.rules.call(2, b, Some(a))?;
+                }
+            }
+            for ([me, other], blow) in [[a, b], [b, a]].into_iter().zip(blows).filter_map(|(pair, blow)| Some((pair, blow?))) {
+                let id = s.world.borrow().things[other].id;
+                if alive(me) && s.world.borrow().things[me].part.is_none() {
+                    self.rules.told(me, "break", Some(&Value::Thing(Some(id))))?;
+                }
+                if alive(me) {
+                    let mut w = s.world.borrow_mut();
+                    let spins = std::mem::take(&mut w.spins);
+                    let before = |i: usize| {
+                        let n = was.binary_search_by_key(&i, |w| w.0).ok()?;
+                        let spin = spins.binary_search_by_key(&i, |w| w.0).map_or(Vector::ZERO, |n| spins[n].1);
+                        Some([was[n].2.into(), spin])
+                    };
+                    let kind = w.things[me].kind;
+                    w.smash(&s.game, &s.shapes, [me, other], blow, before)?;
+                    w.spins = spins;
+                    drop(w);
+                    if s.game.kinds[kind].of.is_none() {
+                        s.log(What::Removed(kind));
+                    }
                 }
             }
         }
@@ -1656,6 +1735,7 @@ impl Sim {
         }
         let mut w = s.world.borrow_mut();
         w.tick += 1;
+        w.tidy(&s.game);
         w.grow(&s.game, &s.shapes)?;
         w.things.sweep();
         w.things.rest(|t| t.idle(&s.game.kinds[t.kind]) && !self.rules.has(t.kind, 1));

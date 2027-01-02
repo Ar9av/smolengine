@@ -1,0 +1,25 @@
+{
+  "smolengine": 1,
+  "name": "Things that break",
+  "controls": {},
+  "look": { "camera": [-5, 4, 9], "follow": "mark", "sky": "#a9c8e0" },
+  "kinds": {
+    "floor": { "shape": "box 200 1 200", "color": "#8d9488", "body": "fixed" },
+    "wall": { "shape": "box 6 3 .4", "color": "#b5583c", "pattern": "bricks", "body": "fixed", "breaks": { "blow": 4, "holds": "bottom", "pieces": 80 } },
+    "crate": { "shape": "box 1.4 1.4 1.4", "color": "#c89a58", "pattern": "planks", "body": "dynamic", "breaks": 9 },
+    "drum": { "shape": "cylinder .6 1.4", "color": "#4f8a5a", "body": "dynamic", "breaks": 9 },
+    "globe": { "shape": "sphere .8", "color": "#d8b040", "body": "dynamic", "breaks": 9 },
+    "ball": { "shape": "sphere .6", "color": "#303438", "body": "dynamic", "mass": 6 },
+    "mark": { "shape": "box .1 .1 .1", "body": "none" }
+  },
+  "levels": {
+    "one": [
+      { "kind": "floor", "at": [0, -0.5, 0] },
+      { "kind": "wall", "at": [0, 1.5, 0] },
+      { "kind": "crate", "at": [-5, 9, 2] },
+      { "kind": "drum", "at": [-2.6, 9, 3.4] },
+      { "kind": "globe", "at": [4.5, 9, 3] },
+      { "kind": "mark", "at": [0, 1, 0] }
+    ]
+  }
+}

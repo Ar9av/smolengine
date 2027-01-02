@@ -60,6 +60,7 @@ mod math {
 pub mod aim;
 pub mod audio;
 pub mod bounce;
+pub mod broken;
 pub mod describe;
 pub mod edit;
 /// Runs a play twice, which a small server can do too.

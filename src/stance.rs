@@ -257,8 +257,7 @@ impl Climb {
 impl World {
     /// What others touch of a thing that has a shape.
     pub(crate) fn body_of<'a>(&'a self, shapes: &'a Shapes, i: usize) -> Option<&'a SharedShape> {
-        let t = &self.things[i];
-        t.mood.as_ref().and_then(|m| m.low.as_ref()).map(|l| &l.0).or(shapes[t.kind].as_ref())
+        self.things[i].solid(shapes)
     }
 
     /// Whether a body like this has room where the thing is.

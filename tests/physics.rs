@@ -424,6 +424,20 @@ fn mistakes_say_what_to_write() {
     wrong(X, PAIR, &each(r#"push(nearest(me, "post"), 0, 9, 0);"#), "push needs the body");
     wrong(X, PAIR, &each("push(me, 0.0 / 0.0, 0, 0);"), "not finite");
     wrong(X, PAIR, &each(r#"shatter(nearest(me, "post"), "floor");"#), "cannot break into floor");
+    let breaks = |kind: &str| format!(r#""x": {{ {kind} }}"#);
+    let vase = r#""shape": "box 1 1 1", "body": "dynamic""#;
+    wrong(&breaks(&format!(r#"{vase}, "breaks": {{ "blow": 0 }}"#)), PAIR, "", "blow: must be a number from 0.1 to 1000");
+    wrong(&breaks(&format!(r#"{vase}, "breaks": {{ "pieces": 900 }}"#)), PAIR, "", "pieces: must be a number from 2 to 100");
+    wrong(&breaks(&format!(r#"{vase}, "breaks": {{ "holds": "bottom" }}"#)), PAIR, "", "nothing else stays where it is");
+    wrong(&breaks(&format!(r#"{vase}, "breaks": {{ "peices": 9 }}"#)), PAIR, "", "did you mean \"pieces\"?");
+    wrong(&breaks(r#""shape": "plane 9 9", "body": "fixed", "breaks": 5"#), PAIR, "", "needs a solid thing");
+    wrong(X, PAIR, &each("shatter(me);"), "has no \"breaks\"");
+    wrong(
+        &breaks(&format!(r#"{vase}, "breaks": 5"#)),
+        PAIR,
+        &each(r#"create("x piece", 0, 1, 0);"#),
+        "only comes from something that breaks",
+    );
     wrong(X, PAIR, &each("while true { join(me, nearest(me, \"post\"), \"rope 3\"); }"), "already 5000 joints");
     let car = |wheels: &str| format!(r#""bus": {{ "shape": "box 1 1 1", "body": "dynamic", "wheels": {wheels} }}"#);
     wrong(&car(r#"{ "kind": "tyre", "at": [1, 0, 1] }"#), PAIR, "", "did you mean \"tire\"?");
@@ -739,4 +753,86 @@ fn a_short_motorbike_goes_where_it_is_steered() {
         let upright = 1.0 - 2.0 * (r[0] * r[0] + r[2] * r[2]);
         assert!(upright > 0.8 && (gas == 0 || speed > 6.0), "gas {gas}: upright {upright}, speed {speed}");
     }
+}
+
+/// Kinds that break, and a ball that is heavier than a brick.
+const BREAKS: &str = r#""wall": { "shape": "box 6 3 .4", "pattern": "bricks", "body": "fixed", "breaks": { "blow": 4, "holds": "bottom", "pieces": 80 } },
+    "vase": { "shape": "box 1 1 1", "body": "dynamic", "mass": 2, "breaks": 9, "label": { "text": "Vase" } }, "pane": { "shape": "box 3 2 .05", "body": "fixed", "breaks": { "blow": 2, "seconds": 1 } },
+    "ball": { "shape": "sphere .6", "body": "dynamic", "mass": 6 }"#;
+
+/// Where the pieces of a kind are.
+fn pieces(s: &Sim, kind: &str) -> Vec<[f32; 3]> {
+    let (w, name) = (s.world(), format!("{kind} piece"));
+    w.things.iter().filter(|t| t.alive && s.shared.game.kinds[t.kind].name == name).map(|t| t.at).collect()
+}
+
+/// A ball goes through a wall. What it did not hit stands, what nothing holds falls, and a copy of the world does the same.
+#[test]
+fn a_ball_breaks_a_hole_into_a_wall() {
+    let things = r#"{ "kind": "wall", "at": [0, 1.5, 0] }, { "kind": "ball", "at": [0.5, 1.6, -9] }"#;
+    let rules = r#"fn ball_start(g, me) { me.vz = 24; me.vy = 3; }
+        fn wall_break(g, me, other) { g.n += 1; print("broken by " + other.kind); }"#;
+    let s = sim(BREAKS, things, rules);
+    run(&s, "", 10);
+    let start = s.snapshot();
+    run(&s, "", 290);
+    let hash = s.world().hash();
+    assert_eq!(said(&s).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["broken by ball"], "once, and not for each piece");
+    let all = pieces(&s, "wall");
+    let stand = all.iter().filter(|p| p[2] == 0.0).count();
+    assert!((20..=80).contains(&all.len()) && stand > all.len() / 2 && stand < all.len() - 3, "{stand} of {} stand", all.len());
+    let hole = all.iter().filter(|p| p[2] == 0.0 && (p[0] - 0.5).abs() < 0.5 && (p[1] - 1.7).abs() < 0.3).count();
+    let ball = s.world().things.iter().find(|t| s.shared.game.kinds[t.kind].name == "ball").map(|t| t.at[2]);
+    assert!(hole == 0 && ball > Some(5.0), "the ball is through, at {ball:?}");
+    s.restore(&start);
+    run(&s, "", 290);
+    assert_eq!(s.world().hash(), hash, "the same again");
+    // After 8 seconds the loose ones are gone. The others stay.
+    run(&s, "", 400);
+    assert_eq!(pieces(&s, "wall").len(), stand);
+    // A rule breaks all of it, whatever holds it.
+    let rules = r#"fn wall_start(g, me) { after(me, 0.1, "go"); } fn wall_go(g, me) { shatter(me, 0, 1, -1, 12); }"#;
+    let s = sim(BREAKS, r#"{ "kind": "wall", "at": [0, 1.5, 0] }"#, rules);
+    run(&s, "", 200);
+    let all = pieces(&s, "wall");
+    let moved = all.iter().filter(|p| p[2] > 0.01).count();
+    assert!(all.len() > 20 && moved > all.len() * 3 / 4, "{moved} of {}", all.len());
+}
+
+#[test]
+fn hard_blows_blasts_and_rules_break_things() {
+    // From 1 unit up it is 6 fast, and from 5 up 14.
+    let falls = |high: f32| {
+        let s = sim(BREAKS, &format!(r#"{{ "kind": "vase", "at": [0, {high}, 0] }}"#), "");
+        run(&s, "", 70);
+        pieces(&s, "vase").len()
+    };
+    assert_eq!(falls(1.5), 0, "a soft fall does not break it");
+    let game = sim(BREAKS, r#"{ "kind": "vase", "at": [0, 1, 0] }"#, "").shared.game.clone();
+    assert!(game.kinds.iter().all(|k| k.label.is_empty() == (k.name != "vase")), "a name tag does not stay above each piece");
+    assert!((10..=16).contains(&falls(5.5)), "{:?}", falls(5.5));
+    // A blast breaks the near pane and not the far one, and gives the pieces a push. These last a second.
+    let things =
+        r#"{ "kind": "pane", "at": [0, 1, 0] }, { "kind": "pane", "at": [0, 1, 60] }, { "kind": "post", "at": [0, 1, 2] }"#;
+    let rules = "fn post_tick(g, me) { if tick() == 5 { g.n = blast(me, 6, 20).len(); } }";
+    let s = sim(BREAKS, things, rules);
+    run(&s, "", 20);
+    let all = pieces(&s, "pane");
+    assert!(all.len() > 8 && all.iter().all(|p| p[2] < 0.1), "{all:?}");
+    run(&s, "", 70);
+    assert!(pieces(&s, "pane").is_empty() && s.world().things.iter().filter(|t| t.at[2] == 60.0).count() == 1);
+    // A piece does not break again, and there are never more than 300.
+    let many = (0..40).map(|i| format!(r#"{{ "kind": "vase", "at": [{}, 0.6, 5] }}"#, i * 2)).collect::<Vec<_>>().join(", ");
+    let rules = "fn vase_tick(g, me) { for p in shatter(me, me.x, me.y, me.z, 4) { shatter(p); } }";
+    let s = sim(BREAKS, &many, rules);
+    run(&s, "", 3);
+    let now = pieces(&s, "vase").len();
+    assert!((200..=300).contains(&now), "{now}");
+    // A piece has room for as many others as it is big, and not as the whole wall was.
+    let kinds = format!(r#"{BREAKS}, "chip": {{ "shape": "box .2 .2 .2", "body": "dynamic" }}"#);
+    let rules = "fn wall_tick(g, me) { g.n = shatter(shatter(me)[0], \"chip\").len(); }";
+    let s = sim(&kinds, r#"{ "kind": "wall", "at": [0, 1.5, 0] }"#, rules);
+    run(&s, "", 1);
+    let chips = s.world().things.iter().filter(|t| t.alive && s.shared.game.kinds[t.kind].name == "chip").count();
+    assert!((1..30).contains(&chips), "{chips}");
 }
