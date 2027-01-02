@@ -5,7 +5,7 @@ use smolengine::figure::Motion;
 use smolengine::live::Live;
 use smolengine::play::Keys;
 use smolengine::run::{Play, check_game, play};
-use smolengine::sim::Sim;
+use smolengine::sim::{Sim, What};
 use smolengine::world::Game;
 use std::rc::Rc;
 
@@ -611,4 +611,28 @@ fn wrong_models_are_refused_by_name() {
         odd[n] ^= 0x55;
         let _ = with_model(&odd, "assets/ship.glb");
     }
+}
+
+#[test]
+fn a_rule_shakes_the_gamepad_and_two_controls_with_one_key_are_told() {
+    let sim = |rule: &str| Sim::new(&game(HERO, &format!("fn hero_tick(g, me) {{ {rule} }}")), 1, 0).unwrap();
+    let s = sim("rumble(0.5, 0.2); rumble(1, 1, 2);");
+    s.step(Keys::default()).unwrap();
+    let shakes: Vec<_> = s
+        .shared
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|e| if let What::Rumble(how, who) = e.what { Some((how, who)) } else { None })
+        .collect();
+    assert_eq!(shakes, [([0.5, 0.2], 0), ([1.0, 1.0], 1)]);
+    for bad in ["rumble(2, 1);", "rumble(1, 60);", "rumble(1, 1, 3);"] {
+        assert!(sim(bad).step(Keys::default()).is_err(), "{bad}");
+    }
+    let notes = |json: &str| Game::parse(json, "").unwrap().notes.join("\n");
+    let twice =
+        json("", HERO).replace(r#""controls": {"#, r#""controls": { "roll": ["R", "PadA"], "hit": ["F", "PadA"], "kick": "F","#);
+    let said = notes(&twice);
+    assert!(said.contains("have the same key F") && said.contains("same key PadA: a gamepad then uses another"), "{said}");
+    assert_eq!(notes(&json("", HERO)), "");
 }
