@@ -402,6 +402,7 @@ const LASTING: u32 = 4;
 
 /// Where grass grows.
 struct Field<'a> {
+    game: &'a Game,
     at: &'a Thing,
     kind: &'a Kind,
     pose: Pose,
@@ -422,7 +423,7 @@ fn fields<'a>(game: &'a Game, w: &'a World, eye: Vec3, reach: f32) -> (Vec<Field
     let field = |t: &'a Thing| {
         let kind = &game.kinds[t.kind];
         let ground = kind.shape.as_ref().and_then(|s| mesh::parse(s).ok()).map(|s| s.1).unwrap_or_default();
-        Field { at: t, kind, pose: t.pose(), ground, color: linear(t.paint.unwrap_or(kind.paint).color) }
+        Field { game, at: t, kind, pose: t.pose(), ground, color: linear(t.paint.unwrap_or(kind.paint).color) }
     };
     (w.of(game, |k| k.grass > 0.0).into_iter().map(field).collect(), boxes)
 }
@@ -445,7 +446,9 @@ impl Field<'_> {
         let p = self.pose.inverse_transform_point(Vec3::new(at.x, self.at.at[1], at.z));
         let steep =
             self.kind.land.as_ref().is_some_and(|land| land.flat(p.x, p.z) < 0.78 + 0.1 * u || !land.free(p.x, p.z, 0.3 * u));
+        let flat = || self.kind.land.as_ref().map_or(1.0, |land| land.flat(p.x, p.z));
         !steep
+            && !self.game.hidden(self.kind, [p.x, at.y, p.z], flat())
             && !boxes.any(|(t, n)| {
                 let p = t.pose().inverse_transform_point(at);
                 t.id != self.at.id

@@ -6,7 +6,7 @@ use crate::land::Maps;
 use crate::picture::{CELLS, Globals, LAMP_SIZE, Picture, SHADOW_SIZE, Shapes};
 pub use crate::picture::{Extra, button_at, camera};
 use crate::sim::World;
-use crate::texture::Layers;
+use crate::texture::{Layers, Masks};
 use crate::world::Game;
 use wgpu::*;
 
@@ -91,6 +91,7 @@ pub struct Renderer {
     cells: Texture,
     /// The heights and the slopes of all hills.
     ground: [TextureView; 2],
+    masks: TextureView,
     indices: Buffer,
     things: Buffer,
     rects: Buffer,
@@ -219,6 +220,28 @@ fn ground(d: &Device, queue: &Queue, all: &Maps) -> [TextureView; 2] {
     }
     let wide = TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() };
     maps.map(|t| t.create_view(&wide))
+}
+
+/// Puts the pictures that say where something is on hills on the graphics card.
+fn masks(d: &Device, queue: &Queue, all: &Masks) -> TextureView {
+    let side = all.side.max(1) as u32;
+    let size = Extent3d { width: side, height: side, depth_or_array_layers: all.count.max(1) as u32 };
+    let t = d.create_texture(&TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    if all.count > 0 {
+        let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) };
+        queue.write_texture(t.as_image_copy(), &all.texels, layout, size);
+    }
+    t.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
 }
 
 /// Room for how the bones stand.
@@ -393,6 +416,7 @@ impl Renderer {
         let cells =
             texture(&device, CELLS, TextureFormat::Rgba8Uint, 1, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
         let ground = ground(&device, &queue, &Maps::default());
+        let masks = masks(&device, &queue, &Masks::default());
         let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe];
         let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &ground[0]);
         let empty = |usage| buffer(&device, 0, usage);
@@ -404,6 +428,7 @@ impl Renderer {
             bones,
             cells,
             ground,
+            masks,
             indices: empty(BufferUsages::INDEX),
             things: empty(BufferUsages::VERTEX),
             rects: empty(BufferUsages::VERTEX),
@@ -469,6 +494,7 @@ impl Renderer {
         self.queue.write_buffer(&self.holds, 0, self.shapes.holds.as_flattened());
         self.bones = bones(&self.device, self.shapes.bones);
         self.ground = ground(&self.device, &self.queue, &self.shapes.ground);
+        self.masks = masks(&self.device, &self.queue, &std::mem::take(&mut self.shapes.masks));
         // They are only needed there too, unless they move.
         if self.shapes.ground.clip.is_none() {
             self.shapes.ground = Maps::default();
@@ -516,6 +542,7 @@ impl Renderer {
         let lit = [
             (11, heights),
             (12, slopes),
+            (14, BindingResource::TextureView(&self.masks)),
             (13, BindingResource::TextureView(&cells)),
             (0, self.globals.as_entire_binding()),
             (10, BindingResource::TextureView(&bones)),
@@ -526,7 +553,6 @@ impl Renderer {
             (8, BindingResource::TextureView(&self.bounces.1)),
             (6, relief),
         ];
-        let lit_simply = lit[..10].to_vec();
         self.canvas = Some(Canvas {
             size,
             light_many: make(size, LIGHT, SAMPLES, TextureUsages::empty()),
@@ -560,7 +586,7 @@ impl Renderer {
                 let pictures = [(3, &corners), (4, &deep), (9, &seen)].map(|(i, view)| (i, BindingResource::TextureView(view)));
                 group(d, pipe, &[&lit[..], &pictures].concat())
             }),
-            to_seen: group(d, &self.seen_pipe, &lit_simply),
+            to_seen: group(d, &self.seen_pipe, &lit),
             to_bright: from(&self.bright_pipe, &light),
             to_bloom: from(&self.blur_pipe, &bright),
             to_copy: from(&self.copy_pipe, &view),

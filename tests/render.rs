@@ -51,6 +51,116 @@ fn look(game: &Rc<Game>, extra: &Extra) -> Option<Picture> {
 
 const BOX: &str = r##""red": { "shape": "box 2 2 2", "color": "#ff0000", "body": "none" }"##;
 
+/// A wall that is red, and green where a layer is.
+#[test]
+fn layers_lie_where_they_should() {
+    let load = |path: &str| std::fs::read(format!("tests/drawn/{path}")).map_err(|e| e.to_string());
+    let see = |style: &str, layer: &str| {
+        let kinds = format!(r##""wall": {{ "shape": "box 20 8 1", "body": "none", "color": "#ff0000", "layers": [{layer}] }}"##);
+        look(&game(&format!(r#", "style": "{style}""#), &kinds, r#"{ "kind": "wall", "at": [0, 0, 0] }"#, ""), &Extra::default())
+    };
+    let green = |p: &Picture, x: f32, y: f32| p.at(x, y)[1] > p.at(x, y)[0];
+    for style in ["real", "toy"] {
+        let layer = |more: &str| see(style, &format!(r##"{{ "color": "#00ff00"{more} }}"##));
+        let Some(all) = layer("") else { return };
+        let (roof, wall) = (layer(r#", "steep": [0, 50]"#).unwrap(), layer(r#", "steep": [70, 110]"#).unwrap());
+        assert!(green(&all, 0.5, 0.5) && !green(&roof, 0.5, 0.5) && green(&wall, 0.5, 0.5), "{style}");
+        let high = layer(r#", "high": [0, 50], "soft": 0.2"#).unwrap();
+        assert!(green(&high, 0.5, 0.3) && !green(&high, 0.5, 0.7), "{style}");
+        let spots = layer(r#", "spots": [0.5, 0.5]"#).unwrap();
+        let many = (0..900).filter(|i| green(&spots, 0.1 + (i % 30) as f32 * 0.025, 0.15 + (i / 30) as f32 * 0.025)).count();
+        assert!((250..650).contains(&many), "{style}: {many} of 900");
+        let (dull, glows) = (all.light(0.5, 0.5), layer(r#", "glow": 1"#).unwrap().light(0.5, 0.5));
+        assert!(glows > dull + 20, "{style}: {glows} glows, {dull} does not");
+    }
+
+    // A material is only another way to write the same.
+    let layers = r##""layers": [{ "color": "#00ff00", "spots": [1, 0.5] }]"##;
+    let open = |more: &str, wall: &str| {
+        Game::parse(
+            &format!(
+                r##"{{ "smolengine": 1, "name": "T", {more} "look": {{ "camera": [0, 0, 10], "follow": "wall" }}, "kinds": {{
+                "wall": {{ "body": "none", "shape": "box 9 9 1", "parts": [{{ "shape": "box 9 9 1", {wall} }}] }} }},
+                "levels": {{ "a": [{{ "kind": "wall", "at": [0, 0, 0] }}] }} }}"##
+            ),
+            "",
+        )
+    };
+    let rusty = format!(r##""materials": {{ "rusty": {{ "color": "#ff0000", "rough": 0.9, {layers} }} }},"##);
+    let (named, written) = (
+        open(&rusty, r##""material": "rusty", "color": "#0000ff""##).unwrap(),
+        open("", &format!(r##""color": "#0000ff", "rough": 0.9, {layers}"##)).unwrap(),
+    );
+    let [named, written] = [named, written].map(|g| look(&Rc::new(g), &Extra::default()).unwrap());
+    assert!(named.0 == written.0 && named.at(0.5, 0.5)[0] < 90);
+
+    let says = |more: &str, wall: &str| open(more, wall).unwrap_err().join("\n");
+    assert!(says(&rusty, r#""material": "rusti""#).contains("rusty"));
+    assert!(says(r#""materials": { "a": { "shape": "box 1 1 1" } },"#, "\"glow\": 1").contains("materials.a"));
+    for (layer, word) in [
+        (r#"{ "rough": 1 }"#, "needs a"),
+        (r##"{ "color": "#ffffff", "steep": [50, 10] }"##, "smaller number first"),
+        (r##"{ "color": "#ffffff", "where": "assets/woods.png" }"##, "picture of hills"),
+        (r##"{ "color": "#ffffff", "spots": [0, 1] }"##, "at least 0.01"),
+        (r#"{ "pattern": "leaves" }"#, "one of the others"),
+        (
+            r##"{ "color": "#ffffff" }, { "color": "#ffffff" }, { "color": "#ffffff" }, { "color": "#ffffff" }, { "color": "#ffffff" }"##,
+            "up to 4",
+        ),
+    ] {
+        let said = says("", &format!(r#""layers": [{layer}]"#));
+        assert!(said.contains(word), "{layer}: {said}");
+    }
+
+    // Every 4096 units the graphics card counts from another place, and nothing may jump there.
+    let spots = |x: f32| {
+        let json = format!(
+            r##"{{ "smolengine": 1, "name": "T", "look": {{ "style": "real", "camera": [0, 700, 1], "follow": "aim", "fog": 0 }},
+            "kinds": {{ "aim": {{ "body": "none" }}, "land": {{ "shape": "hills 9000 1 9000 3", "body": "fixed", "color": "#ff0000",
+              "layers": [{{ "color": "#00ff00", "spots": [60, 0.5] }}] }} }},
+            "levels": {{ "a": [{{ "kind": "aim", "at": [{x}, 1, 900] }}, {{ "kind": "land", "at": [0, 0, 0] }}] }} }}"##
+        );
+        let game = Rc::new(Game::parse(&json, "").unwrap());
+        look(&game, &Extra::default()).unwrap()
+    };
+    let (before, after) = (spots(2047.9), spots(2048.1));
+    let places = || (0..2500).map(|i| ((i % 50) as f32 / 50.0, (i / 50) as f32 / 50.0));
+    let greens = places().filter(|(x, y)| green(&before, *x, *y)).count();
+    let other = places().filter(|(x, y)| green(&before, *x, *y) != green(&after, *x, *y)).count();
+    assert!((700..1800).contains(&greens) && other < 125, "{greens} of 2500 are green, {other} changed");
+
+    // On hills a picture says where, for stored and for wide ones, also for the grass.
+    let grows = smolengine::texture::Grey::new(&load("assets/woods.png").unwrap()).unwrap();
+    for side in [1000.0_f32, 8000.0] {
+        let json = format!(
+            r##"{{ "smolengine": 1, "name": "T", "look": {{ "style": "real", "camera": [0, 700, 1], "follow": "aim", "fog": 0 }}, "kinds": {{
+            "aim": {{ "body": "none" }}, "land": {{ "shape": "hills {side} 1 {side} 3", "body": "fixed", "color": "#ff0000",
+              "layers": [{{ "color": "#00ff00", "where": "assets/woods.png" }}] }} }},
+            "levels": {{ "a": [{{ "kind": "aim", "at": [0, 1, 0] }}, {{ "kind": "land", "at": [0, 0, 0] }}] }} }}"##
+        );
+        let game = Rc::new(Game::open(&json, "", &load).unwrap());
+        let p = look(&game, &Extra::default()).unwrap();
+        let land = game.kinds.iter().find(|k| k.land.is_some()).unwrap();
+        let (mut covered, mut bare) = (0, 0);
+        for (i, k) in (0..400).map(|n| (n % 20, n / 20)) {
+            // So much one sees from 700 up, half of it to each side.
+            let (u, v) = (i as f32 / 40.0 - 0.245, k as f32 / 40.0 - 0.245);
+            let half = 700.0 * 0.41421;
+            let (x, z) = (u * 2.0 * half * SIZE.0 as f32 / SIZE.1 as f32, v * 2.0 * half);
+            let part = grows.over([side, 1.0, side], x, z);
+            assert_eq!(game.hidden(land, [x, 0.0, z], 1.0), part > 0.5);
+            if part > 0.85 {
+                assert!(green(&p, 0.5 + u, 0.5 + v), "{side}: bare at {x} {z}");
+                covered += 1;
+            } else if part < 0.15 {
+                assert!(!green(&p, 0.5 + u, 0.5 + v), "{side}: covered at {x} {z}");
+                bare += 1;
+            }
+        }
+        assert!(covered + bare > 40 && (side > 1000.0 || covered > 10 && bare > 10), "{side}: {covered} {bare}");
+    }
+}
+
 /// A bush a few steps away has its leaves, and right in front of a crown none of them fills the picture.
 #[test]
 fn leaves_near_the_eye_are_neither_gone_nor_giant() {

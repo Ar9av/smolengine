@@ -11,9 +11,9 @@ use crate::sim::{FLASH, Over, SHAKE, SPARKS, SQUASH, Thing, World, hash};
 use crate::soft::PARTS;
 use crate::sow::{SHRINKS, Sown};
 use crate::text::{Flat, HIGH, wrap};
-use crate::texture::{Layers, MOST};
+use crate::texture::{Grey, Layers, MOST, Masks};
 use crate::things::Square;
-use crate::world::{Body, Game, Hud, Kind, Paint, Value, View, fill, linear};
+use crate::world::{Body, Cover, Game, Hud, Kind, MOST_COVERS, Paint, Value, View, fill, linear};
 use rapier3d::glamx::camera::rh::{proj::directx, view::look_at_mat4};
 use rapier3d::glamx::{Mat4, Quat, Vec3, Vec4};
 use rapier3d::math::Rotation;
@@ -24,6 +24,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 pub const SHADOW_SIZE: u32 = 2048;
 /// One of the six sides of a lamp, in texels of the shadow map. The same as in shader.wgsl.
@@ -291,6 +292,7 @@ pub struct Shapes {
     leafy: Vec<usize>,
     /// The heights and slopes of all hills.
     pub ground: Maps,
+    pub masks: Masks,
     /// Which kind each mesh belongs to.
     pub kinds: Vec<usize>,
     pub layers: Layers,
@@ -357,16 +359,19 @@ impl Shapes {
                 }
             }
         }
-        s.woods = game.sown.iter().map(|all| s.woods(all)).collect();
+        s.masks = Masks::new(&game.masks);
+        s.woods = game.sown.iter().map(|all| s.woods(all, &game.masks)).collect();
         // `worth` in shader.wgsl is 0 from 0.45 on, and what is worn is smoother there by up to a fifth. Textures know it themselves.
         s.mirrors = s.corners.as_chunks::<16>().0.iter().any(|c| c[12] < 0.57 || c[11] > 99.0)
+            || game.covers.iter().any(|l| l[3] > 99.0 || l[4] < 0.57)
             || game.kinds.iter().any(|k| k.land.as_ref().is_some_and(|l| !l.rivers().is_empty()));
         s
     }
 
     /// Those that cover the most ground.
-    fn woods(&self, all: &[Sown]) -> [[f32; 12]; WOODS] {
+    fn woods(&self, all: &[Sown], masks: &[Arc<Grey>]) -> [[f32; 12]; WOODS] {
         let one = |s: &Sown| {
+            let only = s.only.as_ref().and_then(|g| masks.iter().position(|m| Arc::ptr_eq(m, g))).map_or(0.0, |i| i as f32 + 1.0);
             let own = Vec3::from(linear(s.like.paint.unwrap_or(s.paint).color));
             let (mut color, mut seen, mut whole) = (Vec3::ZERO, Vec3::ZERO, 1e-6);
             let range = self.meshes[s.like.kind].clone();
@@ -380,9 +385,9 @@ impl Shapes {
             let [a, b] = s.sizes;
             // What one sees of a closed shape is half of its sides.
             let (Vec3 { x: r, y: g, z: b }, seen) = (color / whole, seen * (a * a + a * b + b * b) / 6.0 * s.many());
-            [r, g, b, (seen.x + seen.z) / 2.0, s.area[0], s.area[1], s.area[2], s.area[3], s.high[0], s.high[1], seen.y, 0.0]
+            [r, g, b, (seen.x + seen.z) / 2.0, s.area[0], s.area[1], s.area[2], s.area[3], s.high[0], s.high[1], seen.y, only]
         };
-        let mut all: Vec<_> = all.iter().filter(|s| s.only.is_none()).map(one).collect();
+        let mut all: Vec<_> = all.iter().map(one).collect();
         all.sort_by(|a, b| b[3].total_cmp(&a[3]));
         std::array::from_fn(|i| all.get(i).copied().unwrap_or_default())
     }
@@ -985,6 +990,9 @@ pub struct Globals {
     pub woods: [[f32; 12]; WOODS],
     /// Exposure, contrast, saturation and 1 by the focus, and then the tint.
     pub film: [[f32; 4]; 2],
+    /// x and z of the place that all of this is counted from, and how wide and deep wide hills are.
+    pub shift: [f32; 4],
+    pub layers: [Cover; MOST_COVERS],
     /// Last, as web/player.js knows where `look` is.
     pub lights: [[f32; 12]; MOST_LIGHTS],
 }
@@ -1089,6 +1097,7 @@ fn globals(
         let high = l.size()[1];
         [t.at[1] - high / 2.0, 1.0 / (high * 0.14).clamp(1.5, 16.0)]
     });
+    let wide = game.kinds.iter().find_map(|k| Some(k.land.as_ref().filter(|l| l.wide())?.size())).unwrap_or([1.0; 3]);
     let mut woods = shapes.woods.get(w.level).copied().filter(|_| real).unwrap_or_default();
     for wood in &mut woods {
         [4, 6].iter().for_each(|i| (wood[*i], wood[i + 1]) = (wood[*i] - middle.x, wood[i + 1] - middle.z));
@@ -1146,6 +1155,8 @@ fn globals(
         sun_far: if hills { around(reach * FURTHER).0 } else { sun_view }.to_cols_array(),
         valley: [valley[0], valley[1], each, 0.0],
         woods,
+        shift: [middle.x, wide[0], middle.z, wide[2]],
+        layers: std::array::from_fn(|i| game.covers.get(i).copied().unwrap_or([0.0; 20])),
         film: [[3, 4, 5, 6].map(|i| w.show.scene(game, i, now)[0]), four(w.show.scene(game, 7, now).into(), 0.0)],
         lights,
     };

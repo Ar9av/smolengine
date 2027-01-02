@@ -135,6 +135,13 @@ function prepare() {
     }
     return t;
   });
+  // The pictures that say where something is on hills.
+  const [pixels, pictures, texels] = room.slice(8);
+  masks = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, masks);
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, pixels || 1, pixels || 1, pictures || 1);
+  if (pictures) gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, pixels, pixels, pictures, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, texels, pixels * pixels * 4 * pictures));
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   // Which lights reach each part of the world.
   cells = texture(gl.RGBA8UI, 256, 128, gl.NEAREST);
   bones = { texture: texture(gl.RGBA32F, 3 * Math.max(1, room[0]), Math.max(1, room[1]), gl.NEAREST), wide: 3 * room[0] };
@@ -160,7 +167,7 @@ function shade(maps, lamps) {
   shadows = [maps, lamps];
 }
 
-let layers, ground, bones, cells, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
+let layers, ground, masks, bones, cells, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
@@ -284,6 +291,8 @@ function draw() {
   gl.disable(gl.POLYGON_OFFSET_FILL);
   put(1, shadow);
   layers.forEach((t, i) => { gl.activeTexture(gl.TEXTURE5 + i); gl.bindTexture(gl.TEXTURE_2D_ARRAY, t); });
+  gl.activeTexture(gl.TEXTURE14);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, masks);
   // Only the real style has mirrors and darkens corners.
   if (real) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, deep.frame);

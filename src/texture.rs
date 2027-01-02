@@ -1,6 +1,8 @@
 //! Pictures on surfaces, from `.png` files. Only the small part of the format that programs write by default is read;
 //! the rest is refused by name.
 
+use std::sync::Arc;
+
 /// Pictures larger than this are refused, before there is room for them.
 const LARGEST: usize = 2048;
 /// Different textures in one game.
@@ -336,6 +338,29 @@ impl Layers {
             }
             now.iter_mut().flatten().for_each(|i| *i = i.square(half));
         }
+    }
+}
+
+/// The pictures that say where something is on hills, as a graphics card wants them: squares, with four pictures in each.
+#[derive(Default)]
+pub struct Masks {
+    pub side: usize,
+    pub count: usize,
+    pub texels: Vec<u8>,
+}
+
+impl Masks {
+    pub fn new(all: &[Arc<Grey>]) -> Self {
+        let Some(side) = all.iter().map(|g| g.wide.max(g.high).next_power_of_two().min(1024)).max() else {
+            return Self::default();
+        };
+        let on = |i: usize| (i as f32 + 0.5) / side as f32 - 0.5;
+        let texel = |i: usize| {
+            let (four, x, z) = (&all[i / (side * side) * 4..], on(i % side), on(i / side % side));
+            [0, 1, 2, 3].map(|k| four.get(k).map_or(0, |g| (g.over([1.0; 3], x, z) * 255.0 + 0.5) as u8))
+        };
+        let count = all.len().div_ceil(4);
+        Self { side, count, texels: (0..side * side * count).flat_map(texel).collect() }
     }
 }
 

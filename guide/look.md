@@ -110,10 +110,12 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 | `texture` | `"assets/wood.png"` | a picture instead of a pattern, see below |
 | `rough` | 0 to 1, default 0.7 | 0.1 is polished, 1 is chalk |
 | `metal` | 0 to 1, default 0 | mirrors the sky in its own color |
+| `layers` | a list | moss, snow, rust or sand over all of that, see below |
+| `material` | a name | a look of your own that many kinds share, see below |
 
 A level can give one thing its own first seven. Rules read and set them too: `me.color = "#ff5a5a"; me.glow = 3; me.opacity -= 0.02; me.arc = me.fill;`
 
-`parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `texture`, `rough`, `metal`, and `copies` with a `step` between them: windows, stairs, a fence. `at` is the middle of every shape, also of a dome, which is as high as its radius: on a `cylinder .5 .6` at 0, a `dome .5` sits at 0.3 + 0.25 = 0.55. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up. `rock` fills the box of its three sizes, and other sizes give another stone. A corner of a `prism` points at the viewer; `prism 6` with radius 1 is 1.73 wide from side to side.
+`parts` draws many shapes as one thing that moves and turns together. Each has a `shape`, and may have `at` (from the centre of the thing), `turn` (degrees, or `[x, y, z]`), `color`, `glow`, `pattern`, `texture`, `rough`, `metal`, `layers`, `material`, and `copies` with a `step` between them: windows, stairs, a fence. `at` is the middle of every shape, also of a dome, which is as high as its radius: on a `cylinder .5 .6` at 0, a `dome .5` sits at 0.3 + 0.25 = 0.55. A part without a color or glow has that of the thing, so rules can change just those. The light of the thing sits in its first part that glows. `ring <radius> <width>` lies flat; `"turn": [90, 0, 0]` stands it up. `rock` fills the box of its three sizes, and other sizes give another stone. A corner of a `prism` points at the viewer; `prism 6` with radius 1 is 1.73 wide from side to side.
 
 A car with two headlights, and red lights that only glow (only the first part that glows shines):
 
@@ -133,6 +135,33 @@ A car with two headlights, and red lights that only glow (only the first part th
 A `rock` looks worn and uneven, and each size is another one. Others touch its simple form, which is as large. Each has 432 triangles, so mind the limit with hundreds of them.
 
 Rules cannot change a pattern. When ice breaks, put another kind in its place: `create("cracked", me.x, me.y, me.z); remove(me);`
+
+## Layers and materials
+
+`layers` lie on a kind or a part, each over those before it. This is how one rock gets moss, a roof snow, and a mountain its beach, cliffs and peak:
+
+```json
+"materials": {
+  "mossy": { "color": "#8a867e", "pattern": "grain", "rough": 0.9, "layers": [{ "color": "#4d6b2c", "pattern": "grass", "rough": 1, "steep": [0, 48] }] },
+  "rusty": { "color": "#9aa2a8", "metal": 1, "rough": 0.25, "layers": [{ "color": "#7a3b18", "pattern": "grain", "rough": 1, "spots": [0.7, 0.45] }] },
+  "lava": { "color": "#2a2320", "pattern": "grain", "rough": 1, "layers": [{ "color": "#ff5a10", "pattern": "cracks", "glow": 2, "spots": [0.9, 0.5] }] }
+},
+"kinds": {
+  "land": { "shape": "hills 1800 260 1800 4", "body": "fixed", "color": "#4f6340", "grass": 0.5, "layers": [
+    { "color": "#d9c48f", "pattern": "grain", "rough": 1, "high": [-50, 6] },
+    { "color": "#77706a", "pattern": "cracks", "rough": 0.95, "steep": [38, 90], "high": [60, 400], "soft": 12 },
+    { "color": "#eef3f8", "pattern": "grain", "high": [125, 400], "steep": [0, 44], "soft": 9 }] },
+  "rock": { "shape": "rock 3 2 2.5", "body": "fixed", "material": "mossy" },
+  "red": { "shape": "rock 2 2 2", "body": "fixed", "material": "mossy", "color": "#a06050" }
+}
+```
+
+- What a layer is: `color`, `pattern` (not `leaves`) or `texture`, `rough`, `metal`, `glow`. Without more it covers everything.
+- Where it is: `steep` `[from, to]` in degrees (0 faces up, 90 is a wall, 180 a ceiling), `high` `[from, to]` in the height of the world, `spots` `[size, part]` (how large they are, and how much of everything they cover, 0 to 1), and on hills `where`, a grey picture of all of them as for `scatter`. Where there are several, all must be true. `soft` is over how many units `high` fades, 1 if you leave it out. Edges are ragged by themselves.
+- `moves` `[x, z]` is how far it drifts in a second: sand over a street, lava.
+- Up to 4 on one surface and 16 in a game; the same list on many kinds counts once. They cost time only where they are seen.
+- `grass` does not grow where a layer covers the ground. Nothing else changes: rules do not know layers.
+- `materials` stand beside `kinds`. One holds `color`, `glow`, `pattern`, `texture`, `rough`, `metal` and `layers`. What the kind or the part says itself counts more.
 
 ## Smoke, fire, grass
 

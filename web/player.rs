@@ -220,7 +220,9 @@ pub extern "C" fn shapes() -> *const usize {
         let bones = [at(&p.shapes.holds)[0], p.shapes.bones[0], p.shapes.bones[1]];
         let (g, [wide, deep, count]) = (&p.shapes.ground, p.shapes.ground.size);
         let ground = [wide, deep, count, g.levels, at(&g.heights)[0], at(&g.slopes)[0]];
-        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures, &bones, &ground].concat()
+        let m = &p.shapes.masks;
+        let masks = [m.side, m.count, at(&m.texels)[0]];
+        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures, &bones, &ground, &masks].concat()
     }))
 }
 

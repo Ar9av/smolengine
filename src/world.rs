@@ -133,7 +133,7 @@ pub struct Kind {
     /// How wide its light is, in degrees, when it shines only to where the thing looks. 0: to all sides.
     pub beam: f32,
     /// Rough and metal, and a pattern: 0 is plain, the rest count from the start of `PATTERNS`.
-    skin: [f32; 4],
+    pub(crate) skin: [f32; 4],
     /// What is drawn of its parts when it is further away, see `mesh::SIMPLER`.
     pub far: Option<[Mesh; 3]>,
     /// The same as it is drawn near the camera, when that is finer than what rules and physics know.
@@ -370,6 +370,10 @@ pub struct Game {
     pub budget: Budget,
     pub kinds: Vec<Kind>,
     pub textures: Vec<Texture>,
+    /// What lies on surfaces over their first look. Each thing knows its own by how metal it is, see `COVERED`.
+    pub covers: Vec<Cover>,
+    /// The pictures that say where these are, and where plants grow on wide hills.
+    pub masks: Vec<Arc<Grey>>,
     /// Pictures that the world follows from. Made smaller, they would give another one.
     pub exact: Vec<String>,
     pub levels: Vec<(String, Vec<Place>)>,
@@ -432,7 +436,34 @@ const NAMED_KEYS: [&str; 24] = [
     "PadSelect",
 ];
 
+/// Four times what `Layer` in shader.wgsl says.
+pub type Cover = [f32; 20];
+/// Layers in a game, and on one surface.
+pub const MOST_COVERS: usize = 16;
+const MOST_OVER: usize = 4;
+/// How metal a surface is goes up to 1. To it comes so many times the number of its first layer, times 8, and how many it has.
+const COVERED: f32 = 2.0;
+/// What a material can say, and how long it can be.
+const MATERIAL: [&str; 7] = ["color", "glow", "pattern", "texture", "rough", "metal", "layers"];
+const LONGEST_MATERIAL: usize = 5000;
+/// And as often as it is used.
+const MOST_MATERIAL: usize = 1_000_000;
+
 impl Game {
+    /// Whether the layers of some ground hide it here, so that no grass grows. `at`: x and z seen from its middle, how high it is in
+    /// the world, and how much it faces up. Their ragged edges only the graphics card knows.
+    pub fn hidden(&self, kind: &Kind, [x, high, z]: [f32; 3], flat: f32) -> bool {
+        let code = (kind.skin[3] / COVERED) as usize;
+        let steep = libm::acosf(flat.clamp(-1.0, 1.0)).to_degrees();
+        self.covers.iter().skip(code / 8).take(code % 8).any(|l| {
+            let only = |g: &Arc<Grey>| g.over([l[18], 1.0, l[19]], x, z) > 0.5;
+            (l[8]..=l[9]).contains(&steep)
+                && (l[10]..=l[11]).contains(&high)
+                && l[14] > 0.5
+                && (l[7] < 0.5 || self.masks.get(l[7] as usize - 1).is_some_and(only))
+        })
+    }
+
     pub fn parse(json: &str, rules: &str) -> Result<Self, Vec<String>> {
         Self::open(json, rules, &|_| Err("this game was opened without its folder".into()))
     }
@@ -550,6 +581,12 @@ pub(crate) struct Reader {
     corners: usize,
     /// What each was called in the game, and what it is.
     textures: Vec<(String, Texture)>,
+    /// For each list of layers its text, and which of these it has.
+    covered: Vec<(String, f32)>,
+    /// How many letters all materials have, as often as they were used.
+    worn: usize,
+    covers: Vec<Cover>,
+    masks: Vec<Arc<Grey>>,
     /// Pictures for heights and for where things grow, by their files. None: something was wrong with it.
     greys: BTreeMap<String, Option<Arc<Grey>>>,
     /// By their files. None: something was wrong with it.
@@ -614,6 +651,10 @@ impl Reader {
             said: Vec::new(),
             corners: 0,
             textures: Vec::new(),
+            covered: Vec::new(),
+            worn: 0,
+            covers: Vec::new(),
+            masks: Vec::new(),
             greys: BTreeMap::new(),
             models: BTreeMap::new(),
             movers: BTreeMap::new(),
@@ -741,6 +782,9 @@ impl Reader {
 
     /// Glow (below 0 for that of the thing), pattern, rough and metal.
     fn skin(&mut self, at: &str, v: &Json, [glow, pattern, rough, metal]: [f32; 4], load: Load) -> [f32; 4] {
+        // Layers and how metal it is are one number, and each can come from the thing that this is a part of.
+        let old = (metal / COVERED).floor() * COVERED;
+        let over = self.layers(at, v, load).unwrap_or(old);
         self.one_of(&format!("{at}.pattern"), "pattern", v.get("pattern"), &PATTERNS);
         let found = PATTERNS.iter().position(|p| v.get("pattern").is_some_and(|v| v == p));
         let (mut found, mut rough) = (found.map(|i| i as f32 + 1.0), rough);
@@ -757,8 +801,106 @@ impl Reader {
             glow,
             found.unwrap_or(pattern),
             self.number(&format!("{at}.rough"), v.get("rough"), rough, 0.0, 1.0),
-            self.number(&format!("{at}.metal"), v.get("metal"), metal, 0.0, 1.0),
+            self.number(&format!("{at}.metal"), v.get("metal"), metal - old, 0.0, 1.0) + over,
         ]
+    }
+
+    /// What lies on a surface over its first look, as `COVERED` says it.
+    fn layers(&mut self, at: &str, v: &Json, load: Load) -> Option<f32> {
+        let list = v.get("layers")?;
+        let hills = v.get("shape").and_then(Json::as_str).filter(|s| s.starts_with("hills")).and_then(|s| land::parse(s).ok());
+        let [wide, deep] = hills.as_ref().map_or([0.0; 2], |n| [n[0], n[2]]);
+        let (at, key) = (format!("{at}.layers"), format!("{list} {wide} {deep}"));
+        if let Some(known) = self.covered.iter().find(|c| c.0 == key) {
+            return Some(known.1);
+        }
+        let list = self.list(&at, Some(list));
+        let first = self.covers.len();
+        if list.len() > MOST_OVER || first + list.len() > MOST_COVERS {
+            self.say(&at, format!("one surface can have up to {MOST_OVER} layers, and a game {MOST_COVERS} different ones"));
+            return None;
+        }
+        for (i, v) in list.iter().enumerate() {
+            let at = format!("{at}[{i}]");
+            const KNOWN: [&str; 12] =
+                ["color", "glow", "pattern", "texture", "rough", "metal", "steep", "high", "soft", "where", "spots", "moves"];
+            self.object(&at, Some(v), &KNOWN);
+            if ["color", "pattern", "texture"].iter().all(|k| v.get(k).is_none()) {
+                self.say(&at, "needs a \"color\", a \"pattern\" or a \"texture\"");
+            }
+            if v.get("pattern").is_some_and(|p| p == "leaves" || p == "land") {
+                self.say(&format!("{at}.pattern"), "must be one of the others for a layer");
+            }
+            let usual = if v.get("texture").is_some() { [1.0; 3] } else { [0.6; 3] };
+            let [r, g, b] = self.color(&format!("{at}.color"), v.get("color")).map_or(usual, linear);
+            let [_, pattern, rough, metal] = self.skin(&at, v, [0.0, 0.0, 0.8, 0.0], load);
+            let glow = self.number(&format!("{at}.glow"), v.get("glow"), 0.0, 0.0, 100.0);
+            let mut numbers = |name: &str, usual: [f32; 2], what: &str| {
+                let n = self.numbers(&format!("{at}.{name}"), v.get(name), usual, what);
+                if n[0] > n[1] && name != "spots" && name != "moves" {
+                    self.say(&format!("{at}.{name}"), format!("must be {what}, the smaller number first"));
+                }
+                n
+            };
+            let steep = numbers("steep", [-1e3, 1e3], "[from, to] in degrees: 0 is level, 90 a wall, 180 a ceiling");
+            let high = numbers("high", [-1e6, 1e6], "[from, to], how high it is in the world");
+            let spots = numbers("spots", [1.0, 1.0], "[size, part]: how large they are, and how much they cover, from 0 to 1");
+            let moves = numbers("moves", [0.0; 2], "[x, z], how far it moves in a second");
+            if spots[0] < 0.01 || !(0.0..=1.0).contains(&spots[1]) {
+                self.say(&format!("{at}.spots"), "must be [size, part]: at least 0.01, and from 0 to 1");
+            }
+            let soft = self.number(&format!("{at}.soft"), v.get("soft"), 1.0, 0.01, 500.0);
+            let only = self.grey(&format!("{at}.where"), v.get("where"), load);
+            if v.get("where").is_some() && hills.is_none() {
+                self.say(&format!("{at}.where"), "is a picture of hills, so only these can have it");
+            }
+            let only = only.map_or(0.0, |g| self.mask(&g));
+            self.covers.push([
+                r, g, b, pattern, rough, metal, glow, only, steep[0], steep[1], high[0], high[1], soft, spots[0], spots[1], 0.0,
+                moves[0], moves[1], wide, deep,
+            ]);
+        }
+        let code = (first * 8 + list.len()) as f32 * COVERED;
+        self.covered.push((key, code));
+        Some(code)
+    }
+
+    /// The number of a picture for the graphics card, from 1.
+    fn mask(&mut self, grey: &Arc<Grey>) -> f32 {
+        let known = self.masks.iter().position(|m| Arc::ptr_eq(m, grey)).unwrap_or_else(|| {
+            self.masks.push(grey.clone());
+            self.masks.len() - 1
+        });
+        known as f32 + 1.0
+    }
+
+    /// A kind whose materials, and those of its parts, are written out in it. What it says itself counts more.
+    fn dressed(&mut self, at: &str, v: &Json, all: &Map<String, Json>) -> Json {
+        let mut new = v.clone();
+        let Some(own) = new.as_object_mut() else { return new };
+        if let Some(name) = own.remove("material") {
+            let at = format!("{at}.material");
+            let name = self.text(&at, Some(&name));
+            match all.get(name).and_then(Json::as_object) {
+                Some(_) if self.worn > MOST_MATERIAL => self.say(&at, "this game uses long materials too often"),
+                Some(material) => {
+                    self.worn += all[name].to_string().len();
+                    // A pattern and a texture stand for each other.
+                    let drawn = own.contains_key("pattern") || own.contains_key("texture");
+                    for (key, value) in material.iter().filter(|(k, _)| !drawn || *k != "pattern" && *k != "texture") {
+                        own.entry(key.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+                None if name.is_empty() => {}
+                None => self.say(&at, unknown("material", name, all.keys().map(String::as_str))),
+            }
+        }
+        for (i, part) in own.get_mut("parts").and_then(Json::as_array_mut).into_iter().flatten().enumerate() {
+            if part.get("material").is_some() {
+                *part = self.dressed(&format!("{at}.parts[{i}]"), part, all);
+            }
+        }
+        new
     }
 
     /// `"wood.png"`, or all that is known about a surface.
@@ -980,8 +1122,8 @@ impl Reader {
 
     /// Many shapes as one, and where its light is: in the first part that glows, and then in the copies of it.
     fn parts(&mut self, at: &str, v: &Json, skin: [f32; 4], load: Load) -> (Parts, Vec<[[f32; 3]; 2]>, Solid) {
-        const KNOWN: [&str; 11] =
-            ["shape", "at", "turn", "color", "glow", "pattern", "texture", "rough", "metal", "copies", "step"];
+        const KNOWN: [&str; 12] =
+            ["layers", "shape", "at", "turn", "color", "glow", "pattern", "texture", "rough", "metal", "copies", "step"];
         let ([mut all, mut near], mut far, mut lamps, mut solid) = <([Mesh; 2], [Mesh; 3], Vec<_>, Vec<_>)>::default();
         let list = self.list(at, Some(v));
         let dark = list.iter().any(|v| v.get("glow").is_some_and(|g| g.as_f64() == Some(0.0)));
@@ -1121,7 +1263,8 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 16] = [
+        const KNOWN: [&str; 17] = [
+            "materials",
             "smolengine",
             "name",
             "gravity",
@@ -1249,8 +1392,22 @@ impl Reader {
             script: limit("script", 50_000.0, crate::rules::ENDLESS as f32) as u64,
         };
 
+        let mut materials = Map::new();
+        for (name, v) in self.object("materials", get("materials"), &[]) {
+            let at = format!("materials.{name}");
+            self.object(&at, Some(v), &MATERIAL);
+            if v.to_string().len() > LONGEST_MATERIAL {
+                self.say(&at, format!("has more than {LONGEST_MATERIAL} letters"));
+            } else {
+                materials.insert(name.to_string(), v.clone());
+            }
+        }
         let members = self.object("kinds", get("kinds"), &[]);
-        let mut kinds: Vec<Kind> = members.iter().map(|(name, v)| self.kind(name, v, load)).collect();
+        let mut kinds = Vec::new();
+        for (name, v) in &members {
+            let v = self.dressed(&format!("kinds.{name}"), v, &materials);
+            kinds.push(self.kind(name, &v, load));
+        }
         for (i, (name, v)) in members.iter().enumerate().filter(|m| m.1.1.get("wheels").is_some()) {
             kinds[i].wheels = self.wheels(&format!("kinds.{name}.wheels"), &v["wheels"], &kinds);
         }
@@ -1424,6 +1581,8 @@ impl Reader {
             budget,
             kinds,
             textures: std::mem::take(&mut self.textures).into_iter().map(|t| t.1).collect(),
+            covers: std::mem::take(&mut self.covers),
+            masks: std::mem::take(&mut self.masks),
             exact: self.greys.keys().cloned().collect(),
             levels,
             sown: std::mem::take(&mut self.sown),
@@ -1544,11 +1703,11 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 39] = [
+        const KNOWN: [&str; 40] = [
             "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
             "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
             "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid",
-            "clips", "heights",
+            "clips", "heights", "layers",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1685,7 +1844,11 @@ impl Reader {
                             for v in &mut mesh.vertices {
                                 // Its own pictures, unless the kind has another look for all of it.
                                 let own = skin[1] == 0.0 && v.skin[1] > 0.0;
-                                v.skin = if own { [skin[0], v.skin[1], v.skin[2], v.skin[3]] } else { skin };
+                                v.skin = if own {
+                                    [skin[0], v.skin[1], v.skin[2], v.skin[3] + (skin[3] / COVERED).floor() * COVERED]
+                                } else {
+                                    skin
+                                };
                             }
                             (model, note) = (Some(mesh), said);
                         }
@@ -2220,6 +2383,9 @@ impl Reader {
                 if dense.len() == MOST_SOWN {
                     self.say(at, format!("on hills this wide, the limit is {MOST_SOWN} times \"scatter\""));
                     return places;
+                }
+                if let Some(g) = &only {
+                    self.mask(g);
                 }
                 let (paint, feet) = (kinds[like.kind].paint, feet.get(like.kind).copied().unwrap_or_default());
                 let (seed, taken) = (seed as u32, taken.clone());

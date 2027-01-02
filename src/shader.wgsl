@@ -21,12 +21,20 @@ struct Globals {
   woods: array<Wood, 4>,
   film: vec4f,        // exposure, contrast, saturation, and 1 by how far away it is sharp, 0 for everywhere
   tint: vec4f,
+  shift: vec4f,       // x and z: where the place is that everything here is counted from; y and w: how wide and deep wide hills are
+  layers: array<Layer, 16>,
   lights: array<Light, 200>,
 }
 
 // Plants that are not drawn far away: their color, and how much of them one sees from the side on one unit of ground; from where
 // to where they grow, x and z; the lowest and the highest ground they grow on, and how much one sees from above.
+// Last, which picture says where they grow, 0 for none.
 struct Wood { color: vec4f, area: vec4f, high: vec4f }
+
+// What covers a part of a surface, see `covers` in src/world.rs: its color and pattern; how rough, metal and glowing, and which
+// picture says where it is; from how steep to how steep, and from how high to how high; how softly it ends up there, how large its
+// spots are, and how much of everything they cover; and how it moves, and how wide and deep the hills are.
+struct Layer { color: vec4f, look: vec4f, range: vec4f, soft: vec4f, moves: vec4f }
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -41,6 +49,7 @@ struct Wood { color: vec4f, area: vec4f, high: vec4f }
 @group(0) @binding(11) var heights: texture_2d_array<f32>; // from src/land.rs: one layer for each kind of hills
 @group(0) @binding(12) var slopes: texture_2d_array<f32>;  // which way a cell faces, how open to the sky it is, hollow or ridge
 @group(0) @binding(10) var bones: texture_2d<f32>;  // from src/figure.rs: three rows of numbers for each bone, one line for each figure
+@group(0) @binding(14) var masks: texture_2d_array<f32>; // pictures that say where something is on hills, four in each layer
 @group(0) @binding(13) var cells: texture_2d<u32>;  // from `cells` in src/picture.rs: which lights reach each part of the world
 
 const PI = 3.14159265;
@@ -464,6 +473,90 @@ fn grown(in: Lit, color: vec3f, look: f32, steep: f32, ridge: f32, stone: f32) -
   return mix(mix(grass, earth, bare), rock, stone) * look;
 }
 
+// How much of something is at a place on hills, which are from -0.5 to 0.5.
+fn mask(which: f32, at: vec2f) -> f32 {
+  if (which < 0.5) { return 1.0; }
+  let i = i32(which) - 1;
+  return textureSampleLevel(masks, tile_sampler, clamp(at + 0.5, vec2f(0.001), vec2f(0.999)), i >> 2u, 0.0)[i & 3];
+}
+
+fn between(v: f32, low: f32, high: f32, soft: f32) -> f32 {
+  return smoothstep(low - soft, low + soft, v) * (1.0 - smoothstep(high - soft, high + soft, v));
+}
+
+struct Cover { color: vec3f, rough: f32, glow: vec3f, metal: f32, n: vec3f }
+
+// The layers of a surface, each over those before. `sides`: how much it faces each way, for the pictures, which lie on it from
+// three sides, so that none is drawn out on a cliff. `lx` to `ry`: how its place changes from one pixel to the next, and for slopes.
+fn covered(in: Lit, old: Cover, plain: vec3f, sides: vec3f, lx: vec3f, ly: vec3f, rx: vec3f, ry: vec3f) -> Cover {
+  var c = old;
+  let code = i32(in.surface.x * 0.5);
+  let is_land = in.ground.x > 0.5;
+  let steep = degrees(acos(clamp(plain.y, -1.0, 1.0)));
+  // On wide hills `local` is counted from a place that moves, and nothing may move with it.
+  let base = select(vec3f(0.0), vec3f(g.shift.x, 0.0, g.shift.z), in.ground.x > f32(WIDE));
+  let at = in.local + base;
+  var ragged = 0.0;
+  if (is_land) { ragged = again(in.world.xz, 1434.0) * 0.5 + again(in.world.xz, 4506.0) * 0.5 - 0.5; } else { ragged = cloud3(in.local * 2.3) * 0.5 + cloud3(in.local * 7.9) * 0.5 - 0.5; }
+  var w = pow(abs(sides), vec3f(4.0));
+  w /= w.x + w.y + w.z;
+  w = max(w - 0.08, vec3f(0.0));
+  w /= w.x + w.y + w.z;
+  let pixel = max(max(length(lx), length(ly)), 0.0001);
+  for (var k = code >> 3u; k < (code >> 3u) + (code & 7); k++) {
+    let l = g.layers[k];
+    var part = between(steep + ragged * 20.0, l.range.x, l.range.y, 4.0) * between(in.world.y + ragged * 3.0 * l.soft.x, l.range.z, l.range.w, l.soft.x);
+    if (l.look.w > 0.5) { part *= smoothstep(0.25, 0.75, mask(l.look.w, at.xz / l.moves.zw) + ragged * 0.5); }
+    if (l.soft.z < 1.0) {
+      var spots = 0.0;
+      if (is_land) { spots = cloud(at.xz / l.soft.y) * 0.75 + (ragged + 0.5) * 0.25; } else { spots = cloud3(in.local / l.soft.y) * 0.75 + (ragged + 0.5) * 0.25; }
+      let edge = mix(0.78, 0.22, l.soft.z);
+      part *= smoothstep(edge - 0.06, edge + 0.06, spots);
+    }
+    if (part < 0.004) { continue; }
+    let bare = l.color.w > 99.0;
+    let layer = i32(max(l.color.w - 99.5, 0.0));
+    let wide = max(g.tiles[layer >> 2u][layer & 3], 0.001);
+    var color = vec3f(0.0);
+    var look = vec3f(0.0); // rough, metal
+    var bend = vec3f(0.0);
+    for (var a = 0; a < 3; a++) {
+      if (w[a] <= 0.0) { continue; }
+      // To the right and up on this side.
+      let u = select(0, 2, a == 0);
+      let v = select(1, 2, a == 1);
+      let flip = select(-1.0, 1.0, a == 1);
+      let shift = l.moves.xy * g.sunlight.w;
+      if (!bare) {
+        color += w[a] * vec3f(pattern(l.color.w, vec2f(at[u], at[v]) - shift, vec2f(pixel)).x);
+        look += w[a] * vec3f(1.0);
+        bend += w[a] * plain;
+        continue;
+      }
+      let px = vec2f(lx[u], lx[v] * flip) / wide;
+      let py = vec2f(ly[u], ly[v] * flip) / wide;
+      let uv = (vec2f(in.local[u], in.local[v]) - shift) / wide + fract(vec2f(base[u], base[v]) / wide);
+      let place = uv * vec2f(1.0, flip) + 0.5;
+      let paint = textureSampleGrad(paints, tile_sampler, place, layer, px, py);
+      let relief = textureSampleGrad(reliefs, tile_sampler, place, layer, px, py);
+      let right = rx * px.x + ry * py.x;
+      let down = rx * px.y + ry * py.y;
+      let long = sqrt(max(max(dot(right, right), dot(down, down)), 1e-20));
+      let b = relief.rg * 2.0 - 1.0;
+      color += w[a] * paint.rgb;
+      look += w[a] * vec3f(paint.a, relief.b, 0.0);
+      bend += w[a] * ((right * b.x - down * b.y) / long + plain * sqrt(max(1.0 - dot(b, b), 0.01)));
+    }
+    if (g.look.x > 0.5 && !bare) { color *= 0.9 + 0.5 * ragged; }
+    c.color = mix(c.color, color * l.color.rgb, part);
+    c.rough = mix(c.rough, clamp(l.look.x * look.x, 0.03, 1.0), part);
+    c.metal = mix(c.metal, l.look.y * look.y, part);
+    c.glow = mix(c.glow, color * l.color.rgb * l.look.z, part);
+    c.n = normalize(mix(c.n, bend, part));
+  }
+  return c;
+}
+
 // The ground where plants grow that are too far away to be drawn: the color of these, and how much of it they hide, which is more
 // the flatter one looks. It comes as they go, see `SHRINKS` in src/sow.rs.
 fn wooded(at: vec3f, n: vec3f, v: vec3f, far: f32) -> vec4f {
@@ -474,7 +567,8 @@ fn wooded(at: vec3f, n: vec3f, v: vec3f, far: f32) -> vec4f {
     let w = g.woods[i];
     let inside = all(at.xz > w.area.xy) && all(at.xz < w.area.zw) && at.y > w.high.x && at.y < w.high.y;
     if (w.color.w > 0.0 && inside) {
-      let one = w.color.w * sqrt(1.0 - flat * flat) / flat + w.high.z;
+      let here = mask(w.high.w, (at.xz + g.shift.xz) / g.shift.yw);
+      let one = (w.color.w * sqrt(1.0 - flat * flat) / flat + w.high.z) * here;
       color += w.color.rgb * one;
       hides += one;
     }
@@ -733,6 +827,14 @@ fn foggy(way: vec3f) -> f32 {
   let simple = select(0.0, in.surface.z, in.surface.z < 6.5);
   var color = in.color.rgb * select(vec3f(pattern(simple, uv, max(fwidth(uv), vec2f(0.0001))).x), paint, bare);
   let to_eye = g.eye.xyz - in.world;
+  let lx = dpdx(in.local);
+  let ly = dpdy(in.local);
+  var glow = in.color.rgb * in.color.w;
+  if (in.surface.x > 1.5) {
+    let c = covered(in, Cover(color, 1.0, color * in.color.w, 0.0, n), n, select(in.local_normal, n, in.ground.x > 0.5), lx, ly, vec3f(0.0), vec3f(0.0));
+    color = c.color;
+    glow = c.glow;
+  }
   if (in.ground.x > 0.5 && g.woods[0].color.w > 0.0) {
     let wood = wooded(in.world, n, normalize(to_eye), length(to_eye));
     color = mix(color, wood.rgb * 0.7, wood.a);
@@ -750,7 +852,7 @@ fn foggy(way: vec3f) -> f32 {
   }
   light += soft(in.world + n * 0.75 / max(g.low.w, 0.001), n).rgb;
   let away = in.world - g.eye.xyz;
-  return vec4f(mix(color * (light + in.color.w), sky(normalize(away)), foggy(away)), 1.0);
+  return vec4f(mix(color * light + glow, sky(normalize(away)), foggy(away)), 1.0);
 }
 
 // What a mirror shows: follows the way through the picture of this moment. w: how sure it is, 0 when the way leaves the picture.
@@ -906,6 +1008,8 @@ fn leaf(in: Lit) -> vec2f {
   // The slope of the surface, from how its height changes from one pixel to the next.
   let dx = dpdx(in.world);
   let dy = dpdy(in.world);
+  let lx = dpdx(in.local);
+  let ly = dpdy(in.local);
   let rx = cross(dy, plain);
   let ry = cross(plain, dx);
   let size = dot(dx, rx);
@@ -922,7 +1026,7 @@ fn leaf(in: Lit) -> vec2f {
   let slope = (rx * dpdx(look.y) + ry * dpdy(look.y)) * select(sign(size), 0.0, seam);
   var n = normalize(max(abs(size), 1e-9) * plain - slope);
 
-  var metal = in.surface.x;
+  var metal = in.surface.x - 2.0 * floor(in.surface.x * 0.5);
   var rough = in.surface.y;
   var color = in.color.rgb * look.x;
   if (leaves) { rough = 1.0; }
@@ -964,6 +1068,16 @@ fn leaf(in: Lit) -> vec2f {
   } else if (g.look.x > 0.5 && !is_land) {
     color *= 0.82 + 0.36 * worn;
     rough = clamp(rough * (0.8 + 0.4 * worn) + dull, 0.03, 1.0);
+  }
+
+  var glow = in.color.rgb * in.color.w;
+  if (in.surface.x > 1.5) {
+    let c = covered(in, Cover(color, rough, glow, metal, n), plain, select(in.local_normal, plain, is_land), lx, ly, rx * sign(size), ry * sign(size));
+    color = c.color;
+    rough = c.rough;
+    glow = c.glow;
+    metal = c.metal;
+    n = c.n;
   }
 
   var dark = 1.0;
@@ -1036,11 +1150,11 @@ fn leaf(in: Lit) -> vec2f {
     air = film(air + beams(-v, air_lit));
   }
   // What glows stays brighter than white, for its halo.
-  light += in.color.rgb * in.color.w;
+  light += glow;
 
   let fog = foggy(-to_eye);
   // The last number says how much of this belongs in the bloom: only what glows. For what one can see through, it is the opacity.
-  let last = select(min(in.color.w, 1.0) * (1.0 - fog), in.surface.w, in.surface.w < 1.0);
+  let last = select(min(max(in.color.w, max(glow.r, max(glow.g, glow.b))), 1.0) * (1.0 - fog), in.surface.w, in.surface.w < 1.0);
   return vec4f(mix(light, air, fog), last);
 }
 
