@@ -149,6 +149,24 @@ impl Shared {
         Ok(all.into_iter().map(|i| Dynamic::from(Me(i))).collect())
     }
 
+    /// The same, the closest to `m` first. Of two that are equally close, the older one stays first.
+    fn near_first(&self, m: Me, mut all: Vec<usize>, what: &str, smaller: &str) -> Res<rhai::Array> {
+        self.steps.set(self.steps.get() + all.len() as u64 / 8);
+        let w = self.world.borrow();
+        crate::sim::least_first(&mut all, &|i| w.distance(m.0, i));
+        let many = all.len();
+        Self::list(all, &format!("{what} finds {many} things: use a smaller {smaller}"))
+    }
+
+    fn overlaps(&self, m: Me, shape: &str, [x, y, z]: [Dynamic; 3], kind: Option<usize>) -> Res<rhai::Array> {
+        let (shape, at) = (looking(shape)?, [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?]);
+        if let Some(k) = kind.map(|k| &self.game.kinds[k]).filter(|k| k.body == Body::None) {
+            return Err(format!("{} has the body \"none\", and nothing overlaps that: use \"trigger\", or around", k.name).into());
+        }
+        let all = self.look(1, || self.world.borrow().overlaps(&self.game, &self.shapes, m.0, &shape, at, kind));
+        self.near_first(m, all, "overlaps", "shape")
+    }
+
     /// The speed for a jump of this height.
     fn leap(&self, gravity: f32, height: &Dynamic) -> Res<f32> {
         let n = number(height)?;
@@ -255,6 +273,17 @@ fn coordinate(v: &Dynamic) -> Result<f32, String> {
 fn color(v: &Dynamic) -> Result<u32, String> {
     let text = v.as_immutable_string_ref().ok().and_then(|t| hex(&t));
     text.ok_or_else(|| "a color is a text like \"#ff8a3d\"".into())
+}
+
+/// A shape to look with. Simple ones only: a rule can ask for a new one each time, and others take long to make.
+fn looking(text: &str) -> Res<rapier3d::prelude::SharedShape> {
+    let well = |(name, n): &(&str, Vec<f32>)| {
+        ["box", "sphere", "capsule", "cylinder", "cone"].contains(name) && n.iter().all(|n| (0.02..=100.0).contains(n))
+    };
+    crate::mesh::parse(text).ok().filter(well).and_then(|_| crate::sim::shape(text)).ok_or_else(|| {
+        let how = "write a box, sphere, capsule, cylinder or cone with sizes from 0.02 to 100, like \"box 2 1 2\"";
+        format!("\"{text}\" is no shape to look with: {how}").into()
+    })
 }
 
 fn within(what: &str, v: &Dynamic, from: f32, to: f32) -> Result<f32, String> {
@@ -594,18 +623,9 @@ fn engine(s: &Rc<Shared>) -> Engine {
             })))
         });
     }
-    // Simple shapes only: a rule can ask for a new one each time, and others take long to make.
-    let form = |text: &str| -> Res<rapier3d::prelude::SharedShape> {
-        let well = |(name, n): &(&str, Vec<f32>)| {
-            ["box", "sphere", "capsule", "cylinder", "cone"].contains(name) && n.iter().all(|n| (0.02..=100.0).contains(n))
-        };
-        crate::mesh::parse(text).ok().filter(well).and_then(|_| crate::sim::shape(text)).ok_or_else(|| {
-            format!("\"{text}\" is no shape to look with: write a box, sphere, capsule, cylinder or cone with sizes from 0.02 to 100, like \"box 2 1 2\"").into()
-        })
-    };
     let c = s.clone();
     e.register_fn("sweep", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic, shape: &str| -> Res<Dynamic> {
-        let (way, shape) = ([coordinate(&x)?, coordinate(&y)?, coordinate(&z)?], form(shape)?);
+        let (way, shape) = ([coordinate(&x)?, coordinate(&y)?, coordinate(&z)?], looking(shape)?);
         Ok(met(c.look(1, || c.world.borrow().sweep(&c.game, &c.shapes, m.0, way, Some(shape)))))
     });
     let c = s.clone();
@@ -615,36 +635,18 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let light: f32 = [m, other].map(|m| w.heavy(&c.game, m.0).recip()).iter().sum();
         Ok(if light > 1e-9 { number(&speed)? / f64::from(light) } else { 0.0 })
     });
-    // Of two that are equally close, the older one stays first.
-    let near_first = |c: &Shared, m: Me, mut all: Vec<usize>, what: &str| -> Res<rhai::Array> {
-        c.steps.set(c.steps.get() + all.len() as u64 / 8);
-        let w = c.world.borrow();
-        all.sort_by(|a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
-        let many = all.len();
-        Shared::list(
-            all,
-            &format!("{what} finds {many} things: use a smaller {}", if what == "around" { "distance" } else { "shape" }),
-        )
-    };
-    let overlaps = move |c: &Shared, m: Me, shape: &str, at: [Dynamic; 3], kind: Option<usize>| -> Res<rhai::Array> {
-        let (shape, at) = (form(shape)?, [coordinate(&at[0])?, coordinate(&at[1])?, coordinate(&at[2])?]);
-        if let Some(k) = kind.map(|k| &c.game.kinds[k]).filter(|k| k.body == Body::None) {
-            return Err(format!("{} has the body \"none\", and nothing overlaps that: use \"trigger\", or around", k.name).into());
-        }
-        near_first(c, m, c.look(1, || c.world.borrow().overlaps(&c.game, &c.shapes, m.0, &shape, at, kind)), "overlaps")
-    };
     let c = s.clone();
     e.register_fn("overlaps", move |m: Me, shape: &str, x: Dynamic, y: Dynamic, z: Dynamic| {
-        overlaps(&c, m, shape, [x, y, z], None)
+        c.overlaps(m, shape, [x, y, z], None)
     });
     let c = s.clone();
     e.register_fn("overlaps", move |m: Me, shape: &str, x: Dynamic, y: Dynamic, z: Dynamic, kind: &str| {
-        overlaps(&c, m, shape, [x, y, z], Some(c.kind(kind)?))
+        c.overlaps(m, shape, [x, y, z], Some(c.kind(kind)?))
     });
-    let around = move |c: &Shared, m: Me, radius: Dynamic, kind: Option<usize>| -> Res<rhai::Array> {
+    let around = |c: &Shared, m: Me, radius: Dynamic, kind: Option<usize>| -> Res<rhai::Array> {
         let radius = within("around", &radius, 0.0, 1e6)?;
         let all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| kind.is_none_or(|k| k == t.kind)));
-        near_first(c, m, all, "around")
+        c.near_first(m, all, "around", "distance")
     };
     let c = s.clone();
     e.register_fn("around", move |m: Me, radius: Dynamic| around(&c, m, radius, None));

@@ -89,6 +89,11 @@ fn way_out(a: (&Pose, &dyn Shape), b: (&Pose, &dyn Shape), within: f32) -> Optio
     (out.1 < within).then_some(out)
 }
 
+/// Puts those with the least in front. Each kind of sorting takes some KB in the program, so there is one for all that is asked for often.
+pub(crate) fn least_first(all: &mut [usize], much: &dyn Fn(usize) -> f32) {
+    all.sort_by(|a, b| much(*a).total_cmp(&much(*b)));
+}
+
 /// The speed that lifts a character by exactly `height`. The usual formula, the root of 2 * gravity * height, is for smooth
 /// time: in ticks it comes out lower, because gravity already slows the first one.
 pub fn leap(gravity: f32, height: f32) -> f32 {

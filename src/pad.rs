@@ -2,7 +2,7 @@
 //! the keys of the game, so every game can be played with one. How each system tells what is down is at the end.
 
 use crate::live::Live;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// What is down: the two sticks, where right and down are positive, and how far each button is pressed, from 0 to 1. The buttons have
 /// the numbers that they have in a browser: 0 is A or the cross, 9 is Start, and 12 to 15 are the cross with the four ways.
@@ -72,11 +72,12 @@ pub struct Pad {
     /// The controls that `does` was made for.
     known: Controls,
     /// The key that each part stands for.
-    does: BTreeMap<usize, String>,
+    does: [Option<String>; WAYS + 4],
     held: BTreeSet<String>,
-    old: BTreeSet<usize>,
+    /// Parts that were down, one bit for each.
+    old: u32,
     /// What means nothing until it goes up.
-    stale: BTreeSet<usize>,
+    stale: u32,
     mode: Mode,
     leans: BTreeSet<String>,
 }
@@ -110,17 +111,22 @@ impl Pad {
         let mine: Vec<_> = controls.iter().filter(|c| !c.1.is_empty() && !second(&c.0)).collect();
         let ways = ways(&mine);
         let key = |control: &str| now.iter().find(|c| c.0 == control).and_then(|c| c.1.first()).cloned();
-        self.does = ways.iter().enumerate().filter_map(|(i, w)| Some((WAYS + i, key(w.as_ref()?)?))).collect();
+        self.does = Default::default();
+        for (i, w) in ways.iter().enumerate() {
+            self.does[WAYS + i] = w.as_ref().and_then(|w| key(w));
+        }
         let late = |c: &(String, Vec<String>)| menus.contains(&c.0);
         let space = |c: &(String, Vec<String>)| c.1.iter().any(|k| k == "Space");
         // Up may also be what Space does, such as a jump. Then A does it too.
-        let way = |c: &(String, Vec<String>)| self.does.values().any(|k| c.1.contains(k));
+        let way = |c: &(String, Vec<String>)| self.does.iter().flatten().any(|k| c.1.contains(k));
         let other = || mine.iter().copied().filter(|c| space(c) || !way(c));
         let mut rest: Vec<_> = other().filter(|c| !late(c)).chain(other().filter(|c| late(c))).collect();
         let mut free = EASY.to_vec();
         let mut put = |rest: &mut Vec<&(String, Vec<String>)>, control: &str, button: Option<usize>| {
             let Some(at) = free.iter().position(|f| Some(*f) == button) else { return };
-            self.does.extend(key(control).map(|k| (free.remove(at), k)));
+            if let Some(k) = key(control) {
+                self.does[free.remove(at)] = Some(k);
+            }
             rest.retain(|c| c.0 != control);
         };
         for c in rest.clone() {
@@ -134,22 +140,23 @@ impl Pad {
         }
         for c in rest.clone() {
             // The easiest one that is left.
-            let next = EASY.into_iter().find(|b| !self.does.contains_key(b));
+            let next = EASY.into_iter().find(|b| self.does[*b].is_none());
             if let (Some(b), Some(k)) = (next, key(&c.0)) {
-                self.does.insert(b, k);
+                self.does[b] = Some(k);
             }
         }
     }
 
     /// What happens before the next picture, `seconds` after the last one. Without a gamepad, all keys go up.
     pub fn read(&mut self, state: Option<&State>, seconds: f32, mode: Mode) -> Vec<Act> {
-        let (mut out, mut now) = (Vec::new(), BTreeSet::new());
+        let mut out = Vec::new();
         let none = State::default();
         let s = state.unwrap_or(&none);
         let [x, y, right, down] = s.sticks;
         let far = [-x, x, -y, y];
-        now.extend((0..4).filter(|i| far[*i] > STICK || s.on(CROSS[*i])).map(|i| WAYS + i));
-        now.extend(EASY.into_iter().chain([9]).filter(|b| s.on(*b)));
+        let ways = (0..4).filter(|i| far[*i] > STICK || s.on(CROSS[*i])).map(|i| WAYS + i);
+        let now = ways.chain(EASY.into_iter().chain([9]).filter(|b| s.on(*b))).fold(0, |all, n| all | 1 << n);
+        let down_in = |all: u32| (0..WAYS + 4).filter(move |n| all >> n & 1 == 1);
         // The other stick looks around, slowly near its middle.
         let turn = |n: f32| if n.abs() < 0.15 { 0.0 } else { n * n.abs() * 200.0 * seconds.min(0.1) };
         if mode.steers && (turn(right) != 0.0 || turn(down) != 0.0) {
@@ -158,48 +165,51 @@ impl Pad {
         // What is down while a menu opens or closes, or the game ends, means nothing until it goes up.
         let same = |m: Mode| Mode { steers: false, ..m };
         if same(self.mode) != same(mode) {
-            self.stale = now.clone();
+            self.stale = now;
         }
         self.mode = mode;
-        self.stale.retain(|n| now.contains(n));
-        let fresh = |pad: &Self, n: usize| now.contains(&n) && !pad.old.contains(&n) && !pad.stale.contains(&n);
+        self.stale &= now;
+        let fresh = |pad: &Self, n: usize| (now & !pad.old & !pad.stale) >> n & 1 == 1;
         if fresh(self, 9) {
             out.push(Act::Pause);
         }
         if mode.over && !mode.chooses && fresh(self, 0) {
             out.push(Act::Again);
-            self.stale.insert(0);
+            self.stale |= 1;
         }
         // The next button is for a control that the player chose in a pause.
         if let Some(name) = PAD.iter().find(|p| mode.listens && fresh(self, p.1)) {
             out.push(Act::Key(name.0.into(), true));
-            self.stale = now.clone();
+            self.stale = now;
         }
         let menu = |n: usize| {
             Some(["MenuLeft", "MenuRight", "MenuUp", "MenuDown", "MenuGo"][if n == 0 { 4 } else { n.checked_sub(WAYS)? }])
         };
-        let key = |n: &usize| if mode.chooses { menu(*n).map(String::from) } else { self.does.get(n).cloned() };
-        let want: BTreeSet<String> = now.iter().filter(|n| !self.stale.contains(n)).filter_map(key).collect();
+        let key = |n: usize| if mode.chooses { menu(n).map(String::from) } else { self.does[n].clone() };
+        let want: BTreeSet<String> = down_in(now & !self.stale).filter_map(key).collect();
         out.extend(self.held.difference(&want).map(|k| Act::Key(k.clone(), false)));
         out.extend(want.difference(&self.held).map(|k| Act::Key(k.clone(), true)));
         // A stick or a trigger says how far, which the other buttons cannot.
-        let mut parts: BTreeMap<String, f32> = BTreeMap::new();
+        let mut parts: Vec<(String, f32)> = Vec::new();
         if state.is_some() && !mode.chooses {
             let way = |i: usize| (WAYS + i, ((far[i] - 0.1) / 0.85).clamp(0.0, 1.0));
             for (n, part) in (0..4).map(way).chain([6, 7].map(|b| (b, s.buttons[b]))) {
-                if let Some(k) = self.does.get(&n) {
-                    let most = parts.entry(k.clone()).or_default();
-                    *most = most.max(if self.stale.contains(&n) { 0.0 } else { part });
+                if let Some(k) = &self.does[n] {
+                    let part = if self.stale >> n & 1 == 1 { 0.0 } else { part };
+                    match parts.iter_mut().find(|p| p.0 == *k) {
+                        Some(p) => p.1 = p.1.max(part),
+                        None => parts.push((k.clone(), part)),
+                    }
                 }
             }
             // What another button presses too is all the way down.
-            let whole = now.iter().copied().filter(|n| *n < WAYS && ![6, 7].contains(n));
+            let whole = down_in(now).filter(|n| *n < WAYS && ![6, 7].contains(n));
             for n in whole.chain((0..4).filter(|i| s.on(CROSS[*i])).map(|i| WAYS + i)) {
-                self.does.get(&n).map(|k| parts.remove(k));
+                parts.retain(|p| Some(&p.0) != self.does[n].as_ref());
             }
         }
-        let before = std::mem::replace(&mut self.leans, parts.keys().cloned().collect());
-        out.extend(before.into_iter().filter(|k| !parts.contains_key(k)).map(|k| Act::Lean(k, 0.0)));
+        let before = std::mem::replace(&mut self.leans, parts.iter().map(|p| p.0.clone()).collect());
+        out.extend(before.into_iter().filter(|k| !parts.iter().any(|p| p.0 == *k)).map(|k| Act::Lean(k, 0.0)));
         out.extend(parts.into_iter().map(|(k, part)| Act::Lean(k, part)));
         (self.old, self.held) = (now, want);
         out
