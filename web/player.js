@@ -240,20 +240,23 @@ function draw() {
   }
   gl.activeTexture(gl.TEXTURE8);
   gl.bindTexture(gl.TEXTURE_3D, bounces);
+  if (other) {
+    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA16F, x, y * 14, z);
+    for (const side of ['MIN', 'MAG']) gl.texParameteri(gl.TEXTURE_3D, gl[`TEXTURE_${side}_FILTER`], gl.LINEAR);
+  }
+  if (level && (other || bounced[1] !== version)) gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, x, y * 14, z, gl.RGBA, gl.HALF_FLOAT, halves(at, x * y * z * 56));
   gl.activeTexture(gl.TEXTURE16);
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, around);
   if (other) {
-    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA16F, x, y * 14, z);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, sharp, gl.RGBA16F, width, height, places || 1);
-    for (const kind of [gl.TEXTURE_3D, gl.TEXTURE_2D_ARRAY]) for (const side of ['MIN', 'MAG']) gl.texParameteri(kind, gl[`TEXTURE_${side}_FILTER`], gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    for (const [k, v] of [['MIN_FILTER', gl.LINEAR_MIPMAP_LINEAR], ['MAG_FILTER', gl.LINEAR], ['WRAP_T', gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl[`TEXTURE_${k}`], v);
   }
-  if (level && (other || bounced[1] !== version)) gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, x, y * 14, z, gl.RGBA, gl.HALF_FLOAT, halves(at, x * y * z * 56));
-  for (let i = 0; i < seen.length; i += 2) {
-    for (let mip = 0, from = seen[i + 1]; mip < sharp; mip++) {
+  for (let i = 0; i < places; i++) {
+    // A browser that lost its graphics card needs all of them again.
+    if (!other && !seen[i * 2 + 1]) continue;
+    for (let mip = 0, from = seen[i * 2]; mip < sharp; mip++) {
       const [w, h] = [width >> mip, height >> mip];
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, mip, 0, 0, seen[i], w, h, 1, gl.RGBA, gl.HALF_FLOAT, halves(from, w * h * 4));
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, mip, 0, 0, i, w, h, 1, gl.RGBA, gl.HALF_FLOAT, halves(from, w * h * 4));
       from += w * h * 8;
     }
   }
@@ -767,7 +770,7 @@ try {
   // Says 'tap' instead of a key, already before the first touch.
   if (matchMedia('(pointer: coarse)').matches) engine.click(-1, true, false, 0, 0, 1, 1);
   canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); seen = undefined; });
-  canvas.addEventListener('webglcontextrestored', () => { [many, light, bright, bloom, picture, deep, noisy, corners, shadow] = []; prepare(); seen = undefined; });
+  canvas.addEventListener('webglcontextrestored', () => { [many, light, bright, bloom, picture, deep, noisy, corners, shadow, bounces, around] = []; prepare(); seen = undefined; });
   $('note').hidden = true;
   // For tests.
   globalThis.smol = { engine, give, draw };
