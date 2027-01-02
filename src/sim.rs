@@ -730,7 +730,7 @@ impl World {
     /// All things of some kinds, in their order.
     pub(crate) fn of(&self, game: &Game, test: impl Fn(&Kind) -> bool) -> Vec<&Thing> {
         let mut all: Vec<usize> = (0..game.kinds.len()).filter(|k| test(&game.kinds[*k])).flat_map(|k| self.alive(k)).collect();
-        all.sort_unstable();
+        all.sort();
         all.into_iter().map(|i| &self.things[i]).collect()
     }
 
@@ -1354,11 +1354,11 @@ impl World {
             }
         }
         // From left to right, so that only neighbors are compared.
-        loose.sort_by(|a, b| a.area.mins.x.total_cmp(&b.area.mins.x));
+        crate::sort::sort_by(&mut loose, |a, b| a.area.mins.x.total_cmp(&b.area.mins.x));
         for (n, a) in loose.iter().enumerate() {
             loose[n + 1..].iter().take_while(|b| b.area.mins.x <= a.area.maxs.x).for_each(|b| compare(a, b));
         }
-        out.sort_unstable();
+        crate::sort::sort_by(&mut out, |a, b| a.cmp(b));
         // Somebody can stand on two squares of the same hills.
         out.dedup();
         out

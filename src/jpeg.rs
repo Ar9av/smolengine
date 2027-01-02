@@ -380,7 +380,7 @@ fn codes(mut often: [u32; 256]) -> Codes {
         trees.push((0, vec![256]));
         let mut long = [0; 257];
         while trees.len() > 1 {
-            trees.sort_by_key(|t| std::cmp::Reverse(t.0));
+            crate::sort::sort_by(&mut trees, |a, b| b.0.cmp(&a.0));
             let (Some(a), Some(b)) = (trees.pop(), trees.pop()) else { break };
             let both = [a.1, b.1].concat();
             both.iter().for_each(|i| long[*i] += 1);
@@ -391,7 +391,7 @@ fn codes(mut often: [u32; 256]) -> Codes {
             continue;
         }
         let mut means: Vec<usize> = (0..257).filter(|i| long[*i] > 0).collect();
-        means.sort_by_key(|i| (long[*i], *i));
+        crate::sort::sort_by(&mut means, |a, b| long[*a].cmp(&long[*b]));
         let mut out = Codes::default();
         // The one without a meaning is as long as any, and the highest of those.
         for i in means.into_iter().filter(|i| *i < 256) {

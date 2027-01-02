@@ -230,7 +230,7 @@ pub fn puffs(game: &Game, w: &World, now: u32, eye: Vec3, wet: bool, beams: &[(V
     let mut all: Vec<Puff> = Vec::new();
     let mut from = w.of(game, |k| !k.emits.is_empty());
     let far = |at: [f32; 3]| (Vec3::from(at) - eye).length_squared();
-    from.sort_by(|a, b| far(a.at).total_cmp(&far(b.at)).then(a.id.cmp(&b.id)));
+    crate::sort::sort_by(&mut from, |a, b| far(a.at).total_cmp(&far(b.at)).then(a.id.cmp(&b.id)));
     for t in from {
         let size = t.paint.unwrap_or(game.kinds[t.kind].paint).looks[3];
         // What rules make smaller smokes less, and not at all at 0.
@@ -243,7 +243,7 @@ pub fn puffs(game: &Game, w: &World, now: u32, eye: Vec3, wet: bool, beams: &[(V
     let fog = w.show.scene(game, 2, now)[0];
     beams.iter().for_each(|(at, way, l)| all.extend(beam(*at, *way, l, fog)));
     all.extend((0..if wet { 0 } else { DROPS }).filter_map(|i| falling(game, w, now, eye, i)));
-    all.sort_by(|a, b| {
+    crate::sort::sort_by(&mut all, |a, b| {
         let far = |p: &Puff| (p.at - eye).length_squared();
         (b.glow > 0.0).cmp(&(a.glow > 0.0)).then(far(b).total_cmp(&far(a)))
     });
@@ -619,7 +619,7 @@ impl Field<'_> {
                 size,
             ]);
         }
-        all.sort_by(|a, b| b[11].total_cmp(&a[11]));
+        crate::sort::sort_by(&mut all, |a, b| b[11].total_cmp(&a[11]));
         all.concat()
     }
 }

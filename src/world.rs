@@ -3555,7 +3555,7 @@ pub fn unknown<'a>(what: &str, name: &str, known: impl IntoIterator<Item = &'a s
 
 /// Apart, so that it is not built again for each kind of list.
 fn closest(what: &str, name: &str, mut known: Vec<&str>) -> String {
-    known.sort_unstable();
+    known.sort();
     // Comparing takes room for both lengths multiplied.
     let short = |k: &str| k.len().max(name.len()) <= 100;
     let close = known.iter().filter(|k| short(k)).map(|k| (distance(name, k), *k)).min();

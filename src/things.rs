@@ -146,7 +146,7 @@ impl Things {
         let apart = |n: i32, at: f32| (n as f32 * SQUARE - at).max(at - (n + 1) as f32 * SQUARE).max(0.0);
         let squares = self.squares.range((kind, i32::MIN, i32::MIN)..=(kind, i32::MAX, i32::MAX));
         let mut all: Vec<_> = squares.map(|(k, s)| (libm::hypotf(apart(k.1, at[0]), apart(k.2, at[2])) * 0.999, s)).collect();
-        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        crate::sort::sort_by(&mut all, |a, b| a.0.total_cmp(&b.0));
         all
     }
 

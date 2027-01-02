@@ -204,7 +204,7 @@ fn cells(k: &Kind, solid: &SharedShape, many: usize, at: Vector, rng: &mut Rng) 
     }
     // Through what is thinner than a piece, all cuts go straight, or glass would break into layers.
     let mut order = [0, 1, 2];
-    order.sort_by(|a, b| size[*a].total_cmp(&size[*b]));
+    crate::sort::sort_by(&mut order, |a, b| size[*a].total_cmp(&size[*b]));
     let [thin, next, long] = order;
     let mut flat = [false; 3];
     flat[thin] = size[thin] < (size[next] * size[long] / many as f32).sqrt();
@@ -411,7 +411,7 @@ impl World {
     fn let_fall(&mut self, game: &Game, loose: &[usize]) {
         loose.iter().for_each(|i| self.loosen(*i));
         let mut wholes: Vec<usize> = loose.iter().filter_map(|i| Some(self.things[*i].part.as_ref()?.of as usize)).collect();
-        wholes.sort_unstable();
+        wholes.sort();
         wholes.dedup();
         for whole in wholes {
             let part = |i: usize| self.things[i].part.as_ref().filter(|p| p.of as usize == whole && p.held);

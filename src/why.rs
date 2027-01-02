@@ -90,7 +90,7 @@ pub fn cost(game: &Rc<Game>, play: &Play, ticks: u32) -> Result<Vec<String>, Vec
     }
     let limit = game.budget.script;
     let mut all: Vec<(String, Cost)> = sim.shared.costs.take().unwrap_or_default().into_iter().collect();
-    all.sort_by_key(|(_, c)| std::cmp::Reverse((c.worst, c.steps)));
+    crate::sort::sort_by(&mut all, |(_, a), (_, b)| (b.worst, b.steps).cmp(&(a.worst, a.steps)));
     let wide = all.iter().take(MOST_LINES).map(|(name, _)| name.chars().count()).max().unwrap_or(0).max(4);
     let mut out = vec![format!("cost: {:wide$} {:>8} {:>10} {:>11} {:>7}", "rule", "runs", "steps", "worst tick", "limit")];
     for (name, c) in all.iter().take(MOST_LINES) {

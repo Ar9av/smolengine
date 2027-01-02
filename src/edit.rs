@@ -436,7 +436,7 @@ impl Editor {
         let many = self.game.levels[self.level].1.iter().take_while(|p| !p.scattered).count();
         // What surrounds the eye, like a large trigger, is not meant.
         let mut all: Vec<(usize, f32)> = (0..many).filter_map(|i| Some((i, hit(i)?))).filter(|h| h.1 > 0.0).collect();
-        all.sort_by(|a, b| a.1.total_cmp(&b.1));
+        crate::sort::sort_by(&mut all, |a, b| a.1.total_cmp(&b.1));
         all
     }
 

@@ -185,7 +185,7 @@ pub fn heard(game: &Game, w: &World, events: &[Event], player: usize, look: Opti
         voice(*which, of.unwrap_or(0), at, *how)
     });
     let [mut starts, mut loops] = [starts.collect::<Vec<_>>(), loops.collect()];
-    [&mut starts, &mut loops].into_iter().for_each(|all| all.sort_by(|a, b| b.loud().total_cmp(&a.loud())));
+    [&mut starts, &mut loops].into_iter().for_each(|all| crate::sort::sort_by(all, |a, b| b.loud().total_cmp(&a.loud())));
     // The same one twice at once would only be louder.
     let mut known = BTreeSet::new();
     starts.retain(|v| known.insert(v.sound));

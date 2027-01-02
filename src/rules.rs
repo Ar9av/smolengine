@@ -606,7 +606,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         c.steps.set(c.steps.get() + all.len() as u64 / 8);
         let w = c.world.borrow();
         // Of two that are equally close, the older one stays first.
-        all.sort_by(|a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
+        crate::sort::sort_by(&mut all, |a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
         let many = all.len();
         Shared::list(all, &format!("around finds {many} things: use a smaller distance"))
     };
@@ -1268,7 +1268,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
             return Err(format!("effect takes a number of stacks from 1 to {MOST_STACKS}, not {most}").into());
         }
         ends.push(end);
-        ends.sort_unstable();
+        ends.sort();
         ends.drain(..ends.len().saturating_sub(most as usize));
         Ok(())
     };
@@ -1985,7 +1985,8 @@ impl<'a> Reading<'a> {
             }
         }
         // Rhai keeps functions in no fixed order, so sort by line.
-        self.out.sort_by_key(|m| m.split(':').nth(1).and_then(|n| n.parse::<usize>().ok()));
+        let of = |m: &str| m.split(':').nth(1).and_then(|n| n.parse::<usize>().ok());
+        crate::sort::sort_by(&mut self.out, |a, b| of(a).cmp(&of(b)));
         self.out.dedup();
         states.iter_mut().for_each(|s| s.1.sort());
         (self.out, states)

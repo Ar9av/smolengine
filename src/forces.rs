@@ -374,7 +374,7 @@ impl World {
             Some((i, shapes[t.kind].as_ref()?.compute_aabb(&pose).loosened(TOUCH), pose.rotation * way))
         });
         let mut all: Flows = all.collect();
-        all.sort_by(|a, b| b.2.length_squared().total_cmp(&a.2.length_squared()));
+        crate::sort::sort_by(&mut all, |a, b| b.2.length_squared().total_cmp(&a.2.length_squared()));
         all
     }
 
@@ -619,7 +619,7 @@ impl World {
         let all = self.things.awake().chain(asleep);
         let mut all: Vec<usize> =
             all.filter(|n| *n != i && self.things[*n].alive && test(&self.things[*n]) && near(&self.things[*n])).collect();
-        all.sort_unstable();
+        all.sort();
         all
     }
 
@@ -645,12 +645,12 @@ impl World {
             let breaks = |n: &usize| *n != i && (self.things[*n].held() || game.kinds[self.things[*n].kind].breaks.is_some());
             let near: Vec<usize> = near.filter_map(|(_, c)| self.find(c.user_data as u32)).filter(breaks).collect();
             all.extend(near);
-            all.sort_unstable();
+            all.sort();
             all.dedup();
             let strength = |at: Vector| speed * (1.0 - at.distance(from) / radius).max(0.0);
             let pieces = self.blown_up(game, shapes, &all, from, strength)?;
             pushed = all.iter().copied().chain(pieces).filter(|i| self.things[*i].alive && !self.things[*i].held()).collect();
-            pushed.sort_unstable();
+            pushed.sort();
             pushed.dedup();
         }
         for n in &pushed {
