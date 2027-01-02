@@ -225,7 +225,7 @@ A `.glb` with movements (bones, or parts that move) stands, walks, runs and jump
 - It is made as high as its shape, however far its arms reach: `capsule .3 1.8` is a grown person.
 - `color` also changes skin and hair, so give neighbors light colors, like `#bcd8ff`.
 - `export --web` leaves out the movements that the game does not use.
-- Up to 256 bones. Faces that change their shape (morph targets) stay as they are.
+- Up to 256 bones, and 256 faces. Faces come only from the model itself, not from the file in `clips`.
 
 ## Text on the screen: `hud`
 

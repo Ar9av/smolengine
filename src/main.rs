@@ -83,7 +83,8 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
 
   smolengine run <folder>                 play it in a window; --level cave starts there, --fresh forgets what was saved
       It reloads when you save. F1 shows names, F2 changes the level with the mouse, F3 shows where the time
-      goes, F5 starts again, P pauses, M turns the sound off.
+      goes, F4 goes on tick by tick and shows values,
+      F6 plays on, F5 starts again, P pauses, M turns the sound off.
 
   smolengine run <folder> --host          wait for a second player: a browser, a phone, or the next line
   smolengine join <address>               be the second player there; the game comes from the other computer
