@@ -318,3 +318,49 @@ fn fields_hold_maps_and_tables_are_read() {
     says("if tick() > 9 { print(tables().swords.iron.damige); }", "did you mean \"damage\"?");
     says("let n = \"wood\"; print(tables().swords[n].damage);", "row \"wood\"");
 }
+
+#[test]
+fn waits_and_effects_end_by_themselves() {
+    let rules = r#"
+        fn hero_tick(g, me) {
+            if ready(me, "dash", 0.5) { g.bag.push(tick()); effect(me, "dash", 0.1); }
+            if left(me, "dash") > 0 { g.n += 1; }
+            if tick() == 0 { effect(me, "poison", 1, 3); effect(me, "slow", 1); }
+            if tick() == 30 { effect(me, "poison", 1, 3); effect(me, "slow", 0.1); }
+            if tick() == 31 { for i in 0..5 { effect(me, "poison", 1, 3); } }
+            if [0, 29, 30, 31, 60, 89, 90, 91].contains(tick()) { print(`${tick()} ${stacks(me, "poison")} ${left(me, "poison").round().to_int()} ${stacks(me, "slow")}`); }
+            if tick() == 100 { effect(me, "slow", 9); effect(me, "slow", 0); print(left(me, "slow") == 0); print(cooldown(me, "dash")); }
+            if tick() == 110 { remove(me); }
+        }"#;
+    let s = sim(r#"{ "kind": "hero", "at": [0, 0.8, 0] }"#, rules);
+    run(&s, 101);
+    let events = s.shared.events.take();
+    let said: Vec<String> = events.into_iter().filter_map(|e| if let What::Print(t) = e.what { Some(t) } else { None }).collect();
+    let want = ["0 1 1 1", "29 1 1 1", "30 2 1 1", "31 3 1 1", "60 3 1 0", "89 3 0 0", "90 3 0 0", "91 0 0 0", "true"];
+    assert_eq!((&said[..9], &said[9][..5]), (&want.map(String::from)[..], "0.333"), "{said:?}");
+    assert_eq!(s.world().game[BAG].to_string(), "0, 30, 60, 90");
+    assert_eq!(s.world().game[N].to_string(), "24", "six ticks for each dash");
+    assert!(s.rules.is_true(&s.rules.question("left(hero, \"dash\") == 0 && cooldown(hero, \"dash\") > 0.3").unwrap()).unwrap());
+    let then = s.snapshot();
+    run(&s, 9);
+    let hash = s.world().hash();
+    s.restore(&then);
+    assert_ne!(s.world().hash(), hash);
+    run(&s, 9);
+    assert_eq!(s.world().hash(), hash);
+    run(&s, 5);
+    let wrong = |body: &str, says: &str| {
+        let said = open("", r#"{ "kind": "hero", "at": [0, 0.8, 0] }"#, &format!("fn hero_tick(g, me) {{ {body} }}"));
+        let said = said.and_then(|s| s.step(Inputs::parse("", &[]).unwrap().keys(0)).map_err(|e| vec![e]));
+        let said = said.err().unwrap_or_default().join("\n");
+        assert!(said.contains(says) && said.is_empty() == says.is_empty(), "`{body}` says \"{said}\", not \"{says}\"");
+    };
+    wrong(r#"effect(me, "slow", 3); if left(me, "slwo") > 0 { }"#, "did you mean \"slow\"?");
+    wrong(r#"if ready(me, "slow", 3) { } if left(me, "slow") > 0 { }"#, "no effect(...) begins this");
+    wrong(r#"let n = "slow"; effect(me, n, 3); if left(me, "slow") > 0 { }"#, "");
+    wrong(r#"ready(me, "a", -1);"#, "takes a number from 0.01");
+    wrong(r#"effect(me, "a", 3, 1000);"#, "stacks from 1 to 100");
+    wrong(r#"effect(me, "a", 0.0 / 0.0);"#, "not finite");
+    wrong(r#"ready(me, "a");"#, "write ready(me, \"dash\", 2)");
+    wrong("for i in 0..20000 { effect(me, `${i}`, 9); }", "already 10000 effects");
+}

@@ -444,6 +444,8 @@ pub struct World {
     tiles: BTreeMap<[usize; 2], ColliderHandle>,
     /// What grows on them around the players.
     pub(crate) grown: Grown,
+    /// Effects, and with `true` the waits of `ready`: of which thing, and the ticks at which they end, the last one last.
+    pub(crate) waits: BTreeMap<(u32, bool, String), Vec<u32>>,
     /// What `after` put off: when, for which thing, and the name of the rule.
     pub(crate) later: Vec<(u32, u32, String)>,
     /// What things were told in this tick: which thing, the name of its rule, and a value for it.
@@ -480,6 +482,7 @@ impl World {
             looked: Cell::new(0),
             tiles: BTreeMap::new(),
             grown: Grown::default(),
+            waits: BTreeMap::new(),
             later: Vec::new(),
             told: Vec::new(),
             searched: (0, 0),
@@ -497,6 +500,7 @@ impl World {
         self.lands.clear();
         self.tiles.clear();
         self.grown = Grown::default();
+        self.waits.clear();
         self.later.clear();
         self.told.clear();
         self.cars.clear();
@@ -1225,6 +1229,9 @@ impl World {
         if !self.told.is_empty() {
             b.extend(format!("{:?}", self.told).bytes());
         }
+        if !self.waits.is_empty() {
+            b.extend(format!("{:?}", self.waits).bytes());
+        }
         if !self.touches.is_empty() {
             b.extend(format!("{:?}", self.touches).bytes());
         }
@@ -1461,6 +1468,14 @@ impl Sim {
             let mut loops = std::mem::take(&mut w.show.loops);
             loops.retain(|(of, _), _| of.is_none_or(|id| w.find(id).is_some()));
             w.show.loops = loops;
+        }
+        if !w.waits.is_empty() {
+            let mut waits = std::mem::take(&mut w.waits);
+            waits.retain(|key, ends| {
+                ends.retain(|end| *end > now);
+                !ends.is_empty() && w.find(key.0).is_some()
+            });
+            w.waits = waits;
         }
         drop(w);
         if next.is_some() {

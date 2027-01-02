@@ -161,6 +161,25 @@ fn guard_tick(g, me) {
 fn guard_turn(g, me) { me.turn += 180; }
 ```
 
+## Cooldowns and effects
+
+```
+fn player_tick(g, me) {
+  if pressed("dash") && ready(me, "dash", 2) { effect(me, "fast", 0.3); }
+  let speed = if left(me, "fast") > 0 { 15 } else if left(me, "slow") > 0 { 2 } else { 5 };
+  me.vx = (held("right") - held("left")) * speed;
+  if every(1) { me.hp -= stacks(me, "poison"); }
+  g.dash = cooldown(me, "dash");
+}
+fn snake_hit(g, me, other, speed) { if other.kind == "player" { effect(other, "poison", 4, 3); } }
+```
+
+- `ready(me, "dash", 2)` is true once, and then again when 2 seconds have gone by. Ask it last, after `pressed(...) &&`, as it begins the wait. `cooldown(me, "dash")` is how many seconds are left of that, or 0.
+- `effect(me, "slow", 3)` begins an effect, or makes the same one last 3 seconds from now, so it may be said on every tick. `left(me, "slow")` is how many seconds are left, or 0. `effect(me, "slow", 0)` ends it.
+- With a fourth number effects add up: `effect(other, "poison", 4, 3)` is one more poison of 4 seconds, up to 3 at once (100 at most). Each ends by itself; `stacks(me, "poison")` counts them, and `left` tells of the last one.
+- An effect does nothing by itself: rules ask for it, as above. To show it, copy it into a game field: `{ "bar": "dash", "of": 2 }`. What must happen when it ends goes into a rule for `after`.
+- They end with the thing and with the level. Waits and effects have names of their own, so a dash can be both.
+
 ## When things meet
 
 `<kind>_touch` runs on every tick of a touch. Two more rules run once:
