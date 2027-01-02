@@ -494,8 +494,7 @@ impl Seen {
         let parts = WAYS as f32 / 4.0;
         let (middle, wide) = (around(way.x, way.z) * parts, radius / near * parts);
         let (from, to) = ((middle - wide).floor() as i32, (middle + wide).ceil() as i32);
-        to - from < WAYS as i32 / 4
-            && (from..=to).all(|n| self.over[n.rem_euclid(WAYS as i32) as usize * RINGS + ring] > steep)
+        to - from < WAYS as i32 / 4 && (from..=to).all(|n| self.over[n.rem_euclid(WAYS as i32) as usize * RINGS + ring] > steep)
     }
 
     /// How large a ball around this is on the screen, as a part of its height, and when to draw it. None: it can neither be seen
