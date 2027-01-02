@@ -19,8 +19,9 @@ pub struct Hands {
 }
 
 impl Hands {
-    pub fn down(&self, which: usize, most: f32) -> f32 {
-        self.scroll.iter().find(|s| s.0 == which).map_or(0.0, |s| s.1).clamp(0.0, most.max(0.0))
+    /// How far somebody scrolled a box, if he did.
+    fn down(&self, which: usize) -> Option<f32> {
+        self.scroll.iter().find(|s| s.0 == which).map(|s| s.1)
     }
 
     pub fn scroll_to(&mut self, which: usize, to: f32) {
@@ -89,7 +90,7 @@ pub struct Line<'a> {
     seen: f32,
     align: f32,
     /// For a box that scrolls: how high all in it is, and how high the part that one sees.
-    scroll: Option<[f32; 2]>,
+    scroll: Option<[f32; 3]>,
     /// What was worked out for a width, because a box asks several times.
     known: RefCell<Vec<(u32, u32, f32)>>,
 }
@@ -580,6 +581,12 @@ impl<'a> Space<'_, 'a> {
         l.inside.iter().zip(&wides).zip(&tall).map(place).collect()
     }
 
+    /// Whether this line of a list is the one that is chosen, or has it inside.
+    fn chosen(&self, l: &Line) -> bool {
+        let sets = l.hud.sets.as_ref().filter(|s| matches!(s.how, How::Pick(_)));
+        sets.is_some_and(|s| s.now(self.scene.values) == l.spot.1) || l.inside.iter().any(|l| self.chosen(l))
+    }
+
     /// Puts a line and all that is in it at the end of the list.
     fn place(&self, mut l: Line<'a>, at: [f32; 4], seen: Seen, out: &mut Vec<Line<'a>>) {
         let h = l.hud;
@@ -601,8 +608,10 @@ impl<'a> Space<'_, 'a> {
             inner[2] -= SCROLL * self.dot;
             places = self.arrange(&l, inner, true);
             let full = full(&places);
-            l.scroll = Some([full, inner[3]]);
-            let down = self.hands.down(l.spot.0, full - inner[3]);
+            // A list that nobody scrolled shows what is chosen in it, whoever chose that.
+            let chosen = || l.inside.iter().zip(&places).find(|i| self.chosen(i.0)).map(|i| i.1[1] + i.1[3] - inner[1] - inner[3]);
+            let down = self.hands.down(l.spot.0).or_else(chosen).unwrap_or(0.0).clamp(0.0, (full - inner[3]).max(0.0));
+            l.scroll = Some([full, inner[3], down]);
             places.iter_mut().for_each(|a| a[1] -= down);
             clip = [clip[0], clip[1].max(inner[1]), clip[2], clip[3].min(inner[1] + inner[3])];
         }
@@ -793,10 +802,10 @@ fn inside(l: &Line, x: f32, y: f32) -> bool {
     (left.max(c[0])..(left + wide).min(c[2])).contains(&x) && (top.max(c[1])..(top + high).min(c[3])).contains(&y)
 }
 
-/// The box at a pixel that scrolls, and how far it can.
-pub fn scrolls(all: &[Line], (x, y): (f32, f32)) -> Option<(usize, f32)> {
+/// The box at a pixel that scrolls, how far it can, and how far it is now.
+pub fn scrolls(all: &[Line], (x, y): (f32, f32)) -> Option<(usize, f32, f32)> {
     let l = all.iter().rev().filter(|l| inside(l, x, y)).find(|l| l.scroll.is_some())?;
-    l.scroll.map(|[full, seen]| (l.spot.0, (full - seen).max(0.0)))
+    l.scroll.map(|[full, seen, down]| (l.spot.0, (full - seen).max(0.0), down))
 }
 
 /// What the keys can reach: all that one can press in an open menu, each with its box.
@@ -840,13 +849,10 @@ pub fn next(all: &[(Spot, [f32; 4])], from: Spot, [right, down]: [f32; 2]) -> Op
 pub fn reveal(all: &[Line], spot: Spot, hands: &mut Hands) {
     let Some(i) = all.iter().position(|l| l.spot == spot) else { return };
     let Some(b) = all[..i].iter().rev().find(|b| b.scroll.is_some() && b.to > i) else { return };
-    let (Some([full, seen]), [_, top, _, high]) = (b.scroll, all[i].at) else { return };
+    let (Some([full, seen, now]), [_, top, _, high]) = (b.scroll, all[i].at) else { return };
     let clip = [all[i].clip[1], all[i].clip[3]];
-    let now = hands.down(b.spot.0, full - seen);
     let by = (top - clip[0]).min(0.0) + (top + high - clip[1]).max(0.0);
-    if by != 0.0 {
-        hands.scroll_to(b.spot.0, (now + by).clamp(0.0, (full - seen).max(0.0)));
-    }
+    hands.scroll_to(b.spot.0, (now + by).clamp(0.0, (full - seen).max(0.0)));
 }
 
 /// The color of a text as it is on the screen.
@@ -941,9 +947,8 @@ pub fn draw(scene: &Scene, all: &[Line], hands: &Hands, waits: bool, flat: &mut 
                 flat.frame(l.at, round, edge);
             }
         }
-        if let Some([full, high]) = l.scroll.filter(|s| s[0] > s[1]) {
+        if let Some([full, high, down]) = l.scroll.filter(|s| s[0] > s[1]) {
             let [px, py] = Space { scene, flat, hands, dot: d, upright: whole[2] < whole[3] }.pad(h);
-            let down = hands.down(l.spot.0, full - high);
             let (left, top) = (x + w - px - 2.5 * d, y + py);
             flat.round([left, top, 2.5 * d, high], 1.25 * d, [1.0, 1.0, 1.0, 0.08]);
             let part = (high * high / full).max(10.0 * d).min(high);

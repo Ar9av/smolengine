@@ -484,8 +484,9 @@ impl Live {
                 self.moment += 1;
                 self.drag.take_if(|d| d.0 == finger);
                 let (hit, box_) = self.on_screen(|scene, all| (hud::at(scene, all, size, at), hud::scrolls(all, at)));
-                if let Some((which, most)) = box_ {
-                    let start = self.hands[paused].down(which, most);
+                if let Some((which, most, start)) = box_ {
+                    // It stays there, also when something else is chosen in it now.
+                    self.hands[paused].scroll_to(which, start);
                     self.drag = Some((finger, Drag::Scroll { which, start, most, from: at.1, hit }));
                     return true;
                 }
@@ -552,11 +553,11 @@ impl Live {
     /// A wheel turned at a pixel, by so many lines. True when something scrolled there.
     pub fn wheel(&mut self, lines: f32, at: (f32, f32), size: (u32, u32)) -> bool {
         self.size = size;
-        let Some((which, most)) = self.on_screen(|_, all| hud::scrolls(all, at)).filter(|_| lines.is_finite()) else {
+        let Some((which, most, down)) = self.on_screen(|_, all| hud::scrolls(all, at)).filter(|_| lines.is_finite()) else {
             return false;
         };
         let hands = &mut self.hands[usize::from(self.paused)];
-        hands.scroll_to(which, (hands.down(which, most) + lines * 12.0 * size.0.min(size.1) as f32 / 270.0).clamp(0.0, most));
+        hands.scroll_to(which, (down + lines * 12.0 * size.0.min(size.1) as f32 / 270.0).clamp(0.0, most));
         self.moment += 1;
         true
     }
@@ -1194,10 +1195,13 @@ mod tests {
         (0..70).for_each(|_| drop(l.advance(TICK)));
         l.key("Down", false);
         let now = values(&l)[4].parse::<u32>().unwrap();
-        let (at, list) = l.on_screen(|_, all| {
-            (all.iter().find(|l| l.spot == (5, now)).unwrap().at, all.iter().find(|l| l.spot.0 == 4).unwrap().at)
-        });
-        assert!(now >= 7 && at[1] >= list[1] - 0.5 && at[1] < list[1] + list[3], "{at:?} {list:?}");
+        let shown = |l: &Live| {
+            let (at, list) = l.on_screen(|_, all| {
+                (all.iter().find(|l| l.spot == (5, now)).unwrap().at, all.iter().find(|l| l.spot.0 == 4).unwrap().at)
+            });
+            at[1] >= list[1] - 0.5 && at[1] + at[3] <= list[1] + list[3] + 0.5
+        };
+        assert!(now >= 7 && shown(&l));
 
         // With a finger: the slider, back in the choice, and a list that moves without choosing anything.
         let (x, y) = middle(&l, (1, 0));
@@ -1207,7 +1211,11 @@ mod tests {
         l.finger(1, Touch::Up, (0.0, 0.0), SIZE);
         assert_eq!(values(&l)[1], "1");
         assert!(!l.finger(1, Touch::Move, (x, y), SIZE) || l.drag.is_none());
+        // What is chosen is in view too if nobody scrolled, as when a rule or a play chose it.
         l.hands[0].scroll.clear();
+        assert!(shown(&l));
+        l.hands[0].scroll_to(4, 0.0);
+        assert!(!shown(&l));
         let (x, y) = middle(&l, (5, 1));
         let before = values(&l)[4].clone();
         l.finger(1, Touch::Down, (x, y), SIZE);

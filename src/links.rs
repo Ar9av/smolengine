@@ -114,16 +114,23 @@ struct Walker {
 impl World {
     /// All links of the things in the level, where they are now.
     pub(crate) fn links(&self, game: &Game) -> Vec<Over> {
-        let kinds = game.kinds.iter().enumerate().filter(|k| !k.1.ways.links.is_empty());
-        let all = kinds.flat_map(|(n, k)| self.alive(n).flat_map(move |i| k.ways.links.iter().map(move |l| (i, l))));
-        let there = |(i, l): (usize, &Link)| {
-            let pose = self.things[i].pose();
-            let [from, to] = [l.from, l.to].map(|p| (pose * Vector::from(p)).into());
-            let way = Over { on: self.things[i].id, by: l.by, from, to };
-            let back = l.both.then(|| Over { from: to, to: from, ..way.clone() });
-            [Some(way), back].into_iter().flatten()
-        };
-        all.flat_map(there).take(MOST_ASKED).collect()
+        let mut out = Vec::new();
+        for (n, k) in game.kinds.iter().enumerate().filter(|k| !k.1.ways.links.is_empty()) {
+            for t in self.alive(n).map(|i| &self.things[i]) {
+                for l in &k.ways.links {
+                    let [from, to] = [l.from, l.to].map(|p| (t.pose() * Vector::from(p)).into());
+                    let way = Over { on: t.id, by: l.by, from, to };
+                    if l.both {
+                        out.push(Over { from: to, to: from, ..way });
+                    }
+                    out.push(way);
+                }
+                if out.len() >= MOST_ASKED {
+                    return out;
+                }
+            }
+        }
+        out
     }
 
     /// Whether ways lead through a thing.
