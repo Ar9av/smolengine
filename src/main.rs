@@ -4,7 +4,6 @@ use smolengine::describe::describe;
 use smolengine::feel::feel;
 use smolengine::find::{Search, find};
 use smolengine::net;
-use smolengine::pack;
 use smolengine::run::{Play, Report, check_game, play};
 use smolengine::vary;
 use smolengine::why::{cost, why};
@@ -14,6 +13,7 @@ use smolengine::{
     live::Live,
     window::{self, Load},
 };
+use smolengine::{pack, packed};
 #[cfg(not(target_env = "musl"))]
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -651,16 +651,16 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
 fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
     match args.first().map(String::as_str) {
         Some("guide") => {
-            let page = match args.get(1).map(String::as_str) {
-                None => include_str!("../GUIDE.md"),
-                Some("look") => include_str!("../guide/look.md"),
-                Some("move") => include_str!("../guide/move.md"),
-                Some("feel") => include_str!("../guide/feel.md"),
-                Some("world") => include_str!("../guide/world.md"),
-                Some("physics") => include_str!("../guide/physics.md"),
+            let page: &[u8] = match args.get(1).map(String::as_str) {
+                None => packed!("GUIDE.md"),
+                Some("look") => packed!("look.md"),
+                Some("move") => packed!("move.md"),
+                Some("feel") => packed!("feel.md"),
+                Some("world") => packed!("world.md"),
+                Some("physics") => packed!("physics.md"),
                 Some(topic) => return Err(vec![unknown("topic", topic, ["feel", "look", "move", "physics", "world"])]),
             };
-            out.say(page.trim_end());
+            out.say(pack::text(page).trim_end());
             Ok(true)
         }
         Some("check") if args.len() == 2 => {

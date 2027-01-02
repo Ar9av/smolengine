@@ -32,6 +32,20 @@ pub fn unpack(mut bytes: &[u8]) -> Result<Files, String> {
     Err("this is not a whole game; a part of the link may be missing".into())
 }
 
+/// A text that build.rs has packed, as `text` takes it.
+#[macro_export]
+macro_rules! packed {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("OUT_DIR"), "/", $name))
+    };
+}
+
+/// What `packed!` holds, as it was written.
+#[cfg(not(target_family = "wasm"))]
+pub fn text(packed: &[u8]) -> String {
+    String::from_utf8(miniz_oxide::inflate::decompress_to_vec(packed).unwrap()).unwrap()
+}
+
 /// The first letter of what a link carries. A page that finds another one knows that it is too old or too new.
 #[cfg(not(target_family = "wasm"))]
 const FORM: char = '1';

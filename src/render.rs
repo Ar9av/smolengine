@@ -288,7 +288,7 @@ impl Renderer {
     pub fn new(device: Device, queue: Queue, screen: TextureFormat, game: &Game) -> Self {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: None,
-            source: ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            source: ShaderSource::Wgsl(crate::pack::text(crate::packed!("shader.wgsl")).into()),
         });
         let corner = VertexBufferLayout {
             array_stride: 64,
