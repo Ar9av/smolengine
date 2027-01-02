@@ -673,8 +673,9 @@ impl World {
     /// Puts as many of another kind as fit into a thing in its place.
     pub fn shatter(&mut self, game: &Game, shapes: &Shapes, i: usize, into: usize) -> Result<Vec<usize>, String> {
         let (k, chip) = (&game.kinds[self.things[i].kind], &game.kinds[into]);
-        let size = |kind: usize| shapes[kind].as_ref().map(|s| s.compute_local_aabb());
-        let (Some(whole), Some(part), true) = (size(self.things[i].kind), size(into), chip.body == Body::Dynamic) else {
+        let size = |shape: Option<&SharedShape>| shape.map(|s| s.compute_local_aabb());
+        let sizes = (size(self.things[i].solid(shapes)), size(shapes[into].as_ref()));
+        let (Some(whole), Some(part), true) = (sizes.0, sizes.1, chip.body == Body::Dynamic) else {
             return Err(format!("{} cannot break into {}: both need a shape, and {1} the body \"dynamic\"", k.name, chip.name));
         };
         let room = [0, 1, 2].map(|a| whole.extents()[a] / part.extents()[a].max(1e-3));

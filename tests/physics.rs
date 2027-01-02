@@ -828,4 +828,11 @@ fn hard_blows_blasts_and_rules_break_things() {
     run(&s, "", 3);
     let now = pieces(&s, "vase").len();
     assert!((200..=300).contains(&now), "{now}");
+    // A piece has room for as many others as it is big, and not as the whole wall was.
+    let kinds = format!(r#"{BREAKS}, "chip": {{ "shape": "box .2 .2 .2", "body": "dynamic" }}"#);
+    let rules = "fn wall_tick(g, me) { g.n = shatter(shatter(me)[0], \"chip\").len(); }";
+    let s = sim(&kinds, r#"{ "kind": "wall", "at": [0, 1.5, 0] }"#, rules);
+    run(&s, "", 1);
+    let chips = s.world().things.iter().filter(|t| t.alive && s.shared.game.kinds[t.kind].name == "chip").count();
+    assert!((1..30).contains(&chips), "{chips}");
 }
