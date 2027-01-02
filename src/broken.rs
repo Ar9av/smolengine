@@ -128,7 +128,7 @@ fn clip(all: &mut Triangles, [x, y, z, far]: [f32; 4]) {
     // By the place of each end.
     let mut known = BTreeMap::<u64, usize>::new();
     for (i, v) in edges.iter().enumerate().flat_map(|(i, e)| e.iter().map(move |v| (i, v))) {
-        let other = *known.entry(sim::hash(bytemuck::bytes_of(&v.at))).or_insert(i);
+        let other = *known.entry(sim::hash(&v.at.map(f32::to_le_bytes).concat())).or_insert(i);
         let (a, b) = (first(&mut groups, i), first(&mut groups, other));
         groups[a.max(b)] = a.min(b);
     }
@@ -319,7 +319,8 @@ impl Piece {
 impl Thing {
     /// What others touch of it, if that is the same all the time.
     pub(crate) fn solid<'a>(&'a self, shapes: &'a Shapes) -> Option<&'a SharedShape> {
-        self.part.as_ref().map(|p| &p.piece.shape).or(shapes[self.kind].as_ref())
+        let low = || self.mood.as_ref()?.low.as_ref().map(|l| &l.0);
+        self.part.as_ref().map(|p| &p.piece.shape).or_else(low).or(shapes[self.kind].as_ref())
     }
 
     pub(crate) fn held(&self) -> bool {

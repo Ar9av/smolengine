@@ -213,7 +213,7 @@ fn following(game: &Game, w: &World, player: usize, look: Option<[f32; 2]>) -> (
                 return (free(eye), head + turn * Vec3::Z * far * 0.2);
             }
             View::Eyes => {
-                let eye = at + seen_from(game.look.camera.unwrap_or([0.0, 0.6, 0.0]));
+                let eye = at - Vec3::Y * t.sunk() + seen_from(game.look.camera.unwrap_or([0.0, 0.6, 0.0]));
                 return (eye, eye + turn * Vec3::Z * 10.0);
             }
         }

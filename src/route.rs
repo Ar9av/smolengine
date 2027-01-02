@@ -194,7 +194,7 @@ impl World {
     fn find_way(&self, game: &Game, shapes: &Shapes, i: usize, goal: [f32; 3]) -> (Way, usize) {
         let t = &self.things[i];
         let none = |found: bool| Way { made: self.tick, points: Vec::new(), found, to: None };
-        let Some(shape) = t.solid(shapes) else { return (none(true), 0) };
+        let Some(shape) = self.body_of(shapes, i) else { return (none(true), 0) };
         let area = shape.compute_aabb(&t.pose());
         let half = area.half_extents();
         let wide = half.x.min(half.z).max(0.05);

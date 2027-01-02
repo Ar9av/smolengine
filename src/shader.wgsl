@@ -1105,6 +1105,12 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
   var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare || blades || leaves), uv, blur);
   if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
   if (is_land && land.worn != 0.0) { look = mix(look, pattern(9.0, in.world.xz, blur), min(abs(land.worn) * 1.5, 1.0)); }
+  // How much higher the next pixel is, to the right and below. The graphics card itself only knows this for two by two pixels, and
+  // joints would get dotted edges from that.
+  var next = vec2f(0.0);
+  let exact = g.look.x > 0.5 && look.y != 0.0 && !bare && !bark && !hills && !is_land && !blades && !leaves;
+  if (exact) { next = vec2f(pattern(in.surface.z, uv + dpdx(uv), blur).y, pattern(in.surface.z, uv + dpdy(uv), blur).y) - look.y; }
+  let drawn = select(0.0, look.y, exact);
   let to_eye = g.eye.xyz - in.world;
   let v = normalize(to_eye);
   if (leaves) {
@@ -1149,7 +1155,7 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
     let up = (rx * du.y + ry * dv.y) * sign(size);
     plain = normalize(plain + 0.8 * (out.x * right / max(length(right), 1e-20) + out.y * up / max(length(up), 1e-20)));
   }
-  let slope = (rx * dpdx(look.y) + ry * dpdy(look.y)) * select(sign(size), 0.0, seam);
+  let slope = (rx * (dpdx(look.y - drawn) + next.x) + ry * (dpdy(look.y - drawn) + next.y)) * select(sign(size), 0.0, seam);
   var n = normalize(max(abs(size), 1e-9) * plain - slope);
 
   var metal = in.surface.x - 2.0 * floor(in.surface.x * 0.5);

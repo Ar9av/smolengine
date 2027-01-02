@@ -100,6 +100,7 @@ pub mod soft;
 pub mod sow;
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod speaker;
+pub mod stance;
 pub mod text;
 pub mod texture;
 pub mod things;

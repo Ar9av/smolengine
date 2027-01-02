@@ -82,7 +82,7 @@ impl World {
         // Things look toward +z, so what is behind them is the other way.
         let seen_from = |p: [f32; 3]| Vector::from(p) * Vector::new(-1.0, 1.0, -1.0);
         if game.look.view == View::Eyes {
-            return at + way([look[0], 0.0]) * seen_from(game.look.camera.unwrap_or([0.0, 0.6, 0.0]));
+            return at - Vector::Y * t.sunk() + way([look[0], 0.0]) * seen_from(game.look.camera.unwrap_or([0.0, 0.6, 0.0]));
         }
         let from = game.look.camera.unwrap_or([0.0, 3.5, 9.0]);
         let head = at + Vector::Y * Vector::from(from).length() * 0.12;

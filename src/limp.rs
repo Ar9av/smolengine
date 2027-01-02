@@ -106,6 +106,7 @@ impl World {
             return Ok(self.things[i].limp);
         }
         let id = self.things[i].id;
+        self.things[i].climb = None;
         if !falls {
             let high = shape.compute_local_aabb().extents().y;
             return Ok(!self.get_up(i, high, k.layer));

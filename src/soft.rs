@@ -346,7 +346,7 @@ impl World {
             return self.limbs_of(i);
         }
         if t.soft.is_none() {
-            return Some((t.pose(), t.solid(shapes)?.clone()));
+            return Some((t.pose(), self.body_of(shapes, i)?.clone()));
         }
         let s = self.soft(i)?;
         let c = self.physics.0.colliders.get(s.collision_mesh()?.collider())?;
