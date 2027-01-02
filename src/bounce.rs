@@ -11,7 +11,7 @@ use rapier3d::math::Rotation;
 use rapier3d::parry::bounding_volume::Aabb;
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
 use rapier3d::parry::query::Ray;
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::f32::consts::PI;
 
 /// Points in a level, and the ways that each of them looks. The time to start a game grows with both.
@@ -280,9 +280,9 @@ fn places(game: &Game, shapes: &Shapes, level: usize) -> (Vec3, f32, [usize; 3])
     let hills = game.levels[level].1.iter().any(|p| game.kinds[p.kind].land.is_some());
     for p in all().filter(|p| !hills || (Vec3::from(p.at) - first).length() < AROUND) {
         let (at, half) = (Vec3::from(p.at), shapes.half[p.kind]);
-        // Turned in any way, it fits into this.
-        let across = half.x.hypot(half.z);
-        let half = Vec3::new(across, half.y, across).min(Vec3::splat(WIDE));
+        let (sin, cos) = p.turn.to_radians().sin_cos();
+        let (x, z) = (half.x * cos.abs() + half.z * sin.abs(), half.x * sin.abs() + half.z * cos.abs());
+        let half = Vec3::new(x, half.y, z).min(Vec3::splat(WIDE));
         (low, high) = (low.min(at - half), high.max(at + half));
     }
     if low.x > high.x {
@@ -291,7 +291,7 @@ fn places(game: &Game, shapes: &Shapes, level: usize) -> (Vec3, f32, [usize; 3])
     // Above the highest thing there is light to see too.
     (low, high) = (low - 0.5, high + 1.5);
     let wide = high - low;
-    let mut step = (wide.x * wide.y * wide.z / POINTS as f32).cbrt().max(0.5);
+    let mut step = (wide.x * wide.y * wide.z / POINTS as f32).cbrt().max(0.4);
     loop {
         let points = (wide / step).ceil().to_array().map(|n| n as usize + 1);
         let [x, y, z] = points;
@@ -412,9 +412,9 @@ fn sources(room: &mut Room) -> Vec<Source> {
         }
     }
     let far = |s: &Source| (s.at - first).length_squared();
-    all.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    all.sort_unstable_by(|a, b| far(a).total_cmp(&far(b)).then(a.of.cmp(&b.of)));
     all.truncate(SOURCES);
-    let mut known = HashMap::new();
+    let mut known = Known::new();
     for t in &mut room.all {
         let p = &things[t.of as usize];
         let paint = p.paint.unwrap_or(game.kinds[p.kind].paint);
@@ -425,20 +425,23 @@ fn sources(room: &mut Room) -> Vec<Source> {
         if glow <= 0.0 && !follows && !shines {
             continue;
         }
-        let n = *known.entry((t.of, follows)).or_insert(all.len());
-        if n == all.len() {
+        let key = [t.of as i32, i32::from(follows), 0, 0];
+        if let Entry::Vacant(free) = known.entry(key) {
             // Here `way` is how bright it was, and `beam` says that rules can change it.
             let (way, beam) = (Vec3::from(linear(paint.color)) * paint.looks[0], f32::from(u8::from(follows)));
             if all.len() >= SOURCES * 2 {
-                known.remove(&(t.of, follows));
                 continue;
             }
+            free.insert(all.len());
             all.push(Source { of: t.of, at: p.at.into(), way, beam, reach: 0.0, now, used, here: 0.0 });
         }
-        t.by = n as u16;
+        t.by = known[&key] as u16;
     }
     all
 }
+
+/// Which number something got.
+type Known = HashMap<[i32; 4], usize>;
 
 /// A side of something that glows, as one spot.
 #[derive(Default)]
@@ -453,25 +456,28 @@ struct Spot {
 /// Small sides that glow. The others are left to the rays.
 fn spots(room: &mut Room, sources: &[Source]) -> Vec<Spot> {
     let lamps: Vec<u32> = sources.iter().filter(|s| s.reach > 0.0).map(|s| s.of).collect();
-    let mut all: HashMap<(u16, usize), Spot> = HashMap::new();
+    let (mut all, mut known) = (Vec::<Spot>::new(), Known::new());
     let facing = |n: Vec3| (0..6).max_by(|a, b| SIDES[*a].dot(n).total_cmp(&SIDES[*b].dot(n))).unwrap_or(0);
     // A lamp gives its light as a lamp already.
     let counts = |t: &Triangle| t.by != NONE && !lamps.contains(&t.of);
     for t in room.all.iter().filter(|t| counts(t)) {
         let (area, at) = (t.sides[0].cross(t.sides[1]).length() / 2.0, t.corner + (t.sides[0] + t.sides[1]) / 3.0);
-        let s = all.entry((t.by, facing(t.normal))).or_default();
+        let i = *known.entry([t.by.into(), facing(t.normal) as i32, 0, 0]).or_insert(all.len());
+        if i == all.len() {
+            all.push(Spot::default());
+        }
+        let s = &mut all[i];
         (s.by, s.at, s.area, s.normal) = (t.by, s.at + at * area, s.area + area, s.normal + t.normal * area);
         s.color += surface(room.game, room.shapes, room.level, t, at).glow * area;
     }
     for t in room.all.iter_mut().filter(|t| counts(t)) {
-        t.wide = all[&(t.by, facing(t.normal))].area >= SMALL;
+        t.wide = all[known[&[t.by.into(), facing(t.normal) as i32, 0, 0]]].area >= SMALL;
     }
-    let small = all.into_iter().filter(|(_, s)| s.area > 1e-6 && s.area < SMALL);
-    let mut small: Vec<_> = small
-        .map(|(key, s)| (key, Spot { at: s.at / s.area, color: s.color / s.area, normal: s.normal.normalize_or_zero(), ..s }))
-        .collect();
-    small.sort_by_key(|s| s.0);
-    small.into_iter().map(|s| s.1).collect()
+    all.retain(|s| s.area > 1e-6 && s.area < SMALL);
+    for s in &mut all {
+        (s.at, s.color, s.normal) = (s.at / s.area, s.color / s.area, s.normal.normalize_or_zero());
+    }
+    all
 }
 
 /// More light of one source.
@@ -510,7 +516,7 @@ impl Bounce {
 
         // What each way meets, and how far away.
         let count = points.iter().product::<usize>();
-        let (mut patches, mut known) = (Vec::<Patch>::new(), HashMap::<(u32, [i32; 3]), u32>::new());
+        let (mut patches, mut known) = (Vec::<Patch>::new(), Known::new());
         let mut met: Vec<Option<(u32, f32)>> = Vec::with_capacity(count * WAYS);
         let mut buried = vec![false; count];
         for (i, buried) in buried.iter_mut().enumerate() {
@@ -520,8 +526,8 @@ impl Bounce {
                     let t = &room.all[hit as usize];
                     inside += usize::from(t.normal.dot(way) > 0.0);
                     let place = at(i) + way * far + t.normal * 0.01;
-                    let cell = (place / step * 2.0).floor().to_array().map(|n| n as i32);
-                    let patch = known.entry((hit, cell)).or_insert_with(|| {
+                    let [x, y, z] = (place / step * 2.0).floor().to_array().map(|n| n as i32);
+                    let patch = *known.entry([hit as i32, x, y, z]).or_insert_with(|| {
                         let s = surface(game, shapes, level, t, place);
                         let mut lamps: Vec<_> =
                             room.lamps(&sources, place, t.normal, false).map(|(l, much)| (l, s.color * much)).collect();
@@ -535,9 +541,9 @@ impl Bounce {
                             smooth: s.smooth,
                             lamps,
                         });
-                        patches.len() as u32 - 1
+                        patches.len() - 1
                     });
-                    (*patch, far)
+                    (patch as u32, far)
                 }));
             }
             // Who sees things from inside is in one of them. Who has the ground above and nothing below is under the world.
@@ -598,7 +604,7 @@ impl Bounce {
                 straight[i].iter().for_each(|(l, more)| add(&mut lamps, *l, |s| more[s]));
                 // The brightest are enough.
                 let bright = |l: &(u16, Given)| l.1.iter().fold(Vec3::ZERO, |a, b| a.max(*b)).max_element();
-                lamps.sort_by(|a, b| bright(b).total_cmp(&bright(a)).then(a.0.cmp(&b.0)));
+                lamps.sort_unstable_by(|a, b| bright(b).total_cmp(&bright(a)).then(a.0.cmp(&b.0)));
                 let least = lamps.first().map_or(0.0, |l| bright(l) * 0.01);
                 lamps.truncate(EACH);
                 lamps.retain(|l| bright(l) > least);

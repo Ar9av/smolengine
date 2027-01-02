@@ -2,6 +2,7 @@
 //! texts and files go in through `room`, and everything that comes out is an address and a length.
 #![cfg(target_family = "wasm")]
 
+use smolengine::bounce::Mirror;
 use smolengine::link::{DELAY, Link, NOW, Wire, version};
 use smolengine::live::Live;
 use smolengine::picture::{Extra, Globals, Picture, Shapes, button_at};
@@ -245,8 +246,8 @@ pub extern "C" fn bounces() -> *const usize {
     list(with(|p| {
         let Some(b) = p.shapes.bounce.as_mut() else { return vec![0] };
         let places = b.mirrors.len();
-        let new = b.mirrors.iter_mut().enumerate().filter(|m| std::mem::take(&mut m.1.new));
-        let new: Vec<_> = new.flat_map(|(i, m)| [i, at(&m.texels)[0]]).collect();
+        let take = |(i, m): (usize, &mut Mirror)| std::mem::take(&mut m.new).then(|| [i, at(&m.texels)[0]]);
+        let new: Vec<_> = b.mirrors.iter_mut().enumerate().filter_map(take).flatten().collect();
         [&[b.level + 1][..], &b.points, &[at(&b.texels)[0], b.version as usize, places], &new].concat()
     }))
 }
