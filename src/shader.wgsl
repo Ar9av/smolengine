@@ -996,6 +996,8 @@ fn pictured(which: i32, at: vec3f, way: vec3f, rough: f32) -> vec3f {
   var to = way;
   for (var i = 0; i < 4; i++) {
     let far = textureSampleLevel(rooms, tile_sampler, turned(to, 1.0), which, 1.0).a;
+    // The sky is the same from everywhere.
+    if (far > 500.0) { break; }
     to = apart + way * (sqrt(max(b * b - c + far * far, 0.0)) - b);
   }
   let blur = log2(1.0 + rough * rough * 90.0);

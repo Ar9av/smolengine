@@ -54,7 +54,8 @@ For a scene that looks close to real, `"style": "real"` in `look` gives a sky wi
 - By night it is darker than the toy style: `sunlight` around `#5a6fb0`. A `sky` as dark as `#0c1228` has stars.
 - Sunlight comes back from everything that never moves (`fixed`, `none`, and wide triggers such as water) in its color: a red wall makes its shadow side and the floor beside it red. So paint walls and floors in the colors that the room should have.
 - A closed room is dark, as it should be: give it a lamp (`light`), or leave a side open. Walls thinner than 0.5 can let a little light through.
-- `rough` below 0.3 mirrors what is on the screen: water, tiles, metal. What is outside of the picture is mirrored only as a soft color.
+- Light bounces off all that never moves (`fixed`, and hills), in the color that one sees there, with `layers`, `material` and `texture`. So a red wall tints the white one opposite, and one lamp lights a whole room, also above its shade. The sun does this, and every `light` and `glow` whose body is `fixed`, `none`, `trigger` or `moving`. Rules may dim it, flicker it, change its color, switch it off or remove it: what bounces follows at once. Only while it is away from where it stood at the start of the level does it light just what it shines on, like a lamp that somebody carries.
+- `rough` below 0.3 mirrors: water, tiles, metal, a polished floor. What is on the screen is mirrored as it is. The rest comes from up to 8 pictures of the level from its start, without what moves, made near what mirrors: a few large mirrors look better than many small ones. Nothing to do for it.
 - With `fog` and a low sun, light falls in stripes between trees and walls, best seen toward the sun.
 - It ends like a film: a wide halo around what glows, darker corners, cool shadows and warm light. So choose colors without that, and judge them in a film.
 - Textures (below) on what is close to the camera. They do more than anything else.
@@ -99,7 +100,7 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 | Setting | Values | What it does |
 |---|---|---|
 | `color` | `"#ff8a3d"` | gray without it |
-| `glow` | 0 to 100, default 0 | shines by itself with a halo; 1 is a lit window, 3 a lamp. It does not light other things |
+| `glow` | 0 to 100, default 0 | shines by itself with a halo; 1 is a lit window, 3 a lamp. In the style `real` it also lights what is near, where it is large or bright. Elsewhere, and for a clear pool of light, add `light` |
 | `light` | 0 to 100, default 0 | lights things up to this far away, in its color. 200 in view can shine at once. From the 160th on, counted from what the camera follows, they get fainter, so none comes or goes at once. Each costs time only where it reaches, so give many lamps a short reach, 4 to 12. With `"shadows": true` beside it, everything that is not see-through throws shadows in its light: for the 4 nearest such lamps, as it costs time. Hills throw none |
 | `beam` | 1 to 170 degrees | beside `light`: it shines only where the thing looks, which is toward +z and turns with it, in a cone this wide with a soft edge: car 45, stage 30, torch 35. The light comes from the first of the `parts` that glows, and `turn` in that part points it elsewhere: `[90, 0, 0]` is down. Each of its `copies`, up to 8, is a lamp of its own. In the style `real` with `fog` one sees the cone in the air |
 | `bright` | 0 to 20, default 1 | how strong that light is |
@@ -109,7 +110,7 @@ Rules change it: `look("sky", "#ffb070", 3)` takes 3 seconds, `look("fog", 30)` 
 | `pattern` | `bricks`, `cobbles`, `planks`, `tiles`, `shingles`, `grass`, `water`, `grain`, `cracks`, `leaves`, `checks`, `stripes` | drawn on the shape, in the same size on small and large things. Water moves. `tiles` lie on floors, `shingles` on roofs. `grain` is for snow, ice, sand and stone; `cracks` for what is about to break. `leaves` make rocks, cones and spheres into clipped hedges and bushes, ragged and moved by the wind; for trees take the plants below. In the style `real`, `bricks`, `cobbles`, `planks`, `tiles` and `shingles` have relief: each block leans a little, with worn edges and dull joints. Light from the side shows it best: a low `sun`, or a lamp near the wall |
 | `texture` | `"assets/wood.png"` | a picture instead of a pattern, see below |
 | `rough` | 0 to 1, default 0.7 | 0.1 is polished, 1 is chalk |
-| `metal` | 0 to 1, default 0 | mirrors the sky in its own color |
+| `metal` | 0 to 1, default 0 | mirrors the sky in its own color, and in the style `real` what is around it |
 | `layers` | a list | moss, snow, rust or sand over all of that, see below |
 | `material` | a name | a look of your own that many kinds share, see below |
 
