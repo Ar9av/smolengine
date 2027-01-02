@@ -187,12 +187,12 @@ fn a_second_hand_that_does_not_get_there_is_reported() {
         let r = smolengine::run::play(&game, &play).unwrap();
         (r.notes.join("\n"), r.end)
     };
-    // Both arms ahead, and a place beside the right hand, where the left one is.
+    // The right arm holds the pipe before the chest, where the left hand gets to it above the fist.
     let (moves, rules) = (
-        r#""hold": { "turns": { "left arm": [-80, 0, 0], "right arm": [-80, 0, 0] } }"#,
+        r#""hold": { "turns": { "left arm": [-60, 0, 0], "right arm": [-60, 50, 0] } }"#,
         "fn walker_start(g, me) { act(me, \"hold\"); }",
     );
-    let (near, far) = (note("[0.4, 0, 0]", moves, rules), note("[0, 1.6, 0]", moves, rules));
+    let (near, far) = (note("[0, 0.3, 0]", moves, rules), note("[0, 1.6, 0]", moves, rules));
     assert!(!near.0.contains("other hand") && !near.1.contains("other hand"), "{near:?}");
     assert!(far.0.contains("the other hand of walker does not get to \"second\" of pipe, up to "), "{far:?}");
     assert!(far.1.contains("its other hand does not reach pipe"), "{far:?}");

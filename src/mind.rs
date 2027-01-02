@@ -226,10 +226,16 @@ impl World {
             let (Some(s), at) = (&mind.senses, mind.at[0]) else { continue };
             // In the first tick the physics engine knows no walls yet.
             if (self.tick + t.id).is_multiple_of(LOOKS) && self.tick != self.entered && s.sight > 0.0 {
-                let far = |n: &usize| self.distance(i, *n);
-                let mut all: Vec<usize> = s.of.iter().flat_map(|k| self.alive(*k)).filter(|n| *n != i && far(n) <= s.sight).collect();
-                crate::sort::sort_by(&mut all, |a, b| far(a).total_cmp(&far(b)));
-                let seen = all.into_iter().take(MOST_LOOKED).find(|n| self.sees(game, shapes, i, *n, s.angle));
+                // The nearest ones, without sorting all: a level can have thousands who look at each other.
+                let mut all: Vec<(f32, usize)> = Vec::new();
+                for n in s.of.iter().flat_map(|k| self.alive(*k)).filter(|n| *n != i) {
+                    let far = self.distance(i, n);
+                    if far <= s.sight && (all.len() < MOST_LOOKED || all[MOST_LOOKED - 1].0 > far) {
+                        all.truncate(MOST_LOOKED - 1);
+                        all.insert(all.partition_point(|a| a.0 <= far), (far, n));
+                    }
+                }
+                let seen = all.into_iter().map(|a| a.1).find(|n| self.sees(game, shapes, i, *n, s.angle));
                 seen.into_iter().for_each(|n| self.notice(game, i, n, "sight"));
             }
             let known = match self.things[i].fields.get(at) {

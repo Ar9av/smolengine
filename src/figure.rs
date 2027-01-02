@@ -1171,7 +1171,7 @@ impl Figure {
             let share = awake * (1.0 - m.hands[*side].share) * m.strength(*side);
             self.reach(&mut at, *side, goal, share);
             let far = self.rig.arms[*side].map_or(0.0, |a| place(&at[a[2]]).distance(goal) * self.scale);
-            if share > 0.9 && far > 0.1 {
+            if share > 0.9 && far > 0.05 {
                 misses.push((self.carried[*item], far));
             }
         }

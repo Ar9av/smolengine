@@ -13,6 +13,7 @@ use crate::route::Way;
 use crate::rules::{HIT, LEAVE, Rules, Shared};
 use crate::sow::Grown;
 use crate::mind::Thought;
+use crate::soft::{AVOIDS, PARTS};
 use crate::stance::{Climb, Mood};
 use crate::things::Things;
 use crate::timeline::Run;
@@ -688,8 +689,8 @@ impl World {
             Body::Dynamic => Some(RigidBodyBuilder::dynamic().gravity_scale(k.gravity)),
         };
         if let (Some(b), Some(shape)) = (builder, t.solid(shapes)) {
-            let mut collider =
-                ColliderBuilder::new(shape.clone()).restitution(k.bounce).friction(k.friction).user_data(u128::from(id));
+            let user = u128::from(id) | if k.ways.avoids { AVOIDS } else { 0 };
+            let mut collider = ColliderBuilder::new(shape.clone()).restitution(k.bounce).friction(k.friction).user_data(user);
             collider = collider.collision_groups(k.layer);
             if let Some(mass) = k.mass {
                 collider = collider.mass(mass);
@@ -1151,20 +1152,13 @@ impl World {
         let waits = |n: usize| before(self, n).is_some_and(|at| at == self.things[n].at);
         let mut ride: Vector = ride.filter(|n| !waits(*n)).map_or(Vector::ZERO, |n| self.things[n].vel.into());
         let Some(shape) = self.body_of(shapes, i).cloned() else { return };
-        // Those who go around each other are never in each other's way.
-        let avoids = |t: &Thing| game.kinds[t.kind].ways.avoids;
-        let soft: Vec<u32> = if avoids(&self.things[i]) {
-            let near = |t: &&Thing| avoids(t) && Vector::from(t.at).distance(self.things[i].at.into()) < 10.0;
-            self.things.awake().map(|n| &self.things[n]).filter(near).map(|t| t.id).collect()
-        } else {
-            Vec::new()
-        };
+        let through = PARTS | if game.kinds[self.things[i].kind].ways.avoids { AVOIDS } else { 0 };
         let (shape, t) = (&shape, &mut self.things[i]);
         let (Some(body), speed) = (t.body, t.vel) else { return };
         // The others must meet it where it is now, not where it was in the last tick.
         self.physics.place(body, t.pose());
         let physics = &self.physics.0;
-        let solid = |_: ColliderHandle, c: &Collider| c.user_data & crate::soft::PARTS == 0 && !soft.contains(&(c.user_data as u32));
+        let solid = |_: ColliderHandle, c: &Collider| c.user_data & through == 0;
         let filter = QueryFilter::default().exclude_rigid_body(body).predicate(&solid).groups(game.kinds[t.kind].layer);
         let space = Space { physics, filter, shape: &**shape };
         let (was_grounded, tick) = (t.grounded, self.tick);

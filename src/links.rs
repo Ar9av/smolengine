@@ -215,8 +215,12 @@ impl World {
             let (at, vel) = ([t.at[0], t.at[2]], [t.vel[0], t.vel[2]]);
             Some(Walker { i, at, vel, low: area.mins.y, top: area.maxs.y, wide: half.x.max(half.z) })
         };
-        // ponytail: everybody asks everybody, which 500 walkers can afford. Sort them by place for more.
         let all: Vec<Walker> = self.things.awake().filter_map(walker).collect();
+        // From left to right, so that nobody has to look at all others.
+        let mut row: Vec<usize> = (0..all.len()).collect();
+        crate::sort::sort_by(&mut row, |a, b| all[*a].at[0].total_cmp(&all[*b].at[0]));
+        let most = |of: &dyn Fn(&Walker) -> f32| all.iter().map(of).fold(0.0, f32::max);
+        let (widest, fastest) = (most(&|w| w.wide), most(&|w| libm::hypotf(w.vel[0], w.vel[1])));
         let mut new = Vec::new();
         for me in &all {
             let t = &self.things[me.i];
@@ -225,14 +229,16 @@ impl World {
                 continue;
             }
             let mut near: Vec<(f32, &Walker)> = Vec::new();
-            for other in all.iter().filter(|o| o.i != me.i && o.low < me.top && o.top > me.low) {
+            let most = (speed + fastest) * AHEAD + me.wide + widest + 0.1;
+            let [from, to] = [-most, most].map(|by| row.partition_point(|n| all[*n].at[0] < me.at[0] + by));
+            for other in row[from..to].iter().map(|n| &all[*n]).filter(|o| o.i != me.i && o.low < me.top && o.top > me.low) {
                 let far = libm::hypotf(other.at[0] - me.at[0], other.at[1] - me.at[1]) - me.wide - other.wide;
                 let reach = (speed + libm::hypotf(other.vel[0], other.vel[1])) * AHEAD + 0.01;
                 if far < reach && !game.passes(t.kind, self.things[other.i].kind) {
                     near.push((far, other));
                 }
             }
-            crate::sort::sort_by(&mut near, |a, b| a.0.total_cmp(&b.0));
+            crate::sort::sort_by(&mut near, |a, b| a.0.total_cmp(&b.0).then(a.1.i.cmp(&b.1.i)));
             near.truncate(MINDED);
             if near.is_empty() {
                 continue;

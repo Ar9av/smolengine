@@ -107,7 +107,9 @@ impl Clip {
             if share != 0.0 {
                 let more = a[i].toward(&b[i], at - from as f32);
                 let by = if more.turn.w < 0.0 { -more.turn } else { more.turn };
-                now.turn = (Quat::from_scaled_axis(by.to_scaled_axis() * share) * now.turn).normalize();
+                // A body that falls is turned toward this, so the angle must be the same on every system.
+                let (axis, half) = (by.xyz().normalize_or_zero(), libm::atan2f(by.xyz().length(), by.w));
+                now.turn = (Quat::from_scaled_axis(axis * (half * 2.0 * share)) * now.turn).normalize();
                 now.at += more.at * share;
             }
         }

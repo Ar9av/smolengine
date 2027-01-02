@@ -143,3 +143,15 @@ fn mistakes_in_minds_are_found() {
     let many = vec![r#"{ "do": "a", "when": "state_for > 1" }"#; 70].join(",");
     no(&format!(r#""thinks": [{many}]"#), "", "up to 64 of these");
 }
+
+#[test]
+fn of_many_the_nearest_is_seen() {
+    // Each at a place of its own beside the wall, and the nearest is neither the first nor the last of them.
+    let far = [14, 11, 16, 9, 13, 18, 12, 7, 17, 10, 15, 8];
+    let things: String = far.iter().map(|z| format!(r#", {{ "kind": "hero", "at": [{}, 0.91, {z}] }}"#, z - 20)).collect();
+    let senses = r#""senses": { "of": "hero", "sight": 40, "angle": 360 }"#;
+    let s = Sim::new(&game(senses, "", &things, "").unwrap(), 1, 0).unwrap();
+    run(&s, 12);
+    let nearest = far.map(|z| f64::from((z - 20) * (z - 20) + z * z).sqrt()).into_iter().fold(f64::MAX, f64::min);
+    assert!(matches!(field(&s, 3, "knows_far"), Value::Float(d) if (d - nearest).abs() < 0.1), "{:?}", field(&s, 3, "knows_far"));
+}
