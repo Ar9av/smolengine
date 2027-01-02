@@ -241,13 +241,18 @@ pub extern "C" fn ground() -> *const usize {
     }))
 }
 
-/// The light that bounces in the level that was drawn last: 1 more than its number, how many points there are each way, and where
-/// they are.
+/// The light that bounces in the level that was drawn last: 1 more than its number, how many points there are each way, where they
+/// are, how often they changed, and how many places with pictures for mirrors there are. Then those pictures that are new since the
+/// last call: which one, and where it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn bounces() -> *const usize {
     list(with(|p| {
-        let all = p.shapes.bounce.as_ref();
-        all.map_or(vec![0], |b| [&[b.level + 1][..], &b.points, &at(&b.texels)[..1]].concat())
+        let Some(b) = p.shapes.bounce.as_mut() else { return vec![0] };
+        let places = b.mirrors.len();
+        let new = b.mirrors.iter_mut().enumerate();
+        let new = new.filter_map(|(i, m)| std::mem::take(&mut m.new).then(|| [i, at(&m.texels)[0]]));
+        let new: Vec<_> = new.flatten().collect();
+        [&[b.level + 1][..], &b.points, &[at(&b.texels)[0], b.version as usize, places], &new].concat()
     }))
 }
 

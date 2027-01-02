@@ -470,6 +470,8 @@ pub struct World {
     /// When this level began.
     pub entered: u32,
     next_id: u32,
+    /// The id of the first thing of this level. The others of its list follow. Only for pictures.
+    pub first: u32,
     /// The ids of all hills.
     lands: Vec<u32>,
     /// How many sleeping things the last questions had to look at, so that rules cannot ask without end.
@@ -518,6 +520,7 @@ impl World {
             aim: [None; 2],
             entered: 0,
             next_id: 1,
+            first: 1,
             lands: Vec::new(),
             looked: Cell::new(0),
             stood: 0,
@@ -560,6 +563,7 @@ impl World {
         self.physics = Physics(PhysicsWorld { gravity: Vector::new(0.0, -game.gravity, 0.0), ..PhysicsWorld::default() });
         self.physics.0.integration_parameters.dt = DT;
         self.level = level;
+        self.first = self.next_id;
         for p in &game.levels[level].1 {
             let i = self.add(game, shapes, p.kind, p.at, p.turn, p.fields.clone())?;
             self.things[i].paint = p.paint;

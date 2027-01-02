@@ -2,7 +2,7 @@
 //! It only reads the world, so looking at a game cannot change how it goes.
 
 use crate::aim::{self, Aim};
-use crate::bounce::Bounce;
+use crate::bounce::{Bounce, MIRRORS};
 use crate::figure::MOST_KINDS;
 use crate::land::{Land, Maps};
 use crate::mesh;
@@ -78,6 +78,8 @@ const WOODS: usize = 4;
 const LAST_LIGHTS: usize = 40;
 /// Beams that are seen in fog, at once. The last of them less and less.
 const MOST_BEAMS: usize = 24;
+/// What the number for the shadows of a lamp has on top when its light bounces, see `line` in shader.wgsl.
+const BOUNCES: f32 = 16.0;
 const WHITE: [f32; 4] = [1.0; 4];
 /// Behind texts.
 const DARK: [f32; 4] = [0.02, 0.02, 0.06, 0.66];
@@ -641,6 +643,9 @@ impl Picture {
         if game.look.real && !shapes.counting && shapes.bounce.as_ref().is_none_or(|b| b.level != w.level) {
             shapes.bounce = Some(Bounce::new(game, shapes, w.level));
         }
+        if let Some(bounce) = shapes.bounce.as_mut().filter(|_| game.look.real) {
+            bounce.relight(game, w, w.tick + extra.after);
+        }
         let mut meadow = std::mem::take(&mut shapes.meadow);
         let size = (size.0.max(1), size.1.max(1));
         let now = w.tick + extra.after;
@@ -659,6 +664,10 @@ impl Picture {
         let water = puffs::under(game, w, eye, &shapes.half);
         let (mut globals, cells) = globals(game, w, now, near_eye, near_target, near_view, middle, shapes);
         globals.valley[3] = f32::from(u8::from(shapes.mirrors));
+        if let Some(bounce) = &shapes.bounce {
+            globals.points[3] = bounce.mirrors.len() as f32;
+            globals.mirrors.iter_mut().zip(&bounce.mirrors).for_each(|(to, m)| *to = (m.at - middle).extend(1.0).to_array());
+        }
         if let Some([r, g, b]) = water {
             let day = w.show.scene(game, 1, now).into_iter().fold(0.0, f32::max);
             globals.sky[..3].copy_from_slice(&[r, g, b].map(|c| c * (0.25 + 0.6 * day)));
@@ -704,7 +713,7 @@ impl Picture {
         let mut first = vec![None; game.kinds.len()];
         // Where each thing is in `things`, for the shadows of lamps.
         let placed = RefCell::new(BTreeMap::new());
-        let shady = globals.lights.iter().any(|l| l[7] > 0.0);
+        let shady = globals.lights.iter().any(|l| l[7] % BOUNCES > 0.0);
         // What grows on wide hills is only there around the players.
         let sown: Vec<usize> = game.sown.get(w.level).into_iter().flatten().map(|s| s.like.kind).collect();
         let grown = |t: &Thing| {
@@ -892,7 +901,7 @@ impl Picture {
             clear.push((t.kind, which, glow));
         }
         let mut lamps: Vec<(u32, usize, Range<u32>)> = Vec::new();
-        for (i, l) in globals.lights.iter().enumerate().filter(|l| l.1[7] > 0.0 && !shapes.counting) {
+        for (i, l) in globals.lights.iter().enumerate().filter(|l| l.1[7] % BOUNCES > 0.0 && !shapes.counting) {
             let (from, reach) = (Vec3::from([l[0], l[1], l[2]]) + middle, l[3]);
             // A lamp does not stand in its own light, and neither does who carries it.
             let holds = |t: &Thing| {
@@ -941,7 +950,7 @@ impl Picture {
                     let to = things.len() as u32 / 16;
                     things.extend_from_within(n as usize * 16..n as usize * 16 + 16);
                     things[to as usize * 16 + 8..][..2].copy_from_slice(&[i as f32, side as f32]);
-                    let line = (l[7] as u32 - 1) * 6 + side as u32;
+                    let line = ((l[7] % BOUNCES) as u32 - 1) * 6 + side as u32;
                     match lamps.last_mut() {
                         Some((s, k, which)) if *s == line && *k == kind && which.end == to => which.end += 1,
                         _ => lamps.push((line, kind, to..to + 1)),
@@ -1001,11 +1010,11 @@ impl Picture {
 
 /// Where the light of a thing comes from, and where its beam goes.
 fn lamps_at(game: &Game, t: &Thing) -> impl Iterator<Item = [Vec3; 2]> {
-    let (turn, size) = (t.pose().rotation, paint(game, t).looks[3]);
-    game.kinds[t.kind]
-        .lamps
-        .iter()
-        .map(move |[at, way]| [Vec3::from(t.at) + turn * (Vec3::from(*at) * size), turn * Vec3::from(*way)])
+    lamps_of(game, t.kind, t.at.into(), t.pose().rotation, paint(game, t).looks[3])
+}
+
+pub fn lamps_of(game: &Game, kind: usize, at: Vec3, turn: Rotation, size: f32) -> impl Iterator<Item = [Vec3; 2]> {
+    game.kinds[kind].lamps.iter().map(move |[from, way]| [at + turn * (Vec3::from(*from) * size), turn * Vec3::from(*way)])
 }
 
 /// How a thing looks now.
@@ -1042,6 +1051,8 @@ pub struct Globals {
     pub film: [[f32; 4]; 2],
     /// x and z of the place that all of this is counted from, and how wide and deep wide hills are.
     pub shift: [f32; 4],
+    /// From where mirrors see pictures.
+    pub mirrors: [[f32; 4]; MIRRORS],
     pub layers: [Cover; MOST_COVERS],
     /// Last, as web/player.js knows where `look` is.
     pub lights: [[f32; 12]; MOST_LIGHTS],
@@ -1186,6 +1197,7 @@ fn globals(
         let beam = game.kinds[t.kind].beam;
         let beam = if beam > 0.0 { (beam.to_radians() / 2.0).cos() } else { 0.0 };
         let line = line.map_or(0.0, |l| l as f32 + 2.0 - whole);
+        let line = if bounce.is_some_and(|b| b.on.binary_search(&t.id).is_ok()) { line + BOUNCES } else { line };
         *to = [at.x, at.y, at.z, reach, r, g, b, line, way.x, way.y, way.z, beam];
     }
     let (each, cells) = cells(&lights[..shining.len()]);
@@ -1206,6 +1218,7 @@ fn globals(
         valley: [valley[0], valley[1], each, 0.0],
         woods,
         shift: [middle.x, wide[0], middle.z, wide[2]],
+        mirrors: Default::default(),
         layers: std::array::from_fn(|i| game.covers.get(i).copied().unwrap_or([0.0; 20])),
         film: [[3, 4, 5, 6].map(|i| w.show.scene(game, i, now)[0]), four(w.show.scene(game, 7, now).into(), 0.0)],
         lights,

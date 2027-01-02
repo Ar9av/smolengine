@@ -1,6 +1,7 @@
 // Every shader of the engine. The set is fixed and built before the first frame, so none can compile during play.
 
 // The color holds how bright it is. line: 1 more than that of its shadows, or 0, and after the point how much these have faded.
+// 16 more when src/bounce.rs knows how its light bounces.
 // way: where a beam shines to, and beam: the cosine of half its angle, or 0 for a light to all sides.
 struct Light { at: vec3f, reach: f32, color: vec3f, line: f32, way: vec3f, beam: f32 }
 
@@ -15,13 +16,14 @@ struct Globals {
   look: vec4f,         // 1 for the real style, how far a corner darkens, 1 with a second shadow map, 1 under water
   tiles: array<vec4f, 4>, // how wide each texture is in the world, 0 where the model says what goes where
   low: vec4f,         // the first point that saw light bounce; w: how many there are on one unit, 0 for none
-  points: vec4f,      // how many there are each way
+  points: vec4f,      // how many there are each way; w: how many of `mirrors` there are
   sun_far: mat4x4f,   // the second shadow map, for what is further away
   valley: vec4f,      // how high the lowest ground is, and how fast the fog gets thinner above it, 0 for no more fog there; then how many cells of `cells` are on one unit, and 1 if anything here can mirror
   woods: array<Wood, 4>,
   film: vec4f,        // exposure, contrast, saturation, and 1 by how far away it is sharp, 0 for everywhere
   tint: vec4f,
   shift: vec4f,       // x and z: where the place is that everything here is counted from; y and w: how wide and deep wide hills are
+  mirrors: array<vec4f, 8>, // from where mirrors see `rooms`
   layers: array<Layer, 16>,
   lights: array<Light, 200>,
 }
@@ -45,6 +47,7 @@ struct Layer { color: vec4f, look: vec4f, range: vec4f, soft: vec4f, moves: vec4
 @group(0) @binding(6) var reliefs: texture_2d_array<f32>; // the way it faces, and how metal
 @group(0) @binding(7) var tile_sampler: sampler;
 @group(0) @binding(8) var bounces: texture_3d<f32>; // from src/bounce.rs
+@group(0) @binding(17) var rooms: texture_2d_array<f32>; // from there too: all that one sees from a place, and how far away it is
 @group(0) @binding(9) var seen: texture_2d<f32>;    // what mirrors show, as large as `deep`
 @group(0) @binding(11) var heights: texture_2d_array<f32>; // from src/land.rs: one layer for each kind of hills
 @group(0) @binding(12) var slopes: texture_2d_array<f32>;  // which way a cell faces, how open to the sky it is, hollow or ridge
@@ -408,7 +411,7 @@ fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
 
 // How much of the light of a lamp comes here. `many` places are asked, turned by `first`.
 fn lamplit(i: i32, world: vec3f, normal: vec3f, first: f32, many: i32) -> f32 {
-  let line = floor(g.lights[i].line);
+  let line = floor(g.lights[i].line) % 16.0;
   if (line < 0.5) { return 1.0; }
   let far = length(world - g.lights[i].at);
   // Away from the surface by about a texel, which is wider further away.
@@ -797,19 +800,28 @@ fn beams(way: vec3f, part: f32) -> vec3f {
   return g.sunlight.rgb * part * (0.12 + 0.9 * pow(max(dot(way, g.sun.xyz), 0.0), 5.0));
 }
 
-// What comes to a place from the side that n shows: sunlight that bounced, for a sun of 1, and how much of the sky is open.
-fn bounced(at: vec3f, n: vec3f) -> vec4f {
+// One of the boxes of points that lie on top of each other in `bounces`, at a place between the points.
+fn boxed(p: vec3f, box: i32) -> vec4f {
+  let place = vec3f(p.x, p.y + f32(box) * g.points.y, p.z) + 0.5;
+  return textureSampleLevel(bounces, tile_sampler, place / (g.points.xyz * vec3f(1.0, 14.0, 1.0)), 0.0);
+}
+
+// What comes to a place from the side that n shows: sunlight that bounced, for a sun of 1, and how much of the sky is open; and the
+// light of lamps.
+struct Bounced { sun: vec4f, lamps: vec3f }
+fn bounced(at: vec3f, n: vec3f) -> Bounced {
   let p = (at - g.low.xyz) * g.low.w;
   let inside = clamp(p, vec3f(0.0), g.points.xyz - 1.0);
   let out = abs(p - inside);
-  var sum = vec4f(0.0);
+  var sun = vec4f(0.0);
+  var lamps = vec3f(0.0);
   for (var i = 0; i < 3; i++) {
-    // Six boxes lie on top of each other, one for each side.
-    let box = f32(i * 2 + select(0, 1, n[i] < 0.0));
-    let place = vec3f(inside.xy, inside.z + box * g.points.z) + 0.5;
-    sum += n[i] * n[i] * textureSampleLevel(bounces, tile_sampler, place / (g.points.xyz * vec3f(1.0, 1.0, 6.0)), 0.0);
+    let box = i * 2 + select(0, 1, n[i] < 0.0);
+    sun += n[i] * n[i] * boxed(inside, box);
+    lamps += n[i] * n[i] * boxed(inside, box + 6).rgb;
   }
-  return mix(sum * sum, vec4f(0.0, 0.0, 0.0, 1.0), min(max(out.x, max(out.y, out.z)) / 12.0, 1.0));
+  let far = min(max(out.x, max(out.y, out.z)) / 12.0, 1.0);
+  return Bounced(mix(sun, vec4f(0.0, 0.0, 0.0, 1.0), far), lamps * (1.0 - far));
 }
 
 // How bright the sky and what bounces are on a surface. w: how much of the sky is open.
@@ -818,7 +830,7 @@ fn soft(at: vec3f, n: vec3f) -> vec4f {
   let around = mix(g.sky.rgb * 0.25 + 0.04 * day, g.sky.rgb * 0.45 + 0.14 * day, n.y * 0.5 + 0.5);
   if (g.low.w == 0.0) { return vec4f(around, 1.0); }
   let here = bounced(at, n);
-  return vec4f(around * max(here.a, 0.12) + here.rgb * g.sunlight.rgb * 5.5 / PI, here.a);
+  return vec4f(around * max(here.sun.a, 0.12) + here.sun.rgb * g.sunlight.rgb * 5.5 / PI + here.lamps, here.sun.a);
 }
 
 // The lights that reach a place: where their list begins in `cells`, and how many there are. The world is cut into cells that come
@@ -896,7 +908,10 @@ fn foggy(way: vec3f) -> f32 {
     let to = g.lights[i].at - in.world;
     let far = length(to);
     let here = lamp(i, to, far);
-    if (here.r + here.g + here.b > 0.0) { light += here * (max(dot(n, to / max(far, 0.001)), 0.0) * lamplit(i, in.world, n, 0.0, 1) / PI + 0.04); }
+    if (here.r + here.g + here.b > 0.0) {
+      let back = select(0.04, 0.0, g.lights[i].line > 15.5);
+      light += here * (max(dot(n, to / max(far, 0.001)), 0.0) * lamplit(i, in.world, n, 0.0, 1) / PI + back);
+    }
   }
   light += soft(in.world + n * 0.75 / max(g.low.w, 0.001), n).rgb;
   let away = in.world - g.eye.xyz;
@@ -904,7 +919,8 @@ fn foggy(way: vec3f) -> f32 {
 }
 
 // What a mirror shows: follows the way through the picture of this moment. w: how sure it is, 0 when the way leaves the picture.
-fn shown(start: vec3f, way: vec3f, rough: f32, most: f32) -> vec4f {
+// `own`: nearer things do not count, as a round mirror would meet itself.
+fn shown(start: vec3f, way: vec3f, rough: f32, most: f32, own: f32) -> vec4f {
   // How far something is from the eye, from its depth.
   let z = vec3f(g.view[0].z, g.view[1].z, g.view[2].z);
   let w = vec3f(g.view[0].w, g.view[1].w, g.view[2].w);
@@ -947,6 +963,8 @@ fn shown(start: vec3f, way: vec3f, rough: f32, most: f32) -> vec4f {
       // It can also have passed behind something that is nearer to the eye.
       if (1.0 / hit.z - depth < 0.03 * depth + 0.1) {
         let side = min(uv, 1.0 - uv);
+        let place = g.back * vec4f(hit.xy, textureLoad(deep, vec2i(uv * size), 0).x, 1.0);
+        if (length(place.xyz / place.w - start) < own) { return vec4f(0.0); }
         let sure = smoothstep(0.0, 0.08, min(side.x, side.y)) * smoothstep(0.5, 0.0, -back / length(w));
         // The rougher the mirror and the longer the way, the less sharp.
         let blur = rough * rough * high * length(run * size) * 0.08 / size;
@@ -961,6 +979,52 @@ fn shown(start: vec3f, way: vec3f, rough: f32, most: f32) -> vec4f {
     before = t;
   }
   return vec4f(0.0);
+}
+
+// Where in such a picture a way goes, at least so many of its pixels from the ends, where the other end would show.
+fn turned(way: vec3f, edge: f32) -> vec2f {
+  let down = acos(clamp(way.y / max(length(way), 1e-6), -1.0, 1.0)) / PI;
+  return vec2f(atan2(way.z, way.x) / (2.0 * PI), clamp(down, edge / 128.0, 1.0 - edge / 128.0));
+}
+
+// What one sees on the way from a place, in a picture of `rooms`. That was seen from another place, so the way goes to where it
+// meets what the picture shows. How far away that is says the picture too, so a few steps find it.
+fn pictured(which: i32, at: vec3f, way: vec3f, rough: f32) -> vec3f {
+  let apart = at - g.mirrors[which].xyz;
+  let b = dot(apart, way);
+  let c = dot(apart, apart);
+  var to = way;
+  for (var i = 0; i < 4; i++) {
+    let far = textureSampleLevel(rooms, tile_sampler, turned(to, 1.0), which, 1.0).a;
+    to = apart + way * (sqrt(max(b * b - c + far * far, 0.0)) - b);
+  }
+  let blur = log2(1.0 + rough * rough * 90.0);
+  return textureSampleLevel(rooms, tile_sampler, turned(to, exp2(ceil(blur)) * 0.5), which, blur).rgb;
+}
+
+// What the two best of these pictures show. w: 0 where no place with a picture can be seen.
+// `free`: a place near it that is not inside of something.
+fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
+  let p = clamp((free - g.low.xyz) * g.low.w, vec3f(0.0), g.points.xyz - 1.0);
+  let all = mat2x4f(boxed(p, 12), boxed(p, 13));
+  var best = vec3f(0.0);
+  var which = vec2i(0);
+  for (var i = 0; i < i32(g.points.w); i++) {
+    let w = all[i >> 2u][i & 3];
+    if (w > best.x) {
+      best = vec3f(w, best.xy);
+      which = vec2i(i, which.x);
+    } else if (w > best.y) {
+      best = vec3f(best.x, w, best.y);
+      which.y = i;
+    } else { best.z = max(best.z, w); }
+  }
+  if (best.x == 0.0) { return vec4f(0.0); }
+  // Less by the third, so that none comes or goes at once.
+  let part = (best.y - best.z) / max(best.x + best.y - 2.0 * best.z, 1e-9);
+  var color = pictured(which.x, at, way, rough);
+  if (part > 0.01) { color = mix(color, pictured(which.y, at, way, rough), part); }
+  return vec4f(color, 1.0);
 }
 
 // Cards of leaves. w: how much of this pixel they hide.
@@ -1184,7 +1248,7 @@ fn shown(start: vec3f, way: vec3f, rough: f32, most: f32) -> vec4f {
     let here = lamp(i, to, far);
     if (here.r + here.g + here.b > 0.0) {
       light += shine(n, v, to / max(far, 0.001), color, metal, rough) * here * lamplit(i, in.world, plain, scatter(in.screen.xy) * 2.0 * PI, 6);
-      lamps += here;
+      if (g.lights[i].line < 15.5) { lamps += here; }
     }
   }
   // The sky lights everything a little, more from above, and mirrors in smooth surfaces.
@@ -1192,7 +1256,7 @@ fn shown(start: vec3f, way: vec3f, rough: f32, most: f32) -> vec4f {
   // A little away from the surface and toward the eye, where nothing can be in between, or points behind walls would count.
   let at = in.world + (plain * 0.4 + v * 0.5) / max(g.low.w, 0.001);
   let here = soft(at, n);
-  // The light of lamps comes back too, where walls are near and not open sky.
+  // The light of lamps that move comes back too, where walls are near and not open sky.
   let around = here.rgb + lamps * 0.08 * (1.0 - here.a);
   let base = mix(vec3f(0.04), color, metal);
   let mirror = base + (max(vec3f(1.0 - rough), base) - base) * pow(1.0 - max(dot(n, v), 0.0), 5.0);
@@ -1210,17 +1274,27 @@ fn shown(start: vec3f, way: vec3f, rough: f32, most: f32) -> vec4f {
     // What goes into the surface comes out again.
     let out = back - 2.0 * min(dot(back, plain), 0.0) * plain;
     let there = bounced(at, out);
-    mirrored = mirrored * max(there.a, 0.05) + there.rgb * g.sunlight.rgb * 5.5 / PI + lamps * 0.08 * (1.0 - there.a);
+    mirrored = mirrored * max(there.sun.a, 0.05) + there.sun.rgb * g.sunlight.rgb * 5.5 / PI + there.lamps + lamps * 0.08 * (1.0 - there.sun.a);
     // Where a mirror hardly shows, the long way through the picture is not worth it.
     let worth = smoothstep(0.04, 0.08, max(mirror.r, max(mirror.g, mirror.b)) * (1.0 - rough)) * smoothstep(0.45, 0.3, rough);
     if (worth > 0.0) {
       // Few steps cut pieces off what stands on a flat floor. Waves hide that, and a harbor would take a third longer with more.
       let most = select(16.0, 48.0, dot(n, plain) > 0.99999);
-      let close = shown(in.world + plain * 0.004 * length(to_eye), out, rough, most);
+      // How far it is to the middle of its roundness.
+      let bent = length(dpdx(in.normal)) + length(dpdy(in.normal));
+      let round = (length(dx) + length(dy)) / max(bent, 1e-6);
+      let close = shown(in.world + plain * 0.004 * length(to_eye), out, rough, most, select(0.0, round, round < 20.0 && !is_land));
+      if (close.a < 0.99 && g.points.w > 0.5) {
+        let wide = mirrored_in(in.world, at, out, rough);
+        mirrored = mix(mirrored, wide.rgb, wide.a * worth);
+      }
       mirrored = mix(mirrored, close.rgb, close.a * worth);
     }
   }
-  light += free * (color * (1.0 - metal) * around + mirror * mix(mirrored, around, rough));
+  // In a corner light goes to and fro between its sides, and the brighter they are the less dark it is (after Jimenez 2016).
+  let lost = ((free * (2.0404 * color - 0.3324) + 0.6417 - 4.7951 * color) * free + 2.7552 * color + 0.6903) * free;
+  let corner = select(vec3f(free), max(vec3f(free), lost), g.low.w > 0.0);
+  light += corner * color * (1.0 - metal) * around + free * mirror * mix(mirrored, around, rough);
   var air = sky(-v);
   // Over hills, fog has the color of the sky above it, or its edge would show against that.
   if (g.valley.y > 0.0 && v.y > 0.0) { air = sky(normalize(vec3f(-v.x, 0.0, -v.z))); }
@@ -1400,7 +1474,8 @@ fn shafts(to: vec3f, pixel: vec2f) -> f32 {
     let long = dot(to, to);
     sum += max(dot(to, n) - 0.0015 * far, 0.0) / (long + 0.01 * reach * reach) * max(1.0 - long / (reach * reach), 0.0);
   }
-  return vec4f(max(1.0 - sum * reach / 12.0 * 2.6, 0.0), far, air, 1.0);
+  // Some light comes into every corner.
+  return vec4f(exp(-sum * reach / 12.0 * 2.6), far, air, 1.0);
 }
 
 // The noise has a size of four pixels, so the mean of 16 has none. Other surfaces do not count.
@@ -1449,13 +1524,17 @@ const WEIGHTS = array(0.1996, 0.1761, 0.1210, 0.0648, 0.0270, 0.0088);
   return vec4f(sum, 1.0);
 }
 
-// After Khronos PBR Neutral: colors below white stay as written, brighter ones fade toward white.
+// After Khronos PBR Neutral: colors below white stay as written, brighter ones fade toward white. White in orange
+// is pink, so in the real style each of the three colors ends for itself instead, as on film: the hotter a fire, the more
+// yellow, and only what is very bright gets pale.
 fn tone(color: vec3f) -> vec3f {
   let peak = max(color.r, max(color.g, color.b));
   if (peak < 0.76) { return color; }
   let new_peak = 1.0 - 0.0576 / (peak + 0.24 - 0.76);
   let white = 1.0 - 1.0 / (0.15 * (peak - new_peak) + 1.0);
-  return mix(color * new_peak / peak, vec3f(new_peak), white);
+  let each = select(1.0 - 0.0576 / (max(color, vec3f(0.76)) - 0.52), color, color < vec3f(0.76));
+  let pale = mix(each, vec3f(new_peak), 1.0 - 1.0 / (0.03 * (peak - new_peak) + 1.0));
+  return mix(color * new_peak / peak, select(vec3f(new_peak), pale, late.look.x > 0.5), white);
 }
 
 // A place of the finished picture. w: how bright it looks.

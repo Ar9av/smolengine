@@ -1,7 +1,7 @@
 //! Draws a world. It only reads the world, so looking at a game cannot change how it goes.
 //! Everything is drawn into a picture first, and the window shows that same picture: an agent sees what a player sees.
 
-use crate::bounce::Bounce;
+use crate::bounce::{BOXES, Bounce, MIRROR, SHARP};
 use crate::land::Maps;
 use crate::picture::{CELLS, FACES_WIDE, Globals, LAMP_SIZE, Picture, SHADOW_SIZE, Shapes};
 pub use crate::picture::{Extra, button_at, camera};
@@ -63,8 +63,9 @@ pub struct Renderer {
     tile_sampler: Sampler,
     /// The textures of the game: their colors, and their reliefs.
     layers: [TextureView; 2],
-    /// The light that bounces, and in which level.
-    bounces: (Option<usize>, TextureView),
+    /// The light that bounces, in which level, and how often that changed. Then what mirrors see.
+    bounces: (Option<(usize, u32)>, TextureView),
+    around: TextureView,
     shadow_pipe: RenderPipeline,
     shadow_far_pipe: RenderPipeline,
     shadow_lamp_pipe: RenderPipeline,
@@ -172,26 +173,28 @@ fn leaves(d: &Device, queue: &Queue, (bytes, count): &(Vec<u8>, usize)) -> Textu
     all
 }
 
-/// Puts the light that bounces on the graphics card.
-fn bounces(d: &Device, queue: &Queue, all: Option<&Bounce>) -> TextureView {
+/// Room for the light that bounces, and for what mirrors see.
+fn bounces(d: &Device, all: Option<&Bounce>) -> [TextureView; 2] {
     let [width, height, deep] = all.map_or([1; 3], |b| b.points.map(|n| n as u32));
-    let size = Extent3d { width, height, depth_or_array_layers: deep * 6 };
-    let t = d.create_texture(&TextureDescriptor {
-        label: None,
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D3,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    if let Some(b) = all {
-        let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) };
-        queue.write_texture(t.as_image_copy(), &b.texels, layout, size);
-    }
-    t.create_view(&Default::default())
+    let places = all.map_or(0, |b| b.mirrors.len() as u32);
+    let [wide, high] = if places > 0 { MIRROR.map(|n| n as u32) } else { [1; 2] };
+    let make = |width, height, deep, levels, dimension| {
+        d.create_texture(&TextureDescriptor {
+            label: None,
+            size: Extent3d { width, height, depth_or_array_layers: deep },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension,
+            format: LIGHT,
+            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    };
+    let around = make(wide, high, places.max(1), if places > 0 { SHARP as u32 } else { 1 }, TextureDimension::D2);
+    let many = TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() };
+    let points = make(width, height * BOXES as u32, deep, 1, TextureDimension::D3);
+    [points.create_view(&Default::default()), around.create_view(&many)]
 }
 
 /// Puts the heights and slopes of all hills on the graphics card.
@@ -464,7 +467,7 @@ impl Renderer {
         let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &faces, &ground[0], all);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
-        let no_bounces = bounces(&device, &queue, None);
+        let [no_bounces, around] = bounces(&device, None);
         let mut r = Self {
             corners: empty(BufferUsages::VERTEX),
             holds: empty(BufferUsages::VERTEX),
@@ -489,6 +492,7 @@ impl Renderer {
             tile_sampler,
             layers: empty_layers,
             bounces: (None, no_bounces),
+            around,
             shadow_pipe,
             shadow_far_pipe,
             shadow_lamp_pipe,
@@ -637,7 +641,8 @@ impl Renderer {
             ),
             to_corners: group(d, &self.smooth_pipe, &[(3, BindingResource::TextureView(&noisy))]),
             thing_groups: [&self.thing_pipe, &self.hide_pipe, &self.clear_pipe].map(|pipe| {
-                let pictures = [(3, &corners), (4, &deep), (9, &seen)].map(|(i, view)| (i, BindingResource::TextureView(view)));
+                let pictures = [(3, &corners), (4, &deep), (9, &seen), (17, &self.around)]
+                    .map(|(i, view)| (i, BindingResource::TextureView(view)));
                 group(d, pipe, &[&lit[..], &pictures].concat())
             }),
             to_leaves: {
@@ -669,10 +674,34 @@ impl Renderer {
     pub fn draw(&mut self, game: &Game, w: &World, size: (u32, u32), extra: &Extra) {
         let size = (size.0.max(1), size.1.max(1));
         let p = Picture::new(game, &mut self.shapes, w, size, extra);
-        let level = self.shapes.bounce.as_ref().map(|b| b.level);
-        if self.bounces.0 != level {
-            self.bounces = (level, bounces(&self.device, &self.queue, self.shapes.bounce.as_ref()));
-            self.canvas = None;
+        let now = self.shapes.bounce.as_ref().map(|b| (b.level, b.version));
+        if self.bounces.0.map(|b| b.0) != now.map(|b| b.0) {
+            [self.bounces.1, self.around] = bounces(&self.device, self.shapes.bounce.as_ref());
+            (self.bounces.0, self.canvas) = (None, None);
+        }
+        if let Some(b) = self.shapes.bounce.as_mut() {
+            let put = |to: TexelCopyTextureInfo, texels: &[u16], size: Extent3d| {
+                let (row, rows) = (Some(size.width * 8), Some(size.height));
+                let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: row, rows_per_image: rows };
+                self.queue.write_texture(to, bytemuck::cast_slice(texels), layout, size);
+            };
+            if self.bounces.0 != now {
+                let t = self.bounces.1.texture();
+                put(t.as_image_copy(), &b.texels, t.size());
+                self.bounces.0 = now;
+            }
+            for (i, m) in b.mirrors.iter_mut().enumerate().filter(|m| m.1.new) {
+                let mut rest = &m.texels[..];
+                for mip_level in 0..SHARP as u32 {
+                    let [width, height] = MIRROR.map(|n| n as u32 >> mip_level);
+                    let (now, after) = rest.split_at((width * height * 4) as usize);
+                    let origin = Origin3d { z: i as u32, ..Origin3d::ZERO };
+                    let to = TexelCopyTextureInfo { mip_level, origin, ..self.around.texture().as_image_copy() };
+                    put(to, now, Extent3d { width, height, depth_or_array_layers: 1 });
+                    rest = after;
+                }
+                m.new = false;
+            }
         }
         self.resize(size);
         (self.draws, self.triangles) = p.count(&self.shapes);

@@ -172,8 +172,7 @@ function prepare() {
   gl.bindBuffer(gl.ARRAY_BUFFER, buffers.rects);
   [0, 1, 2].forEach((place) => { gl.enableVertexAttribArray(place); gl.vertexAttribDivisor(place, 1); gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 48, place * 16); });
   buffers.none = gl.createVertexArray();
-  bounces = gl.createTexture();
-  bounced = -1;
+  bounced = [];
 }
 
 /** One shadow map, or two beside each other, and then those of the lamps if there are any. */
@@ -186,7 +185,7 @@ function shade(maps, lamps) {
   shadows = [maps, lamps];
 }
 
-let layers, cards, ground, masks, bones, cells, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
+let layers, cards, ground, masks, bones, cells, bounces, around, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
@@ -239,15 +238,39 @@ function draw() {
   resize(wide, high);
   const [globals, globalCount, things, thingCount, rects, rectCount, pose, poseCount, near, nearCount, clear, grass, lamps, ...more] = list(engine.draw(wide, high));
   const rest = more.slice(lamps * 5);
-  // The light that bounces changes only with the level. Styles without it get one dark point.
-  const [level, x, y, z, at] = list(engine.bounces());
+  // The light that bounces, and what mirrors see: there is room for each level anew, and styles without them get one dark point.
+  const [level, x = 1, y = 1, z = 1, at, version, places, ...seen] = list(engine.bounces());
+  const halves = (at, count) => new Uint16Array(engine.memory.buffer, at, count);
+  const other = bounced[0] !== level, [width, height, sharp] = places ? [256, 128, 5] : [1, 1, 1];
+  if (other) {
+    gl.deleteTexture(bounces);
+    gl.deleteTexture(around);
+    [bounces, around] = [gl.createTexture(), gl.createTexture()];
+  }
+  const smooth = (kind) => { for (const side of ['MIN', 'MAG']) gl.texParameteri(kind, gl[`TEXTURE_${side}_FILTER`], gl.LINEAR); };
   gl.activeTexture(gl.TEXTURE8);
   gl.bindTexture(gl.TEXTURE_3D, bounces);
-  if (bounced !== level) {
-    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, x ?? 1, y ?? 1, 6 * (z ?? 1), 0, gl.RGBA, gl.UNSIGNED_BYTE, level ? new Uint8Array(engine.memory.buffer, at, x * y * z * 24) : null);
-    for (const side of ['MIN', 'MAG']) gl.texParameteri(gl.TEXTURE_3D, gl[`TEXTURE_${side}_FILTER`], gl.LINEAR);
-    bounced = level;
+  if (other) {
+    gl.texStorage3D(gl.TEXTURE_3D, 1, gl.RGBA16F, x, y * 14, z);
+    smooth(gl.TEXTURE_3D);
   }
+  if (level && (other || bounced[1] !== version)) gl.texSubImage3D(gl.TEXTURE_3D, 0, 0, 0, 0, x, y * 14, z, gl.RGBA, gl.HALF_FLOAT, halves(at, x * y * z * 56));
+  gl.activeTexture(gl.TEXTURE17);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, around);
+  if (other) {
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, sharp, gl.RGBA16F, width, height, places || 1);
+    smooth(gl.TEXTURE_2D_ARRAY);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+  for (let i = 0; i < seen.length; i += 2) {
+    for (let mip = 0, from = seen[i + 1]; mip < sharp; mip++) {
+      const [w, h] = [width >> mip, height >> mip];
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, mip, 0, 0, seen[i], w, h, 1, gl.RGBA, gl.HALF_FLOAT, halves(from, w * h * 4));
+      from += w * h * 8;
+    }
+  }
+  bounced = [level, version];
   fill(gl.UNIFORM_BUFFER, 'globals', globals, globalCount);
   gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, buffers.globals);
   fill(gl.ARRAY_BUFFER, 'rects', rects, rectCount * 12);
