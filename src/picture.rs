@@ -13,6 +13,7 @@ use crate::sow::{SHRINKS, Sown};
 use crate::text::{Flat, HIGH, wrap};
 use crate::texture::{Grey, Layers, MOST, Masks};
 use crate::things::Square;
+use crate::tree;
 use crate::world::{Body, Cover, Game, Hud, Kind, MOST_COVERS, Paint, Value, View, fill, linear};
 use rapier3d::glamx::camera::rh::{proj::directx, view::look_at_mat4};
 use rapier3d::glamx::{Mat4, Quat, Vec3, Vec4};
@@ -293,6 +294,10 @@ pub struct Shapes {
     pub indices: Vec<u32>,
     /// The part of `indices` for each kind, and then that of a spark, of a puff, of a tuft of grass and of a thin one.
     pub meshes: Vec<Range<u32>>,
+    /// Where the cards of leaves begin in the part of each mesh. They come last, as they have holes and are drawn in a way of their own.
+    pub cards: Vec<u32>,
+    /// The pictures on these cards, and how many they are: none in a game without plants.
+    pub leaves: (Vec<u8>, usize),
     /// Half the width, height and depth of each kind.
     pub half: Vec<Vec3>,
     /// The mesh of each kind, and those for things that are further away. The same number again when there is none.
@@ -350,10 +355,7 @@ impl Shapes {
         for (m, holds) in all.chain(small.into_iter().flatten().map(|m| (Cow::Owned(m), None))) {
             s.holds.extend(holds.into_iter().flatten());
             s.holds.resize(s.corners.len() / 16 + m.vertices.len(), [0; 8]);
-            let (from, base) = (s.indices.len() as u32, s.corners.len() as u32 / 16);
             s.put(&m, s.meshes.len());
-            s.indices.extend(m.indices.iter().map(|i| i + base));
-            s.meshes.push(from..s.indices.len() as u32);
         }
         s.kinds = (0..s.meshes.len()).collect();
         s.looks = s.kinds.iter().map(|i| [*i; 4]).collect();
@@ -383,6 +385,10 @@ impl Shapes {
                     s.leafy[i] = s.more(i, &m, &[]);
                 }
             }
+        }
+        // Hills of the real style have the ground that is painted there too.
+        if s.cards.iter().zip(&s.meshes).any(|(c, m)| *c < m.end) || (game.look.real && s.ground.size[2] > 0) {
+            s.leaves = (tree::pictures(), tree::MANY);
         }
         s.masks = Masks::new(&game.masks);
         s.woods = game.sown.iter().map(|all| s.woods(all, &game.masks)).collect();
@@ -417,9 +423,16 @@ impl Shapes {
         std::array::from_fn(|i| all.get(i).copied().unwrap_or_default())
     }
 
-    /// Adds the corners of a kind.
+    /// Adds a mesh of a kind.
     fn put(&mut self, m: &mesh::Mesh, i: usize) {
         let first = self.firsts.get(i).copied().unwrap_or(0.0);
+        let (from, base) = (self.indices.len() as u32, self.corners.len() as u32 / 16);
+        let card = |t: &&[u32; 3]| (tree::CARDS..99.0).contains(&m.vertices[t[0] as usize].skin[1]);
+        let all = m.indices.as_chunks::<3>().0;
+        self.indices.extend(all.iter().filter(|t| !card(t)).flatten().map(|i| i + base));
+        self.cards.push(self.indices.len() as u32);
+        self.indices.extend(all.iter().filter(card).flatten().map(|i| i + base));
+        self.meshes.push(from..self.indices.len() as u32);
         for v in &m.vertices {
             let [r, g, b, flags] = v.color;
             let color = [r, g, b, if flags >= mesh::FACE { flags + first } else { flags }];
@@ -429,12 +442,9 @@ impl Shapes {
 
     /// Adds another look of a kind, and says which mesh it is.
     fn more(&mut self, i: usize, m: &mesh::Mesh, holds: &[[u8; 8]]) -> usize {
-        let (from, base) = (self.indices.len() as u32, self.corners.len() as u32 / 16);
         self.put(m, i);
         self.holds.extend(holds);
         self.holds.resize(self.corners.len() / 16, [0; 8]);
-        self.indices.extend(m.indices.iter().map(|i| i + base));
-        self.meshes.push(from..self.indices.len() as u32);
         self.kinds.push(i);
         self.meshes.len() - 1
     }
@@ -799,7 +809,7 @@ impl Picture {
                 } else if let Some((n, turn)) = large.filter(|_| size > 0.0) {
                     let far = (Vec3::from(t.at) - eye).length();
                     let leaves = shapes.leafy[i] != i;
-                    let n = if leaves { n / 2.0 } else { n };
+                    let n = if leaves || shapes.cards[i] < shapes.meshes[i].end { n / 2.0 } else { n };
                     let simple = meshes[1 + SMALL.iter().filter(|s| n < **s).count()];
                     let look =
                         if leaves && far < LEAFY { 0 } else { 1 + meshes[1..].iter().position(|m| *m == simple).unwrap_or(0) };

@@ -16,7 +16,7 @@
     "tire": { "shape": "cylinder .4 .3", "color": "#222222", "body": "none" },
     "house": { "shape": "box 7 4 6", "color": "#d9cbb0", "body": "fixed", "parts": [{ "shape": "roof 8 3 7", "at": [0, 3.5, 0], "color": "#9a4a34" }] },
     "pine": { "shape": "cylinder .35 7", "color": "#6a4a30", "body": "fixed",
-      "parts": [{ "shape": "cone 2.2 6", "pattern": "leaves", "color": "#3c6b35", "at": [0, 1.5, 0] }] },
+      "parts": [{"shape": "pine 8.4", "at": [0, 0.7, 0], "color": "#3d6139"}] },
     "log": { "shape": "box 1 .5 3", "color": "#8a6a44", "body": "dynamic" }
   },
   "levels": { "one": [

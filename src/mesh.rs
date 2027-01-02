@@ -1,8 +1,8 @@
 //! Shapes written as text: `box 1 2 1`, `sphere .5`, `capsule .4 1.8`.
 //! Y is up, shapes are centred on the origin, and triangles face outward.
 
-use crate::land;
 use crate::world::unknown;
+use crate::{land, tree};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::transformation::try_convex_hull;
 use std::collections::HashMap;
@@ -56,8 +56,11 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// Plants keep their own bark and leaves, and only glow as they are told.
     pub fn skin(mut self, skin: [f32; 4]) -> Self {
-        self.vertices.iter_mut().for_each(|v| v.skin = skin);
+        self.vertices
+            .iter_mut()
+            .for_each(|v| v.skin = if v.skin[1] < tree::BARK { skin } else { [skin[0], v.skin[1], v.skin[2], v.skin[3]] });
         self
     }
 
@@ -67,8 +70,9 @@ impl Mesh {
         self.vertices.extend(other.vertices.iter().map(|v| {
             let at = pose.rotation * Vector::from(v.at) + pose.translation;
             let mut new = Vertex { at: at.into(), normal: (pose.rotation * Vector::from(v.normal)).into(), ..*v };
-            if let Some([r, g, b]) = color {
-                new.color = [r, g, b, v.color[3] - FOLLOWS];
+            // What does not follow the color of the thing has one of its own, like the trunk of a tree.
+            if let Some([r, g, b]) = color.filter(|_| v.color[3] % 2.0 == FOLLOWS) {
+                new.color = [v.color[0] * r, v.color[1] * g, v.color[2] * b, v.color[3] - FOLLOWS];
             }
             new
         }));
@@ -77,7 +81,7 @@ impl Mesh {
 }
 
 /// Every shape with the sizes it takes, in order.
-pub const SHAPES: [(&str, &[&str]); 16] = [
+pub const SHAPES: [(&str, &[&str]); 24] = [
     ("box", &["width", "height", "depth"]),
     ("sphere", &["radius"]),
     ("capsule", &["radius", "height"]),
@@ -94,6 +98,14 @@ pub const SHAPES: [(&str, &[&str]); 16] = [
     ("prism", &["sides", "radius", "height"]),
     ("turned", &["radius", "height", "radius", "height"]),
     ("hills", &["width", "height", "depth", "seed"]),
+    ("pine", &["height"]),
+    ("oak", &["height"]),
+    ("birch", &["height"]),
+    ("palm", &["height"]),
+    ("bare", &["height"]),
+    ("bush", &["height"]),
+    ("fern", &["height"]),
+    ("flower", &["height"]),
 ];
 
 /// Small things fall through shapes that are 1,000 wide, because the physics engine counts in 32-bit numbers.
@@ -174,9 +186,7 @@ fn turned<'a>(words: impl Iterator<Item = &'a str>) -> Result<Vec<f32>, String> 
 /// How many sprigs a kind with leaves gets, whatever its size.
 const SPRIGS: f32 = 220.0;
 
-/// Small sprigs of leaves all over the crown of something, or None if it has no leaves. All four corners of a sprig are at its
-/// middle: the shader moves them apart, so that it always faces the eye. Their normal is that of the crown, as long as half a
-/// sprig, and `uv` says which corner it is, times a number of its own from 1 to 2, or 3 to 4 for needles. Only for drawing.
+/// Cards with painted leaves all over the crown of something, turned at random, or None if it has no leaves. Only for drawing.
 pub fn leafy(mesh: &Mesh, leaves: f32) -> Option<Mesh> {
     let mut new = Mesh::default();
     let corner = |i: u32| &mesh.vertices[i as usize];
@@ -191,8 +201,9 @@ pub fn leafy(mesh: &Mesh, leaves: f32) -> Option<Mesh> {
     if area <= 0.0 {
         return None;
     }
-    let half = (area / SPRIGS / 1.6).sqrt().clamp(0.14, 0.6);
-    let each = half * half * 1.6;
+    let half = (area / SPRIGS).sqrt().clamp(0.18, 0.8);
+    let each = half * half;
+    let low = mesh.vertices.iter().map(|v| v.at[1]).fold(f32::MAX, f32::min);
     let dice = |n: u32| (crate::sim::hash(&n.to_le_bytes()) >> 24 & 0xffff) as f32 / 65536.0;
     // As many on each triangle as its area says, and what is left over counts for the next one.
     let (mut left, mut n) = (0.5, 0);
@@ -200,26 +211,39 @@ pub fn leafy(mesh: &Mesh, leaves: f32) -> Option<Mesh> {
         left += area / each;
         while left >= 1.0 && n < SPRIGS as u32 * 2 {
             (left, n) = (left - 1.0, n + 1);
-            let (a, b) = (dice(n * 4), dice(n * 4 + 1));
+            let (a, b) = (dice(n * 7), dice(n * 7 + 1));
             let (a, b) = if a + b > 1.0 { (1.0 - a, 1.0 - b) } else { (a, b) };
             let mix = |f: fn(&Vertex) -> [f32; 3]| {
                 [0, 1, 2].map(|k| f(t[0])[k] + (f(t[1])[k] - f(t[0])[k]) * a + (f(t[2])[k] - f(t[0])[k]) * b)
             };
             let (at, normal) = (mix(|v| v.at), unit(mix(|v| v.normal)));
-            let (own, base) =
-                (1.0 + dice(n * 4 + 2) * 0.99 + if t[0].uv == [0.0, NEEDLES] { NEEDLES } else { 0.0 }, new.vertices.len() as u32);
-            let sprig = |x: f32, y: f32| Vertex {
-                at: [0, 1, 2].map(|k| at[k] - normal[k] * half * 0.2),
-                normal: normal.map(|k| k * half),
-                uv: [x * own, y * own],
-                color: [t[0].color[0], t[0].color[1], t[0].color[2], t[0].color[3] % BOX],
-                ..*t[0]
+            // Twigs of cones point out and down, and other leaves any way.
+            let needles = t[0].uv == [0.0, NEEDLES];
+            let [x, y, z] = [2, 3, 4].map(|k| 0.9 * (dice(n * 7 + k) - 0.5));
+            let facing = unit([normal[0] + x, normal[1] + y, normal[2] + z]);
+            let to = if needles { [normal[0] + x, -0.5, normal[2] + z] } else { [y, z, x] };
+            let side = unit(cross(facing, to));
+            let along = cross(side, facing);
+            let bright = 0.75 + 0.5 * dice(n * 7 + 5);
+            let base = new.vertices.len() as u32;
+            let card = |x: f32, y: f32| Vertex {
+                at: [0, 1, 2].map(|k| at[k] + (along[k] * x + side[k] * y + normal[k] * 0.3) * half * 1.35),
+                normal,
+                uv: [x / 2.0 + 0.5, y / 2.0 + 0.5],
+                color: [0, 1, 2, 3].map(|k| if k < 3 { t[0].color[k] * bright } else { t[0].color[3] % BOX }),
+                skin: [t[0].skin[0], tree::CARDS + if needles { 0.0 } else { 1.0 }, 0.6, (at[1] - low).max(0.0)],
             };
-            new.vertices.extend([sprig(-1.0, -1.0), sprig(1.0, -1.0), sprig(1.0, 1.0), sprig(-1.0, 1.0)]);
+            new.vertices.extend([card(-1.0, -1.0), card(1.0, -1.0), card(1.0, 1.0), card(-1.0, 1.0)]);
             new.indices.extend([0, 1, 2, 0, 2, 3].map(|i| i + base));
         }
     }
     Some(new)
+}
+
+/// A plant, or None for what is none. `look`: as in `tree::grown`.
+fn plant(text: &str, look: usize) -> Option<Mesh> {
+    let (name, n) = parse(text).ok()?;
+    tree::grown(name, *n.first()?, look)
 }
 
 pub fn shape(text: &str) -> Result<Mesh, String> {
@@ -228,6 +252,9 @@ pub fn shape(text: &str) -> Result<Mesh, String> {
 
 /// The same with fewer corners, for what is far away. In the simplest look nothing faces straight down.
 pub fn rough(text: &str, sides: usize, leaves: bool) -> Result<Mesh, String> {
+    if let Some(m) = plant(text, 1 + SIMPLER.iter().position(|s| *s == sides).unwrap_or(0)) {
+        return Ok(m);
+    }
     if let Some(m) = (sides > FEW && !leaves).then(|| worn(text, 3)).flatten() {
         return Ok(m);
     }
@@ -367,6 +394,9 @@ fn worn(text: &str, squares: i32) -> Option<Mesh> {
 
 fn round(text: &str, sides: usize) -> Result<Mesh, String> {
     let (name, n) = parse(text)?;
+    if let Some(m) = tree::grown(name, n[0], 0) {
+        return Ok(m);
+    }
     Ok(match name {
         "box" => {
             let mut m = hull(
@@ -666,9 +696,11 @@ mod tests {
             let leaves = leafy(&crown, 13.0).unwrap();
             let many = leaves.indices.len() / 6;
             assert!(leaves.vertices.len() == many * 4 && (2..=SPRIGS as usize * 2).contains(&many), "{text}: {many}");
-            assert!(size(&leaves).iter().zip(size(&crown)).all(|(a, b)| *a <= b + 0.15), "{text}");
-            let own = if text.starts_with("cone") { 3.0..4.0 } else { 1.0..2.0 };
-            assert!(leaves.vertices.iter().all(|v| own.contains(&v.uv[0].abs())), "{text}");
+            // The corner of the largest card, as far out as it can be turned.
+            let out = 0.8 * 1.35 * (2.0_f32.sqrt() + 0.3);
+            assert!(size(&leaves).iter().zip(size(&crown)).all(|(a, b)| *a <= b + out), "{text}");
+            let card = tree::CARDS + if text.starts_with("cone") { 0.0 } else { 1.0 };
+            assert!(leaves.vertices.iter().all(|v| v.skin[1] == card), "{text}");
         }
     }
 
@@ -731,7 +763,8 @@ mod tests {
 
     #[test]
     fn normals_point_the_way_the_triangles_face() {
-        for (name, sizes) in SHAPES {
+        // The leaves of plants are lit as if they were one round crown.
+        for (name, sizes) in SHAPES.into_iter().filter(|s| tree::trunk(s.0, 1.0).is_none()) {
             let text = match name {
                 "ring" => "ring 1 .4".into(),
                 "prism" => "prism 6 1 .5".into(),

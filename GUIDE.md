@@ -42,12 +42,12 @@ More: `smolengine guide look` (read it to make a game beautiful: light, parts, p
 ```
 
 - `at` is the centre of the shape: x right, y up, z toward the viewer. This floor's top is at 0, so the player stands at 0.8.
-- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `dome <radius>`, `capsule <radius> <height>`, `cylinder` and `cone` the same, `wedge <width> <height> <depth>` (ramp, high at -z), `roof` and `rock` the same, `plane <width> <depth>`, `ring <radius> <width>` (flat), `prism <sides> <radius> <height>`, `turned` (see `look`).
+- Shapes: `box <width> <height> <depth>`, `sphere <radius>`, `dome <radius>`, `capsule <radius> <height>`, `cylinder` and `cone` the same, `wedge <width> <height> <depth>` (ramp, high at -z), `roof` and `rock` the same, `plane <width> <depth>`, `ring <radius> <width>` (flat), `prism <sides> <radius> <height>`, `turned`, plants like `pine 8` (see `look`).
 - `parts` are drawn instead of the shape, seen from its centre and facing +z. Others still touch the shape.
-- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` goes where its speed says, and carries characters. `fixed` stays. `trigger` is touched but blocks nothing. `none` only runs rules.
+- Bodies: `character` walks, falls, climbs steps up to 0.3 and slopes up to 45 degrees. `dynamic` tumbles and can be pushed. `moving` follows its speed and carries characters. `fixed` stays. `trigger` is touched, blocks nothing. `none` only runs rules.
 - `bounce` 0 to 1 and `friction` are for `dynamic` bodies.
 - `fields` belong to each thing; a level can give one thing its own value, like `speed` above. Fields under `game` are shared.
-- `camera`: seen from the player.
+- `camera`: from the player.
 - `"first": "cave"` starts there.
 - Sounds: `<sine|square|saw|noise> <hertz> <seconds>`; `880>1760` slides; join layers with ` + `. `noise` has none.
 

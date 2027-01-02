@@ -6,12 +6,12 @@
   "name": "Ranger",
   "controls": { "forward": ["W", "Up"], "back": ["S", "Down"], "left": ["A", "Left"], "right": ["D", "Right"], "jump": "Space" },
   "look": { "view": "behind", "camera": [0, 4, 11], "sky": "#8fc0e8", "fog": 420, "sun": [-2, 1.6, 1], "style": "real" },
+  "budget": { "triangles": 1000000 },
   "kinds": {
     "land": { "shape": "hills 900 60 900 7 0 0 18", "color": "#5d8a3a", "body": "fixed" },
     "ranger": { "shape": "capsule .4 1.7", "color": "#d8553a", "body": "character" },
-    "pine": { "shape": "cylinder .35 9", "color": "#3c6b35", "body": "fixed",
-      "parts": [{ "shape": "cylinder .3 3", "at": [0, -3, 0], "color": "#6a4a30" }, { "shape": "cone 2.4 4", "pattern": "leaves", "at": [0, -0.5, 0] },
-        { "shape": "cone 1.9 3.4", "pattern": "leaves", "at": [0, 1.4, 0] }, { "shape": "cone 1.3 2.8", "pattern": "leaves", "at": [0, 3.1, 0] }] },
+    "pine": { "shape": "pine 9", "color": "#3d6139", "body": "fixed" },
+    "fern": { "shape": "fern .7", "color": "#55803a", "body": "none" },
     "stone": { "shape": "rock 2.4 1.6 2", "color": "#8a8580", "body": "fixed" }
   },
   "levels": {
@@ -20,6 +20,7 @@
       { "kind": "ranger", "at": [0, 0], "turn": 20 },
       { "kind": "stone", "at": [6, 9] },
       { "kind": "pine", "scatter": 3000, "apart": 4, "size": [0.7, 1.4] },
+      { "kind": "fern", "scatter": 2000, "apart": 2, "size": [0.6, 1.3] },
       { "kind": "stone", "scatter": 300, "apart": 6, "in": [-200, -200, 200, 200] }
     ]
   }

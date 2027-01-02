@@ -35,6 +35,7 @@ struct Canvas {
     to_corners: BindGroup,
     to_puffs: BindGroup,
     thing_groups: [BindGroup; 3],
+    to_leaves: BindGroup,
     to_seen: BindGroup,
     bright: TextureView,
     bloom: TextureView,
@@ -73,6 +74,9 @@ pub struct Renderer {
     thing_pipe: RenderPipeline,
     hide_pipe: RenderPipeline,
     clear_pipe: RenderPipeline,
+    leaf_pipe: RenderPipeline,
+    /// The shadows of leaves: near, far, and from lamps.
+    cut_pipes: [RenderPipeline; 3],
     sky_pipe: RenderPipeline,
     puff_pipe: RenderPipeline,
     bright_pipe: RenderPipeline,
@@ -81,7 +85,8 @@ pub struct Renderer {
     film_pipe: RenderPipeline,
     rect_pipe: RenderPipeline,
     copy_pipe: RenderPipeline,
-    shadow_groups: [BindGroup; 3],
+    shadow_groups: [BindGroup; 6],
+    leaves: TextureView,
     shapes: Shapes,
     corners: Buffer,
     holds: Buffer,
@@ -158,6 +163,13 @@ fn layers(d: &Device, queue: &Queue, all: &Layers) -> [TextureView; 2] {
         }
         t.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..Default::default() })
     })
+}
+
+/// Puts the pictures of leaves on the graphics card.
+fn leaves(d: &Device, queue: &Queue, (bytes, count): &(Vec<u8>, usize)) -> TextureView {
+    let side = if *count > 0 { crate::tree::SIDE } else { 1 };
+    let [_, all] = layers(d, queue, &Layers { side, count: *count, relief: bytes.clone(), ..Default::default() });
+    all
 }
 
 /// Puts the light that bounces on the graphics card.
@@ -276,21 +288,25 @@ fn bones(d: &Device, [wide, high]: [usize; 2]) -> Texture {
 
 fn shadow_groups(
     d: &Device,
-    pipes: [&RenderPipeline; 3],
+    pipes: [&RenderPipeline; 6],
     globals: &Buffer,
     bones: &Texture,
     faces: &TextureView,
     heights: &TextureView,
-) -> [BindGroup; 3] {
+    leaves: [BindingResource; 2],
+) -> [BindGroup; 6] {
     let bones = bones.create_view(&Default::default());
+    let [pictures, sampler] = leaves;
     let all = [
+        (16, pictures),
+        (7, sampler),
         (0, globals.as_entire_binding()),
         (10, BindingResource::TextureView(&bones)),
         (15, BindingResource::TextureView(faces)),
         (11, BindingResource::TextureView(heights)),
     ];
-    // No lamp asks for the shadow of hills.
-    [0, 1, 2].map(|i| group(d, pipes[i], &all[..if i == 2 { 3 } else { 4 }]))
+    // No lamp asks for the shadow of hills, and only leaves have holes.
+    [0, 1, 2, 3, 4, 5].map(|i| group(d, pipes[i], &all[if i < 3 { 2 } else { 0 }..if i % 3 == 2 { 5 } else { 6 }]))
 }
 
 /// Hills have a second shadow map beside the first, for what is further away. Then come those of the lamps.
@@ -357,7 +373,11 @@ impl Renderer {
                     deep: Option<CompareFunction>,
                     blend: Option<BlendState>| {
             // What gives nothing to the picture only hides what is behind it.
-            let write_mask = if blend == Some(NOTHING) { ColorWrites::empty() } else { ColorWrites::ALL };
+            // The last number of a leaf says how much of a pixel it hides, and not how much it glows.
+            let leaf = fs == Some("leaf_fs");
+            let usual = if leaf { ColorWrites::COLOR } else { ColorWrites::ALL };
+            let write_mask = if blend == Some(NOTHING) { ColorWrites::empty() } else { usual };
+            let cut = fs == Some("cut_fs");
             let target = [Some(ColorTargetState { blend, write_mask, ..format.into() })];
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(fs.unwrap_or(vs)),
@@ -373,17 +393,18 @@ impl Renderer {
                     depth_write_enabled: Some(!["screen_vs", "puff_vs"].contains(&vs)),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
-                    bias: DepthBiasState { slope_scale: if vs.starts_with("shadow") { 2.0 } else { 0.0 }, ..Default::default() },
+                    bias: DepthBiasState { slope_scale: if fs.is_none() || cut { 2.0 } else { 0.0 }, ..Default::default() },
                 }),
                 multisample: MultisampleState {
-                    count: if deep.is_some() && fs.is_some_and(|fs| fs != "seen_fs") { SAMPLES } else { 1 },
+                    count: if deep.is_some() && fs.is_some_and(|fs| fs != "seen_fs" && !cut) { SAMPLES } else { 1 },
+                    alpha_to_coverage_enabled: leaf,
                     ..Default::default()
                 },
                 fragment: fs.map(|fs| FragmentState {
                     module: &module,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &target,
+                    targets: if cut { &[] } else { &target },
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -392,6 +413,9 @@ impl Renderer {
         let shadow_pipe = make("shadow_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
         let shadow_far_pipe = make("shadow_far_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
         let shadow_lamp_pipe = make("shadow_lamp_vs", None, LIGHT, &solid, Some(CompareFunction::Less), None);
+        let cut_pipes = ["cut_vs", "cut_far_vs", "cut_lamp_vs"]
+            .map(|vs| make(vs, Some("cut_fs"), LIGHT, &solid, Some(CompareFunction::Less), None));
+        let leaf_pipe = make("thing_vs", Some("leaf_fs"), LIGHT, &solid, Some(CompareFunction::Less), None);
         let seen_pipe = make("thing_vs", Some("seen_fs"), LIGHT, &solid, Some(CompareFunction::Less), None);
         let corner_pipe = make("screen_vs", Some("corner_fs"), LIGHT, &[], None, None);
         let smooth_pipe = make("screen_vs", Some("smooth_fs"), LIGHT, &[], None, None);
@@ -433,8 +457,11 @@ impl Renderer {
             texture(&device, CELLS, TextureFormat::Rgba8Uint, 1, TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST);
         let ground = ground(&device, &queue, &Maps::default());
         let masks = masks(&device, &queue, &Masks::default());
-        let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe];
-        let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &faces, &ground[0]);
+        let [a, b, c] = &cut_pipes;
+        let pipes = [&shadow_pipe, &shadow_far_pipe, &shadow_lamp_pipe, a, b, c];
+        let leaves = leaves(&device, &queue, &Default::default());
+        let all = [BindingResource::TextureView(&leaves), BindingResource::Sampler(&tile_sampler)];
+        let shadow_groups = shadow_groups(&device, pipes, &globals, &bones, &faces, &ground[0], all);
         let empty = |usage| buffer(&device, 0, usage);
         let empty_layers = layers(&device, &queue, &Default::default());
         let no_bounces = bounces(&device, &queue, None);
@@ -480,6 +507,9 @@ impl Renderer {
             rect_pipe,
             copy_pipe,
             shadow_groups,
+            leaves,
+            leaf_pipe,
+            cut_pipes,
         };
         r.load(game);
         r
@@ -517,8 +547,11 @@ impl Renderer {
         if self.shapes.ground.clip.is_none() {
             self.shapes.ground = Maps::default();
         }
-        let pipes = [&self.shadow_pipe, &self.shadow_far_pipe, &self.shadow_lamp_pipe];
-        self.shadow_groups = shadow_groups(&self.device, pipes, &self.globals, &self.bones, &self.faces, &self.ground[0]);
+        self.leaves = leaves(&self.device, &self.queue, &std::mem::take(&mut self.shapes.leaves));
+        let [a, b, c] = &self.cut_pipes;
+        let pipes = [&self.shadow_pipe, &self.shadow_far_pipe, &self.shadow_lamp_pipe, a, b, c];
+        let all = [BindingResource::TextureView(&self.leaves), BindingResource::Sampler(&self.tile_sampler)];
+        self.shadow_groups = shadow_groups(&self.device, pipes, &self.globals, &self.bones, &self.faces, &self.ground[0], all);
         self.indices = buffer(&self.device, indices.len() * 4, BufferUsages::INDEX);
         self.queue.write_buffer(&self.corners, 0, bytemuck::cast_slice(corners));
         self.queue.write_buffer(&self.indices, 0, bytemuck::cast_slice(indices));
@@ -557,7 +590,9 @@ impl Renderer {
         let bones = self.bones.create_view(&Default::default());
         let cells = self.cells.create_view(&Default::default());
         let [heights, slopes] = self.ground.each_ref().map(BindingResource::TextureView);
+        let leaves = BindingResource::TextureView(&self.leaves);
         let lit = [
+            (16, leaves),
             (11, heights),
             (12, slopes),
             (14, BindingResource::TextureView(&self.masks)),
@@ -605,6 +640,12 @@ impl Renderer {
                 let pictures = [(3, &corners), (4, &deep), (9, &seen)].map(|(i, view)| (i, BindingResource::TextureView(view)));
                 group(d, pipe, &[&lit[..], &pictures].concat())
             }),
+            to_leaves: {
+                // What only the ground, textures and mirrors need is not among it.
+                let mut all: Vec<_> = lit.iter().filter(|l| ![5, 6, 12, 14].contains(&l.0)).cloned().collect();
+                all.push((3, BindingResource::TextureView(&corners)));
+                group(d, &self.leaf_pipe, &all)
+            },
             to_seen: group(d, &self.seen_pipe, &lit),
             to_bright: from(&self.bright_pipe, &light),
             to_bloom: from(&self.blur_pipe, &bright),
@@ -673,15 +714,26 @@ impl Renderer {
         let mut work = self.device.create_command_encoder(&Default::default());
         let solid = p.draws.len() - p.grass;
         // Each pass draws only its part of everything: 0 and 1 are the shadows, 2 is what is in view.
-        let some = |pass: &mut RenderPass, many: usize, part: usize| {
+        // `leaves`: only the cards of leaves, or all but these.
+        let some = |pass: &mut RenderPass, many: usize, part: usize, leaves: Option<bool>| {
             pass.set_vertex_buffer(0, self.corners.slice(..));
             pass.set_vertex_buffer(1, self.things.slice(..));
             pass.set_vertex_buffer(2, self.holds.slice(..));
             pass.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             for ((kind, _), parts) in p.draws.iter().zip(&p.parts).take(many).filter(|d| !d.1[part].is_empty()) {
-                pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, parts[part].clone());
+                let all = &self.shapes.meshes[*kind];
+                let (wood, cards) = (all.start..self.shapes.cards[*kind], self.shapes.cards[*kind]..all.end);
+                let which = match leaves {
+                    None => all.clone(),
+                    Some(true) => cards,
+                    Some(false) => wood,
+                };
+                if !which.is_empty() {
+                    pass.draw_indexed(which, 0, parts[part].clone());
+                }
             }
         };
+        let leafy = self.shapes.cards.iter().zip(&self.shapes.meshes).any(|(c, m)| *c < m.end);
         {
             let mut pass = work.begin_render_pass(&RenderPassDescriptor {
                 depth_stencil_attachment: depth(&self.shadow, StoreOp::Store),
@@ -693,7 +745,12 @@ impl Renderer {
                 pass.set_viewport(i as f32 * side, 0.0, side, side, 0.0, 1.0);
                 pass.set_pipeline(pipe);
                 pass.set_bind_group(0, &self.shadow_groups[i], &[]);
-                some(&mut pass, solid, i);
+                some(&mut pass, solid, i, Some(false));
+                if leafy {
+                    pass.set_pipeline(&self.cut_pipes[i]);
+                    pass.set_bind_group(0, &self.shadow_groups[3 + i], &[]);
+                    some(&mut pass, solid, i, Some(true));
+                }
             }
             if !p.lamps.is_empty() {
                 pass.set_pipeline(&self.shadow_lamp_pipe);
@@ -702,7 +759,15 @@ impl Renderer {
             for (side, kind, which) in &p.lamps {
                 let (x, y) = (SHADOW_SIZE * maps as u32 + side % 6 * LAMP_SIZE, side / 6 * LAMP_SIZE);
                 pass.set_viewport(x as f32, y as f32, LAMP_SIZE as f32, LAMP_SIZE as f32, 0.0, 1.0);
-                pass.draw_indexed(self.shapes.meshes[*kind].clone(), 0, which.clone());
+                let (all, cards) = (&self.shapes.meshes[*kind], self.shapes.cards[*kind]);
+                pass.draw_indexed(all.start..cards, 0, which.clone());
+                if cards < all.end {
+                    pass.set_pipeline(&self.cut_pipes[2]);
+                    pass.set_bind_group(0, &self.shadow_groups[5], &[]);
+                    pass.draw_indexed(cards..all.end, 0, which.clone());
+                    pass.set_pipeline(&self.shadow_lamp_pipe);
+                    pass.set_bind_group(0, &self.shadow_groups[2], &[]);
+                }
             }
         }
         // Only the real style has mirrors and darkens corners.
@@ -714,7 +779,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.seen_pipe);
             pass.set_bind_group(0, &c.to_seen, &[]);
-            some(&mut pass, solid, 2);
+            some(&mut pass, solid, 2, None);
         }
         if game.look.real {
             full(&mut work, &self.corner_pipe, &c.to_noisy, &c.noisy);
@@ -722,13 +787,18 @@ impl Renderer {
         }
         {
             let mut pass = work.begin_render_pass(&RenderPassDescriptor {
-                color_attachments: &[Some(attachment(&c.light_many, Some(&c.light), LoadOp::Clear(Color::BLACK)))],
+                color_attachments: &[Some(attachment(&c.light_many, Some(&c.light), LoadOp::Clear(Color::TRANSPARENT)))],
                 depth_stencil_attachment: depth(&c.depth, StoreOp::Discard),
                 ..Default::default()
             });
             pass.set_pipeline(&self.thing_pipe);
             pass.set_bind_group(0, &c.thing_groups[0], &[]);
-            some(&mut pass, p.draws.len(), 2);
+            some(&mut pass, p.draws.len(), 2, Some(false));
+            if leafy {
+                pass.set_pipeline(&self.leaf_pipe);
+                pass.set_bind_group(0, &c.to_leaves, &[]);
+                some(&mut pass, solid, 2, Some(true));
+            }
             pass.set_pipeline(&self.sky_pipe);
             pass.set_bind_group(0, &c.to_sky, &[]);
             pass.draw(0..3, 0..1);

@@ -211,7 +211,8 @@ pub extern "C" fn text() -> *const usize {
 
 /// The corners and triangles of all shapes, then the textures: how wide, how many, and where their colors and reliefs are.
 /// Then what holds each corner of a figure, and how large the picture of all bones is. Then how large the pictures of hills are,
-/// how many hills there are, how many pictures of their slopes, and where both are.
+/// how many hills there are, how many pictures of their slopes, and where both are. At the end the pictures of leaves, and for each
+/// plant where its indices and those of its leaves begin.
 #[unsafe(no_mangle)]
 pub extern "C" fn shapes() -> *const usize {
     list(with(|p| {
@@ -223,7 +224,10 @@ pub extern "C" fn shapes() -> *const usize {
         let m = &p.shapes.masks;
         let masks = [m.side, m.count, at(&m.texels)[0]];
         let faces = at(p.shapes.faces.as_flattened());
-        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures, &bones, &ground, &masks, &faces].concat()
+        let leafy = p.shapes.meshes.iter().zip(&p.shapes.cards).filter(|(m, c)| **c < m.end);
+        let cards: Vec<usize> = leafy.flat_map(|(m, c)| [m.start as usize, *c as usize]).collect();
+        let leaves = [at(&p.shapes.leaves.0)[0], p.shapes.leaves.1];
+        [&at(&p.shapes.corners)[..], &at(&p.shapes.indices), &pictures, &bones, &ground, &masks, &faces, &leaves, &cards].concat()
     }))
 }
 

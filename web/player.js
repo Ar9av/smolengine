@@ -54,7 +54,7 @@ function program(vs, fs) {
   const nothing = '#version 300 es\nprecision highp float;\nvoid main() {}';
   for (const [kind, code] of [[gl.VERTEX_SHADER, shaders[vs].code], [gl.FRAGMENT_SHADER, fs ? shaders[fs].code : nothing]]) {
     const s = gl.createShader(kind);
-    gl.shaderSource(s, code);
+    gl.shaderSource(s, typeof code === 'string' ? code : code.map((i) => shaders.parts[i]).join(''));
     gl.compileShader(s);
     gl.attachShader(p, s);
   }
@@ -89,27 +89,29 @@ let pipes, buffers, shadow, shadows, shadowFrame, half, size;
 function prepare() {
   // Light brighter than white needs these; without them it is cut off at white, which is still a picture.
   half = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? gl.RGBA16F : gl.RGBA8;
-  pipes = Object.fromEntries(Object.entries({
+  const ready = (all) => Object.fromEntries(Object.entries(all).map(([name, parts]) => [name, program(...parts)]));
+  pipes = ready({
     shadow: ['shadow_vs'], further: ['shadow_far_vs'], lamp: ['shadow_lamp_vs'], seen: ['thing_vs', 'seen_fs'], corner: ['screen_vs', 'corner_fs'], smooth: ['screen_vs', 'smooth_fs'], thing: ['thing_vs', 'thing_fs'], puff: ['puff_vs', 'puff_fs'], sky: ['screen_vs', 'sky_fs'], bright: ['screen_vs', 'bright_fs'],
     blur: ['screen_vs', 'blur_fs'], final: ['screen_vs', 'final_fs'], film: ['screen_vs', 'film_fs'], rect: ['rect_vs', 'rect_fs'],
-  }).map(([name, parts]) => [name, program(...parts)]));
+  });
   buffers = Object.fromEntries(['corners', 'holds', 'indices', 'things', 'rects', 'globals'].map((n) => [n, gl.createBuffer()]));
   shade(1, 0);
   size = [0, 0];
 
   const [corners, cornerCount, indices, indexCount, side, count, color, relief, holds, ...room] = list(engine.shapes());
   // The textures of the game, all of one size: first at full size, then half as large, down to one pixel.
-  layers = [gl.SRGB8_ALPHA8, gl.RGBA8].map((format, i) => {
+  const stack = (format, from, side, count) => {
     const t = gl.createTexture(), sharp = gl.getExtension('EXT_texture_filter_anisotropic');
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(side) + 1, format, side, side, count);
-    for (let level = 0, at = [color, relief][i], s = side; s; level++, at += s * s * 4 * count, s >>= 1) {
+    for (let level = 0, at = from, s = side; s; level++, at += s * s * 4 * count, s >>= 1) {
       gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, level, 0, 0, 0, s, s, count, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(engine.memory.buffer, at, s * s * 4 * count));
     }
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     if (sharp) gl.texParameteri(gl.TEXTURE_2D_ARRAY, sharp.TEXTURE_MAX_ANISOTROPY_EXT, 8);
     return t;
-  });
+  };
+  layers = [stack(gl.SRGB8_ALPHA8, color, side, count), stack(gl.RGBA8, relief, side, count)];
   buffers.solid = gl.createVertexArray();
   gl.bindVertexArray(buffers.solid);
   gl.bindBuffer(gl.ARRAY_BUFFER, buffers.corners);
@@ -136,7 +138,14 @@ function prepare() {
     return t;
   });
   // The pictures that say where something is on hills.
-  const [pixels, pictures, texels, moved, movedCount] = room.slice(8);
+  const [pixels, pictures, texels, moved, movedCount, sprigs, sprigCount, ...begins] = room.slice(8);
+  // Only plants need these. Nothing else is ever bound to this place.
+  cards = new Map();
+  for (let i = 0; i < begins.length; i += 2) cards.set(begins[i], begins[i + 1]);
+  if (cards.size) Object.assign(pipes, ready({ leaf: ['thing_vs', 'leaf_fs'], cut: ['cut_vs', 'cut_fs'], cutFurther: ['cut_far_vs', 'cut_fs'], cutLamp: ['cut_lamp_vs', 'cut_fs'] }));
+  gl.activeTexture(gl.TEXTURE16);
+  stack(gl.RGBA8, sprigs, sprigCount ? 256 : 1, sprigCount || 1);
+  gl.activeTexture(gl.TEXTURE0);
   masks = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, masks);
   gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, pixels || 1, pixels || 1, pictures || 1);
@@ -177,7 +186,7 @@ function shade(maps, lamps) {
   shadows = [maps, lamps];
 }
 
-let layers, ground, masks, bones, cells, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
+let layers, cards, ground, masks, bones, cells, bounces, bounced, many, light, bright, bloom, wider, widest, picture, deep, noisy, corners, warm = false;
 
 function resize(wide, high) {
   if (size[0] === wide && size[1] === high) return;
@@ -262,14 +271,18 @@ function draw() {
 
   // The last draws can be seen through, and each has its glow after all of them.
   const solid = (rest.length - clear * 5) / 8, through = rest.slice(solid * 8);
-  const one = (from, to, first, last) => {
-    if (last === first) return;
+  // `leaves`: only the cards of leaves, or all but these. Everything when it is not said.
+  const one = (from, to, first, last, leaves) => {
+    const begin = cards.get(from) ?? to;
+    if (leaves) from = begin;
+    if (leaves === false) to = begin;
+    if (last === first || to === from) return;
     [2, 3, 4, 5].forEach((place, n) => gl.vertexAttribPointer(place, 4, gl.FLOAT, false, 64, first * 64 + n * 16));
     gl.drawElementsInstanced(gl.TRIANGLES, to - from, gl.UNSIGNED_INT, from * 4, last - first);
   };
   // Each pass draws only its part of everything: 0 and 1 are the shadows, 2 is what is in view.
-  const some = (many, part) => {
-    for (let i = 0; i < many * 8; i += 8) one(rest[i], rest[i + 1], rest[i + 2 + part * 2], rest[i + 3 + part * 2]);
+  const some = (many, part, leaves) => {
+    for (let i = 0; i < many * 8; i += 8) one(rest[i], rest[i + 1], rest[i + 2 + part * 2], rest[i + 3 + part * 2], leaves);
   };
   gl.disable(gl.BLEND);
   gl.enable(gl.DEPTH_TEST);
@@ -290,13 +303,19 @@ function draw() {
   [pipes.shadow, pipes.further].slice(0, maps).forEach((pipe, i) => {
     gl.viewport(i * SHADOW, 0, SHADOW, SHADOW);
     gl.useProgram(pipe);
-    some(solid - grass, i);
+    some(solid - grass, i, false);
+    if (!cards.size) return;
+    gl.useProgram([pipes.cut, pipes.cutFurther][i]);
+    some(solid - grass, i, true);
   });
-  if (lamps) gl.useProgram(pipes.lamp);
   for (let i = 0; i < lamps; i++) {
     const [side, ...what] = more.slice(i * 5, i * 5 + 5);
     gl.viewport(maps * SHADOW + side % 6 * LAMP, Math.floor(side / 6) * LAMP, LAMP, LAMP);
-    one(...what);
+    gl.useProgram(pipes.lamp);
+    one(...what, false);
+    if (!cards.has(what[0])) continue;
+    gl.useProgram(pipes.cutLamp);
+    one(...what, true);
   }
   gl.disable(gl.POLYGON_OFFSET_FILL);
   put(1, shadow);
@@ -329,7 +348,16 @@ function draw() {
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.useProgram(pipes.thing);
-  some(solid, 2);
+  some(solid, 2, false);
+  if (cards.size) {
+    // The edges of leaves are soft, and how much of them is there is not how much they glow.
+    gl.useProgram(pipes.leaf);
+    gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+    gl.colorMask(true, true, true, false);
+    some(solid - grass, 2, true);
+    gl.colorMask(true, true, true, true);
+    gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+  }
   gl.bindVertexArray(buffers.none);
   gl.depthMask(false);
   gl.depthFunc(gl.LEQUAL);

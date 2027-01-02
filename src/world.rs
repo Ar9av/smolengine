@@ -196,8 +196,10 @@ impl Kind {
 
     /// One of the three looks with fewer corners, for a thing that is further away. None: it has no simpler look.
     pub fn rough(&self, look: usize) -> Option<Mesh> {
-        let round =
-            |s: &&String| ["sphere", "capsule", "cylinder", "cone", "dome", "rock", "turned"].iter().any(|r| s.starts_with(r));
+        let round = |s: &&String| {
+            let simpler = ["sphere", "capsule", "cylinder", "cone", "dome", "rock", "turned"];
+            simpler.iter().copied().chain(crate::tree::PLANTS.map(|p| p.0)).any(|r| s.starts_with(r))
+        };
         let leaves = self.skin[1] == crate::picture::LEAVES;
         let shape = || Some(mesh::rough(self.shape.as_ref().filter(round)?, mesh::SIMPLER[look], leaves).ok()?.skin(self.skin));
         if self.model.is_some() { Some(self.far.as_ref()?[look].clone()) } else { shape().filter(|_| self.soft.is_none()) }
@@ -205,6 +207,10 @@ impl Kind {
 
     /// From its middle down to what it stands on, and half its width and depth there.
     fn feet(&self) -> [f32; 3] {
+        let plant = || mesh::parse(self.shape.as_ref()?).ok().and_then(|(name, n)| Some((n[0], crate::tree::trunk(name, n[0])?)));
+        if let Some((high, wide)) = plant() {
+            return [high / 2.0, wide, wide];
+        }
         let solid = self.shape.as_ref().and_then(|s| mesh::shape(s).ok());
         let mesh = solid.map_or_else(|| self.mesh(), Cow::Owned);
         let most = |f: fn([f32; 3]) -> f32| mesh.vertices.iter().map(|v| f(v.at)).fold(0.0, f32::max);

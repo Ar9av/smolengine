@@ -51,10 +51,12 @@ struct Layer { color: vec4f, look: vec4f, range: vec4f, soft: vec4f, moves: vec4
 @group(0) @binding(10) var bones: texture_2d<f32>;  // from src/figure.rs: three rows of numbers for each bone, one line for each figure
 @group(0) @binding(15) var forms: texture_2d<f32>;  // how far each face of a figure moves a corner, see `Shapes::faces`
 @group(0) @binding(14) var masks: texture_2d_array<f32>; // pictures that say where something is on hills, four in each layer
+@group(0) @binding(16) var painted: texture_2d_array<f32>; // from src/tree.rs: how bright, which way it faces, and what is there
 @group(0) @binding(13) var cells: texture_2d<u32>;  // from `cells` in src/picture.rs: which lights reach each part of the world
 
 const PI = 3.14159265;
 const LEAVES = 13.0; // their number in PATTERNS of src/world.rs
+const BARK = 29.0; // and of plants in src/tree.rs, with cards of leaves after it
 
 // ---- Things
 
@@ -162,33 +164,27 @@ fn ground(t: Thing) -> vec3f {
 
 // Wind moves leaves, those further up more. Every tree has its own time.
 fn windy(t: Thing) -> vec3f {
-  if (abs(t.skin.y - LEAVES) > 0.5) { return vec3f(0.0); }
   let time = g.sunlight.w;
   let own = t.place.x * 0.13 + t.place.z * 0.17;
+  if (t.skin.y > BARK - 0.5 && t.skin.y < 99.0) {
+    // Whole plants bend, the more the higher, and the tips of their leaves tremble.
+    let high = t.skin.w * t.surface.w;
+    let gust = 0.55 + 0.45 * sin(time * 0.5 + own * 0.35);
+    let bend = high * high / (high + 6.0) * 0.022 * gust;
+    let tip = select(0.0, 0.012 * min(high, 1.5) * gust * (0.3 + t.uv.x), t.skin.y > BARK + 0.5);
+    return vec3f(sin(time * 1.5 + own) * bend + sin(time * 4.3 + t.at.x * 5.0 + t.at.y * 3.0 + own) * tip, sin(time * 3.7 + t.at.z * 6.0 + own) * tip,
+      cos(time * 1.2 + own * 1.3) * bend * 0.7 + cos(time * 4.9 + t.at.z * 5.0 + own) * tip);
+  }
+  if (abs(t.skin.y - LEAVES) > 0.5) { return vec3f(0.0); }
   let far = (0.02 + 0.03 * max(t.at.y + 1.0, 0.0)) * (0.6 + 0.4 * sin(time * 0.6 + own * 0.3)) * t.surface.w;
   let small = sin(time * 5.0 + t.at.x * 7.0 + t.at.z * 5.0 + own) * 0.012;
   return vec3f(sin(time * 1.6 + own) * far + small, 0.0, cos(time * 1.3 + own * 1.3) * far + small);
 }
 
-// From the middle of a sprig of leaves to this corner, for those who look through `view` and are in the direction `to`. Far away
-// they shrink into the crown, and behind it nobody sees them.
-// Right in front of the eye one would fill the screen, so none covers more than a part of it. `at`: where its middle is.
-// In a shadow they have no holes. There each is smaller and turned by an angle of its own, or all their corners would line up as
-// steps. `own`: that angle, and 0 in the picture.
-fn sprig(t: Thing, view: mat4x4f, to: vec3f, at: vec3f, own: f32) -> vec3f {
-  if (abs(t.skin.y - LEAVES) > 0.5 || t.uv.x == 0.0 || t.tint.w > 3.5 || dot(rotate(t.turn, t.normal), to) < -0.35 * length(t.normal) * length(to)) { return vec3f(0.0); }
-  let right = normalize(vec3f(view[0].x, view[1].x, view[2].x));
-  let up = normalize(vec3f(view[0].y, view[1].y, view[2].y));
-  let size = length(t.normal) * t.surface.z * (1.0 - smoothstep(45.0, 90.0, length(t.place.xyz - g.eye.xyz)));
-  let side = (right * sign(t.uv.x) + up * sign(t.uv.y)) * cos(own) + (up * sign(t.uv.x) - right * sign(t.uv.y)) * sin(own);
-  return side * select(0.75, 1.0, own == 0.0) * min(size, length(at - g.eye.xyz) * 0.2) * (0.5 + 0.5 * abs(t.uv.x) - step(2.5, abs(t.uv.x)));
-}
-
 // Where a corner is in the world, for those who look through `view`.
-fn stands(t: Thing, view: mat4x4f) -> vec3f {
+fn stands(t: Thing) -> vec3f {
   if (t.place.w < -0.5) { return rotate(t.turn, ground(t)) + t.place.xyz; }
-  let at = rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz + windy(t);
-  return at + sprig(t, view, g.sun.xyz, at, 1.0 + 97.0 * (abs(t.normal.x) + abs(t.normal.y)));
+  return rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz + windy(t);
 }
 
 // A corner of a tuft of grass in the style `real`, see `Meadow` in src/puffs.rs: the last number of its color says from how far
@@ -259,22 +255,33 @@ fn faces(in: Lit) -> Land {
   }
   let at = placed(t);
   let bones = held(t);
-  let middle = rotate(t.turn, (vec4f(at, 1.0) * bones) * t.surface.zwz) + t.place.xyz + windy(t);
-  let world = middle + sprig(t, g.view, g.eye.xyz - t.place.xyz, middle, 0.0);
+  let world = rotate(t.turn, (vec4f(at, 1.0) * bones) * t.surface.zwz) + t.place.xyz + windy(t);
   let follows = fract(t.tint.w * 0.5) * 2.0;
-  let color = t.tint.rgb * mix(vec3f(1.0), t.color.rgb, follows);
+  var color = t.tint.rgb * mix(vec3f(1.0), t.color.rgb, follows);
+  let plant = t.skin.y > BARK - 0.5 && t.skin.y < 99.0;
+  // No two plants have the same green.
+  if (plant) { color *= mix(vec3f(0.8, 0.9, 0.82), vec3f(1.22, 1.1, 0.92), chance(floor((t.place.xz + g.shift.xz) * 4.0))); }
   let glow = select(t.skin.x, t.color.w, t.skin.x < 0.0);
   return Lit(g.view * vec4f(world, 1.0), world, rotate(t.turn, normalize((vec4f(t.normal + felt(t, 1), 0.0) * bones) / t.surface.zwz)), at, t.normal,
     vec4f(mix(color, vec3f(1.0), t.surface.y), glow + t.surface.y),
-    vec4f(t.skin.w, t.skin.z, t.skin.y, t.surface.x), t.uv, vec3f(0.0, abs(t.uv.x), select(0.0, abs(t.uv.y), t.tint.w > 3.5 && t.tint.w < 7.5)));
+    vec4f(select(t.skin.w, 0.0, plant), t.skin.z, t.skin.y, t.surface.x), t.uv, vec3f(0.0, abs(t.uv.x), select(0.0, abs(t.uv.y), t.tint.w > 3.5 && t.tint.w < 7.5)));
 }
 
 @vertex fn shadow_vs(t: Thing) -> @builtin(position) vec4f {
-  return g.sun_view * vec4f(stands(t, g.sun_view), 1.0);
+  return g.sun_view * vec4f(stands(t), 1.0);
 }
 
 @vertex fn shadow_far_vs(t: Thing) -> @builtin(position) vec4f {
-  return g.sun_far * vec4f(stands(t, g.sun_far), 1.0);
+  return g.sun_far * vec4f(stands(t), 1.0);
+}
+
+// The same for cards of leaves, which have holes.
+struct Cut { @builtin(position) at: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) which: f32 }
+@vertex fn cut_vs(t: Thing) -> Cut { return Cut(g.sun_view * vec4f(stands(t), 1.0), t.uv, t.skin.y); }
+@vertex fn cut_far_vs(t: Thing) -> Cut { return Cut(g.sun_far * vec4f(stands(t), 1.0), t.uv, t.skin.y); }
+@vertex fn cut_lamp_vs(t: Thing) -> Cut { return Cut(by_lamp(t), t.uv, t.skin.y); }
+@fragment fn cut_fs(in: Cut) {
+  if (textureSample(painted, tile_sampler, in.uv, i32(in.which - BARK - 0.5)).a < 0.5) { discard; }
 }
 
 // Which of its six sides a lamp sees something through: +x, -x, +y, -y, +z or -z.
@@ -295,7 +302,8 @@ fn aside(way: vec3f, side: i32, reach: f32) -> vec4f {
 }
 
 // The color of the thing holds which lamp and which side this is for.
-@vertex fn shadow_lamp_vs(t: Thing) -> @builtin(position) vec4f {
+@vertex fn shadow_lamp_vs(t: Thing) -> @builtin(position) vec4f { return by_lamp(t); }
+fn by_lamp(t: Thing) -> vec4f {
   let world = rotate(t.turn, (vec4f(placed(t), 1.0) * held(t)) * t.surface.zwz) + t.place.xyz + windy(t);
   let lamp = i32(t.color.x);
   return aside(world - g.lights[lamp].at, i32(t.color.y), g.lights[lamp].reach);
@@ -481,16 +489,18 @@ fn worn_out(m: vec2f, steep: f32, ridge: f32) -> f32 {
 
 // The ground of hills in the real style: lush in hollows and dry on ridges, bare earth where it gets steep or worn, and layers of
 // rock. `stone`: how much of it is rock, `look`: the pattern there.
-fn grown(in: Lit, color: vec3f, look: f32, steep: f32, ridge: f32, stone: f32) -> vec3f {
+fn grown(in: Lit, color: vec3f, look: f32, steep: f32, ridge: f32, stone: f32, turf: vec4f, soil: vec4f) -> vec3f {
   let m = meadow(in.world.xz);
   let wide = m.x;
   let near = m.y;
-  let grass = lush(color, m, ridge);
-  let earth = vec3f(0.13, 0.088, 0.052) * (0.55 + 0.9 * near);
-  let bare = worn_out(m, steep, ridge);
+  let grass = lush(color, m, ridge) * mix(vec3f(1.0), vec3f(1.75, 1.3, 0.8), turf.w) * turf.x * 2.0;
+  let earth = mix(vec3f(0.13, 0.088, 0.052) * (0.55 + 0.9 * near), vec3f(0.2, 0.18, 0.155), soil.w) * soil.x * 2.0;
+  // Grass thins out between its blades, not along a line.
+  let worn = worn_out(m, steep, ridge);
+  let bare = mix(worn, smoothstep(0.25, 0.75, worn + (0.5 - turf.x) * 1.2), 0.8);
   let layers = cloud(vec2f(in.world.y * 0.9 + near * 1.6, wide * 5.0)) * 0.6 + cloud(vec2f(in.world.y * 3.1 + near * 2.0, 3.0)) * 0.4;
   let rock = mix(vec3f(0.15, 0.138, 0.125), vec3f(0.36, 0.335, 0.3), layers);
-  return mix(mix(grass, earth, bare), rock, stone) * look;
+  return mix(mix(grass, earth, bare), rock * look, stone);
 }
 
 // How much of something is at a place on hills, which are from -0.5 to 0.5.
@@ -652,6 +662,14 @@ fn crack(uv: vec2f) -> f32 {
 // What a pattern does here: how bright, and how high above the surface. Sizes are in world units, so big and small things match.
 fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   if (kind < 0.5) { return vec2f(1.0, 0.0); }
+  if (kind > BARK + 0.5) { return vec2f(1.0, 0.0); }
+  if (kind > BARK - 0.5) {
+    // Bark: long ridges that split and meet again.
+    let soft = 1.0 - smoothstep(0.02, 0.12, max(blur.x, blur.y));
+    let p = vec2f(uv.x * 11.0 + 1.6 * cloud(uv * vec2f(6.0, 2.2)), uv.y * 2.1);
+    let ridge = abs(cloud(p) * 2.0 - 1.0) * 0.65 + cloud(p * vec2f(2.3, 3.1) + 7.0) * 0.35;
+    return vec2f(mix(0.85, 0.45 + 0.95 * smoothstep(0.05, 0.55, ridge), soft), smoothstep(0.0, 0.5, ridge) * 0.022 * soft);
+  }
   // Far away the details are thinner than a pixel, so they fade to their average.
   let far = smoothstep(0.05, 0.25, max(blur.x, blur.y));
   if (kind < 1.5) {
@@ -832,7 +850,8 @@ fn foggy(way: vec3f) -> f32 {
 
 // The picture that mirrors show: simpler, and half as large.
 @fragment fn seen_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  if (abs(in.surface.z - LEAVES) < 0.5 && in.ground.y > 0.5 && in.ground.z == 0.0 && leaf(in).x < 0.0) { discard; }
+  let card = in.surface.z > BARK + 0.5 && in.surface.z < 99.0;
+  if (card && textureSampleGrad(painted, tile_sampler, in.uv, i32(in.surface.z - BARK - 0.5), dpdx(in.uv), dpdy(in.uv)).a < 0.5) { discard; }
   if (g.valley.w < 0.5) { return vec4f(0.0); }
   let land = faces(in);
   let n = select(normalize(in.normal) * select(-1.0, 1.0, front), land.n, in.ground.x > 0.5);
@@ -935,37 +954,56 @@ fn shown(start: vec3f, way: vec3f, rough: f32, most: f32) -> vec4f {
   return vec4f(0.0);
 }
 
-// A sprig of leaves: how far from its middle a place is, and how bright. Below 0: one looks through there.
-fn leaf(in: Lit) -> vec2f {
-  let p = in.uv / in.ground.y;
-  let needles = in.ground.y > 2.5;
-  let own = in.ground.y - select(0.0, 2.0, needles);
-  if (needles) {
-    // A twig that grows out of the crown, with needles on both sides, which lean to its tip.
-    let out = vec2f(dot(in.normal, normalize(vec3f(g.view[0].x, g.view[1].x, g.view[2].x))), dot(in.normal, normalize(vec3f(g.view[0].y, g.view[1].y, g.view[2].y))));
-    let way = normalize(out + 0.6 * vec2f(cos(own * 91.0), sin(own * 91.0)) + vec2f(0.0, 0.001));
-    // All of it fits into its square, whichever way it grows, or one would see the straight edges of that.
-    let side = dot(p, vec2f(-way.y, way.x)) * 1.1;
-    let wide = abs(side);
-    let along = dot(p, way) * 1.1 - wide * 0.8;
-    // Needles that are thinner than a pixel would flicker: far away there are only a few wide ones.
-    let thin = 1.0 - smoothstep(5.0, 13.0, length(in.world - g.eye.xyz));
-    let long = 0.6 * (1.0 - smoothstep(-0.1, 1.0, along)) * smoothstep(-1.15, -0.45, along);
-    let tooth = abs(fract(along * 5.0 + own * 7.0 + step(0.0, side) * 0.5) - 0.5) * 2.0;
-    let needle = abs(fract(along * 11.0 + step(0.0, side) * 0.5) - 0.5) * 2.0;
-    let part = wide / max(long, 0.001);
-    let open = mix(part - 0.35 - 0.65 * tooth, max(needle - 0.75 * (1.0 - part * part), part - 1.0), thin);
-    if (open > 0.0 && (wide > 0.03 || along > 0.9 || along < -1.05)) { return vec2f(-1.0); }
-    return vec2f(wide, (0.72 + 0.35 * part + 0.15 * along + 0.2 * (1.0 - thin) * tooth) * (0.62 + 0.28 * own));
+// Cards of leaves. w: how much of this pixel they hide.
+@fragment fn leaf_fs(in: Lit) -> @location(0) vec4f {
+  let px = dpdx(in.uv);
+  let py = dpdy(in.uv);
+  let s = textureSampleGrad(painted, tile_sampler, in.uv, i32(in.surface.z - BARK - 0.5), px, py);
+  let hides = clamp((s.a - 0.5) / max(fwidth(s.a), 0.02) + 0.5, 0.0, 1.0);
+  if (hides < 0.02) { discard; }
+  let to_eye = g.eye.xyz - in.world;
+  let v = normalize(to_eye);
+  let dx = dpdx(in.world);
+  let dy = dpdy(in.world);
+  let turned = px.x * py.y - px.y * py.x;
+  let right = (dx * py.y - dy * px.y) * sign(turned);
+  let down = (dy * px.x - dx * py.x) * sign(turned);
+  let bend = s.yz * 2.0 - 1.0;
+  let n = normalize(normalize(in.normal) + 0.75 * (bend.x * right / max(length(right), 1e-20) + bend.y * down / max(length(down), 1e-20)));
+  let color = in.color.rgb * s.x * 1.9;
+  let sun = g.sun.xyz;
+  let shadow = sunlit(in.world, sun, in.screen.xy) * cloudless(in.world);
+  // Leaves are thin: light from behind them comes through, and more yellow than it was.
+  let facing = dot(n, sun);
+  let through = vec3f(1.15, 1.25, 0.45) * (0.28 * max(-facing, 0.0) + 0.5 * pow(max(dot(-v, sun), 0.0), 4.0));
+  let glint = 0.012 * s.x * pow(max(dot(n, normalize(v + sun)), 0.0), 20.0);
+  var light = g.sunlight.rgb * mix(3.0, 5.5, g.look.x) * shadow * (color / PI * (max(facing * 0.85 + 0.15, 0.0) + through) + glint);
+  let close = close_by(in.world);
+  for (var k = 0; k < close.y; k++) {
+    let i = listed(close, k);
+    let to = g.lights[i].at - in.world;
+    let far = length(to);
+    let here = lamp(i, to, far);
+    if (here.r + here.g + here.b > 0.0) {
+      let l = to / max(far, 0.001);
+      light += here * color / PI * (0.25 + 0.75 * max(dot(n, l), 0.0)) * lamplit(i, in.world, l, scatter(in.screen.xy) * 2.0 * PI, 6);
+    }
   }
-  let far = length(p);
-  // Two rounds of pointed leaves, the second one shorter and in front.
-  let around = (atan2(p.y, p.x) + own * 17.0) * 2.5;
-  let long = abs(cos(around));
-  let short = abs(cos(around + 1.3)) * 0.72;
-  if (far > 0.12 + 0.88 * max(long, short)) { return vec2f(-1.0); }
-  // Each leaf is brighter along its middle, and darker where it begins.
-  return vec2f(far, (0.55 + 0.55 * far) * (0.86 + 0.24 * select(long, short / 0.72, short > long)) * (0.62 + 0.28 * own));
+  var free = 1.0;
+  var air_lit = 0.0;
+  if (g.look.x > 0.5) {
+    let here = open(in.screen.xy, length(to_eye));
+    free = 0.35 + 0.65 * here.x;
+    air_lit = here.y;
+  }
+  light += free * color * soft(in.world + (n * 0.4 + v * 0.5) / max(g.low.w, 0.001), n).rgb;
+  var air = sky(-v);
+  if (g.valley.y > 0.0 && v.y > 0.0) { air = sky(normalize(vec3f(-v.x, 0.0, -v.z))); }
+  if (g.look.x > 0.5) {
+    light = film(light + beams(-v, air_lit));
+    air = film(air + beams(-v, air_lit));
+  }
+  return vec4f(mix(light + in.color.rgb * in.color.w, air, foggy(-to_eye)), hides);
 }
 
 @fragment fn thing_fs(in: Lit, @builtin(front_facing) front: bool) -> @location(0) vec4f {
@@ -975,15 +1013,13 @@ fn leaf(in: Lit) -> vec2f {
   var uv = in.local.xy;
   if (across.y > across.x && across.y > across.z) { uv = in.local.xz; } else if (across.x > across.z) { uv = in.local.zy; }
   let bare = in.surface.z > 99.0;
+  let bark = abs(in.surface.z - BARK) < 0.5;
+  if (bark) { uv = in.uv; }
   // Hills: grass where one can walk, and rock where it is steep.
-  let blades = in.surface.z > 15.0 && !bare;
+  let blades = in.surface.z > 15.0 && !bare && !bark;
   let leaves = abs(in.surface.z - LEAVES) < 0.5;
-  let sprigs = leaves && in.ground.y > 0.5 && in.ground.z == 0.0;
-  var single = vec2f(1.0);
-  if (sprigs) { single = leaf(in); }
-  if (single.x < 0.0) { discard; }
-  let hills = in.surface.z > 11.5 && !bare && !blades && !leaves;
-  var plain = select(normalize(in.normal) * select(-1.0, 1.0, front || blades || sprigs), land.n, is_land);
+  let hills = in.surface.z > 11.5 && !bare && !blades && !leaves && !bark;
+  var plain = select(normalize(in.normal) * select(-1.0, 1.0, front || blades), land.n, is_land);
   let stone = select(0.0, smoothstep(0.2, 0.34, 1.0 - plain.y + 0.14 * (again(in.world.xz, 1638.0) - 0.5)), hills);
   let steps = fwidth(in.local);
   let most = max(steps.x, max(steps.y, steps.z));
@@ -996,12 +1032,7 @@ fn leaf(in: Lit) -> vec2f {
   if (is_land && land.worn != 0.0) { look = mix(look, pattern(9.0, in.world.xz, blur), min(abs(land.worn) * 1.5, 1.0)); }
   let to_eye = g.eye.xyz - in.world;
   let v = normalize(to_eye);
-  if (sprigs) {
-    look = vec2f(single.y * 1.15, 0.0);
-    // Round like a ball, a little.
-    let p = in.uv / in.ground.y;
-    plain = normalize(plain + 0.5 * (p.x * normalize(vec3f(g.view[0].x, g.view[1].x, g.view[2].x)) + p.y * normalize(vec3f(g.view[0].y, g.view[1].y, g.view[2].y))));
-  } else if (leaves) {
+  if (leaves) {
     // Far away single leaves would only flicker, and much further away whole branches.
     let pixel = length(to_eye) / (length(vec3f(g.view[0].y, g.view[1].y, g.view[2].y)) * f32(textureDimensions(corners).y));
     let fine = 1.0 - smoothstep(0.03, 0.12, pixel);
@@ -1012,7 +1043,7 @@ fn leaf(in: Lit) -> vec2f {
     // At its edges one sees through.
     if (many < max(0.92 - 0.9 * abs(dot(plain, v)), 0.36) * thick) { discard; }
     // Between the sprigs one looks into the dark crown.
-    let deep_in = select(1.0, mix(0.62, 1.0, smoothstep(45.0, 90.0, length(to_eye))), g.look.x > 0.5);
+    let deep_in = select(1.0, mix(0.45, 1.0, smoothstep(45.0, 90.0, length(to_eye))), g.look.x > 0.5);
     look = vec2f((0.2 + 1.4 * many) * deep_in, many * 0.3 * thick);
   }
   // Nothing real has one even color, or is equally smooth everywhere, or perfectly flat.
@@ -1049,9 +1080,28 @@ fn leaf(in: Lit) -> vec2f {
   var metal = in.surface.x - 2.0 * floor(in.surface.x * 0.5);
   var rough = in.surface.y;
   var color = in.color.rgb * look.x;
+  // Leaves only come here when the whole plant can be seen through.
+  if (in.surface.z > BARK + 0.5 && !bare) {
+    let s = textureSampleGrad(painted, tile_sampler, in.uv, i32(in.surface.z - BARK - 0.5), dpdx(in.uv), dpdy(in.uv));
+    if (s.a < 0.5) { discard; }
+    color *= s.x * 1.9;
+  }
   if (leaves) { rough = 1.0; }
   if (hills && g.look.x > 0.5) {
-    color = grown(in, in.color.rgb, look.x, 1.0 - plain.y, land.ridge, stone);
+    // Twice, in two sizes and turned, so that nobody sees it come again.
+    let p = in.local.xz;
+    let px = dpdx(p);
+    let py = dpdy(p);
+    let q = vec2f(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8) / 7.3;
+    let qx = vec2f(px.x * 0.8 - px.y * 0.6, px.x * 0.6 + px.y * 0.8) / 7.3;
+    let qy = vec2f(py.x * 0.8 - py.y * 0.6, py.x * 0.6 + py.y * 0.8) / 7.3;
+    let fine = textureSampleGrad(painted, tile_sampler, p / 1.9, 5, px / 1.9, py / 1.9);
+    let wide = textureSampleGrad(painted, tile_sampler, q, 5, qx, qy);
+    let soil = textureSampleGrad(painted, tile_sampler, p / 1.3, 6, px / 1.3, py / 1.3);
+    let turf = vec4f(fine.x * (0.4 + 1.2 * wide.x), fine.yz, mix(fine.w, wide.w, 0.4));
+    color = grown(in, in.color.rgb, look.x, 1.0 - plain.y, land.ridge, stone, turf, soil);
+    let bend = mix(fine.yz, soil.yz, worn_out(meadow(in.world.xz), 1.0 - plain.y, land.ridge)) * 2.0 - 1.0;
+    n = normalize(n + 0.9 * (1.0 - stone) * vec3f(bend.x, 0.0, bend.y));
   } else if (hills || (blades && g.look.x < 0.5)) {
     // Seen from afar, no meadow is one even green.
     let wide = again(in.world.xz, 86.0) * 0.6 + again(in.world.xz, 369.0) * 0.4;

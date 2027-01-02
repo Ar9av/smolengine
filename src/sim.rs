@@ -203,6 +203,10 @@ pub(crate) fn solid(k: &Kind) -> Option<SharedShape> {
 pub(crate) fn shape(text: &str) -> Option<SharedShape> {
     let (name, n) = mesh::parse(text).ok()?;
     let points = |list: &[[f32; 3]]| SharedShape::convex_hull(&list.iter().map(|p| Vector::from(*p)).collect::<Vec<_>>());
+    // One walks through the leaves of a plant, but not through its trunk.
+    if let Some(wide) = crate::tree::trunk(name, n[0]) {
+        return Some(SharedShape::cylinder(n[0] / 2.0, wide));
+    }
     match name {
         "box" => Some(SharedShape::cuboid(n[0] / 2.0, n[1] / 2.0, n[2] / 2.0)),
         "sphere" => Some(SharedShape::ball(n[0])),
