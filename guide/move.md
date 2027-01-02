@@ -236,7 +236,31 @@ fn bullet_touch(g, me, other) { tell(other, "hurt", 5); noise(me, 10); remove(me
 
 ## Lifts
 
-A `moving` body goes where its speed says and carries characters: `me.vy = cos(tick() / 40.0);`. A jump from a lift rises as high as from the floor, measured from where it began, unless the lift is faster than the jump.
+A `moving` body goes where its speed says and carries characters: `me.vy = cos(tick() / 40.0);`. A jump from a lift rises as high as from the floor, measured from where it began, unless the lift is faster than the jump. What moves stops as long as it would press a character into something else, like a ceiling, and goes on when he is gone.
+
+## Stances: crouched, rolling, armed
+
+`"stances"` in a kind is a list of what it does with its whole body. The first is how it begins. The field `stance` comes with it and says which one it is in:
+
+```json
+"fields": { "low": false },
+"stances": [
+  { "name": "upright" },
+  { "name": "crouched", "when": "low", "high": 1.15, "takes": 0.25, "moves": { "idle": "Crouch_Idle", "walk": "Crouch_Walk" } },
+  { "name": "rolling", "act": "roll", "high": 0.85, "takes": 0.1 }
+]
+```
+
+- With `when` a stance lasts while that is true: of several the first one. When none is, it is the first stance. `me.low = held("crouch") == 1;` is all that the rule has to do.
+- Without `when` a rule begins it, `me.stance = "rolling";`, or another one leads to it. It lasts until a rule or its own `to` ends it, or until the movement in `act` is over. `"to": { "sits": "seconds > 2" }` names what follows, and when; `{ "when": "ended", "takes": 0.4 }` also says how long the change takes.
+- A condition asks for the fields of the thing, and for `fast` (its speed over the ground), `seconds` (in this stance), `ended` (the movement in `act`), `grounded`, `y` and `vy`: `"low && fast < 1"`, `"!low"`, `"weapon == 'sword'"`. In a list one of them must be true.
+- `high` makes the body of a `character` lower, if its shape is a capsule, a box or a cylinder. The feet stay, and so does `me.y`. Nobody stands up where there is no room: he stays low until there is, so ask `me.stance`, not the key. The eyes of `"view": "eyes"` go down too.
+- `moves` are the movements of its model then. Who names none for walking keeps those of the kind. `takes` are the seconds until all of it is seen, 0.17 if you leave it out.
+- `check` names stances to which nothing leads. Up to 32 in a kind.
+
+## Climbing
+
+`if pressed("jump") && climb(me, 2.1) { return; }` pulls a character up onto what is right before him, if its top is at most 2.1 above his feet and there is room on it. It gives `true` on the tick it begins, and then he goes up by himself, also on something that moves. His hands hold the edge, and a movement called `climb` in `moves` is shown and says how long it takes. `false`: it is too high, too low to need it, or not in front of him, so a jump can follow.
 
 ## Two players
 

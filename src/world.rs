@@ -1,6 +1,6 @@
 //! The game format: reads `game.json` into plain data, and reports every mistake in it at once.
 
-use crate::figure::{self, Bones, Clip, Figure, Fit, Move};
+use crate::figure::{self, Bones, Clip, Figure, Fit, Move, Path, Set};
 use crate::forces;
 use crate::land::{self, Land, Line, Way};
 use crate::mesh::{self, Mesh};
@@ -10,6 +10,7 @@ use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, MOST_SCENE, Rng, SCENE};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown};
+use crate::stance::{self, Low, Stance, When};
 use crate::texture::{self, Grey, Icon, Texture};
 use crate::{audio, model};
 use rapier3d::math::{Pose, Rotation, Vector};
@@ -161,6 +162,8 @@ pub struct Kind {
     pub soft: Option<Arc<Soft>>,
     /// The movements of its model.
     pub figure: Option<Figure>,
+    /// What it can do with its whole body, like standing and crouching. Mostly none.
+    pub stances: Vec<Stance>,
     /// What `check` says about its model.
     pub note: Option<String>,
     pub body: Body,
@@ -176,6 +179,17 @@ impl Kind {
     /// Whether there is something of it that others can touch.
     pub fn has_shape(&self) -> bool {
         self.shape.is_some() || !self.solid.is_empty()
+    }
+
+    /// Whether a field can have this value, if it is the one for the stance.
+    pub fn has_stance(&self, field: &str, v: &Value) -> Result<(), String> {
+        let known = || self.stances.iter().map(|s| s.name.as_str());
+        match v {
+            Value::Text(t) if field == stance::FIELD && !self.stances.is_empty() && !known().any(|n| n == t) => {
+                Err(unknown("stance", t, known()))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// What is drawn.
@@ -593,8 +607,8 @@ pub(crate) struct Reader {
     models: BTreeMap<String, Option<model::Model>>,
     /// The bones of files that only give movements.
     movers: BTreeMap<String, Option<Rc<Bones>>>,
-    /// The movements that were worked out, by their file, their number, and whether they are steps.
-    clips: BTreeMap<(String, usize, bool), Option<Arc<Clip>>>,
+    /// The movements that were worked out, by their file, their number, and what was done to them.
+    clips: BTreeMap<(String, usize, Path), Option<Arc<Clip>>>,
     /// How many kinds have movements, and how much room is left for all of these.
     figures: usize,
     /// Corners in the faces of all kinds.
@@ -635,6 +649,27 @@ struct Entry<'a> {
     json: &'a Json,
     group: Option<Group>,
 }
+
+/// One movement as a kind names it.
+struct Wanted<'a> {
+    /// Where that is, for messages.
+    at: String,
+    name: String,
+    which: usize,
+    /// What else is said about it.
+    more: Option<&'a Map<String, Json>>,
+    /// How fast to the left and ahead it is the right one, if it is one of many.
+    steps: Option<[f32; 2]>,
+}
+
+/// The stances of a kind with their names, in their order: the first is how it begins.
+fn each_stance(kind: &Json) -> impl Iterator<Item = (&str, &Json)> {
+    let all = kind.get("stances").and_then(Json::as_array).into_iter().flatten();
+    all.filter_map(|s| Some((s.get("name")?.as_str()?, s)))
+}
+
+/// What `steps` in the movements of a kind can say, and which way that is.
+const WAYS: [(&str, [f32; 2]); 4] = [("ahead", [0.0, 1.0]), ("back", [0.0, -1.0]), ("left", [1.0, 0.0]), ("right", [-1.0, 0.0])];
 
 /// Whether an entry of a level stands for all that is in a file. A kind can have a field with this name too.
 fn names_file(v: &Json) -> bool {
@@ -982,65 +1017,302 @@ impl Reader {
         Some(model)
     }
 
-    /// Which movements of a model a kind shows, and a line about them: those that `moves` names, and for standing, walking,
-    /// running and being in the air those whose names say so.
-    fn moves(&mut self, at: &str, v: Option<&Json>, path: &str, bones: &Bones, fit: Option<&Fit>) -> (Vec<Move>, String) {
-        let (names, at) = (bones.names(), format!("{at}.moves"));
+    /// The movements that an object names. `plain`: only those that a thing shows by itself.
+    fn named<'a>(&mut self, at: &str, v: Option<&'a Json>, names: &[String], plain: bool) -> Vec<Wanted<'a>> {
+        let mut out = Vec::new();
+        for (name, v) in self.object(at, v, &[]) {
+            let at = format!("{at}.{name}");
+            if let (Json::Array(all), "steps") = (v, name) {
+                if all.is_empty() || all.len() > figure::MOST_STEPS {
+                    self.say(
+                        &at,
+                        format!("must be a list of 1 to {} movements, each with the speed for which it is", figure::MOST_STEPS),
+                    );
+                    continue;
+                }
+                let from = out.len();
+                for (i, v) in all.iter().enumerate() {
+                    let at = format!("{at}[{i}]");
+                    self.object(&at, Some(v), &["move", "ahead", "back", "left", "right"]);
+                    let mut way = [0.0; 2];
+                    for (key, [left, ahead]) in WAYS {
+                        let fast = self.number(&format!("{at}.{key}"), v.get(key), 0.0, 0.0, 100.0);
+                        way = [way[0] + left * fast, way[1] + ahead * fast];
+                    }
+                    if out[from..].iter().any(|w: &Wanted| w.steps == Some(way)) {
+                        self.say(&at, "is for the same speed as one before: say how fast it goes \"ahead\", \"back\", \"left\" or \"right\"");
+                    } else if let Some(which) = self.movement(&at, v.get("move"), names) {
+                        out.push(Wanted { at, name: format!("steps {i}"), which, more: None, steps: Some(way) });
+                    }
+                }
+                continue;
+            }
+            self.name(&at, name);
+            let more = v.as_object();
+            if let Some(more) = more {
+                self.object(&at, Some(v), &["move", "whole", "at", "root"]);
+                if more.get("whole").is_some_and(|w| !w.is_boolean()) {
+                    self.say(&format!("{at}.whole"), "must be true or false: whether the legs move too while it walks");
+                }
+            }
+            if plain && !figure::PLAIN.iter().any(|p| p.0 == name) {
+                let all = figure::PLAIN.map(|p| p.0).join(", ");
+                self.say(&at, format!("a stance has {all} and \"steps\": what act() plays goes into the \"moves\" of the kind"));
+            } else if let Some(which) = self.movement(&at, more.map_or(Some(v), |o| o.get("move")), names) {
+                out.push(Wanted { at, name: name.to_string(), which, more, steps: None });
+            }
+        }
+        out
+    }
+
+    /// The number of a movement in its file.
+    fn movement(&mut self, at: &str, v: Option<&Json>, names: &[String]) -> Option<usize> {
+        let name = self.text(at, v);
+        let found = names.iter().position(|n| n == name);
+        if found.is_none() && !name.is_empty() {
+            self.say(at, unknown("movement", name, names.iter().take(60).map(String::as_str)));
+        }
+        found
+    }
+
+    /// Which movements of a model a kind shows, which of them by itself, and a line about them: those that `moves` names, for
+    /// standing, walking, running and being in the air those whose names say so, and then those of each stance.
+    fn moves(&mut self, at: &str, v: &Json, path: &str, bones: &Bones, fit: Option<&Fit>) -> (Vec<Move>, Vec<Set>, String) {
+        let names = bones.names();
         let plain = figure::PLAIN.map(|p| p.0);
         let guess = plain.into_iter().zip(figure::guess(&names)).filter_map(|(name, i)| Some((name, i?)));
-        let mut wanted: Vec<(&str, usize)> = guess.collect();
-        let (mut whole, mut moments) = (BTreeMap::new(), BTreeMap::new());
-        for (name, clip) in self.object(&at, v, &[]) {
-            let at = format!("{at}.{name}");
-            self.name(&at, name);
-            let own = clip.as_object();
-            own.iter().for_each(|_| drop(self.object(&at, Some(clip), &["move", "whole", "at"])));
-            if let Some(legs) = own.and_then(|o| o.get("whole")) {
-                match legs.as_bool() {
-                    Some(legs) => _ = whole.insert(name, legs),
-                    None => self.say(&format!("{at}.whole"), "must be true or false: whether the legs move too while it walks"),
-                }
-            }
-            moments.extend(own.and_then(|o| o.get("at")).map(|v| (name, v)));
-            let clip = self.text(&at, own.map_or(Some(clip), |o| o.get("move")));
-            match names.iter().position(|n| n == clip) {
-                Some(i) => {
-                    wanted.retain(|w| w.0 != name);
-                    wanted.push((name, i));
-                }
-                None if clip.is_empty() => {}
-                None => self.say(&at, unknown("movement", clip, names.iter().take(60).map(String::as_str))),
+        let new = |(name, which): (&str, usize)| Wanted {
+            at: format!("{at}.moves"),
+            name: name.into(),
+            which,
+            more: None,
+            steps: None,
+        };
+        let mut wanted: Vec<Wanted> = guess.map(new).collect();
+        for w in self.named(&format!("{at}.moves"), v.get("moves"), &names, false) {
+            wanted.retain(|old| old.name != w.name);
+            wanted.push(w);
+        }
+        // The first is how it stands. A sort would be 6 KB larger in the web build.
+        for name in plain.iter().rev() {
+            if let Some(i) = wanted.iter().position(|w| w.name == *name) {
+                let w = wanted.remove(i);
+                wanted.insert(0, w);
             }
         }
-        // The first is how it stands.
-        wanted.sort_by_key(|w| plain.iter().position(|p| *p == w.0).unwrap_or(plain.len()));
-        let mut moves = Vec::new();
-        for (name, i) in &wanted {
-            let key = (path.to_string(), *i, figure::steps(name));
-            if !self.clips.contains_key(&key) {
-                let new = bones.clip(*i, key.2, &mut self.room, fit);
-                let new = new.map_err(|e| self.say(&at, format!("{path}: the movement \"{}\": {e}", names[*i])));
-                self.clips.insert(key.clone(), new.ok().map(Arc::new));
+        let mut said: Vec<String> = wanted.iter().map(|w| format!("{} is \"{}\"", w.name, names[w.which])).collect();
+        let (mut used, mut moves): (Vec<usize>, _) = (wanted.iter().map(|w| w.which).collect(), Vec::new());
+        let own = self.set(path, bones, fit, wanted, &mut moves, "");
+        let mut sets = vec![own.clone()];
+        for (i, (name, v)) in each_stance(v).take(stance::MOST).enumerate() {
+            let wanted = self.named(&format!("{at}.stances.{name}.moves"), v.get("moves"), &names, true);
+            said.extend((!wanted.is_empty()).then(|| {
+                let all: Vec<String> = wanted.iter().map(|w| format!("{} is \"{}\"", w.name, names[w.which])).collect();
+                format!("{name}: {}", all.join(", "))
+            }));
+            used.extend(wanted.iter().map(|w| w.which));
+            let mut new = self.set(path, bones, fit, wanted, &mut moves, name);
+            // Whoever crouches does not run as if he stood, so all that go over the ground come from one of the two.
+            if new.steps.is_empty() && [1, 2, 4, 5, 6].iter().all(|n| new.plain[*n].is_none()) {
+                [1, 2, 4, 5, 6].iter().for_each(|n| new.plain[*n] = own.plain[*n]);
+                new.steps.clone_from(&own.steps);
             }
-            let Some(clip) = self.clips[&key].clone() else { continue };
-            let when = moments.get(name).copied();
-            if when.is_some() && plain.iter().chain(&EVENTS[..5]).any(|n| n == name) {
-                self.say(&format!("{at}.{name}"), "cannot have \"at\": give the movement that act() plays a name of its own");
-            }
-            let seconds = self.number(&format!("{at}.{name}.at"), when, 0.0, 0.0, clip.seconds);
-            // Those of this tick have already run.
-            let when = when.map(|_| ((seconds * TICKS_PER_SECOND as f32).round() as u32).max(1));
-            moves.push(Move { name: name.to_string(), whole: whole.get(name).copied().unwrap_or(clip.whole), clip, at: when });
+            [0, 3].iter().for_each(|n| new.plain[*n] = new.plain[*n].or(own.plain[*n]));
+            if i == 0 { sets[0] = new } else { sets.push(new) }
         }
-        let shown: Vec<String> = wanted.iter().map(|(name, i)| format!("{name} is \"{}\"", names[*i])).collect();
-        let rest: Vec<&str> =
-            names.iter().enumerate().filter(|(i, _)| !wanted.iter().any(|w| w.1 == *i)).map(|(_, n)| n.as_str()).collect();
-        let mut said = if shown.is_empty() { "no movement is used".to_string() } else { shown.join(", ") };
+        let rest: Vec<&str> = names.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, n)| n.as_str()).collect();
+        let mut said = if said.is_empty() { "no movement is used".to_string() } else { said.join(", ") };
         if !rest.is_empty() {
             let more = if rest.len() > 60 { ", ..." } else { "" };
             said += &format!("; \"moves\" can also name {}{more}", rest[..rest.len().min(60)].join(", "));
         }
-        (moves, said)
+        (moves, sets, said)
+    }
+
+    /// Works these movements out and puts them to the others, and says which of them a thing shows by itself.
+    fn set(
+        &mut self,
+        path: &str,
+        bones: &Bones,
+        fit: Option<&Fit>,
+        wanted: Vec<Wanted>,
+        moves: &mut Vec<Move>,
+        stance: &str,
+    ) -> Set {
+        let (plain, mut set) = (figure::PLAIN.map(|p| p.0), Set::default());
+        for Wanted { at, name, which, more, steps } in wanted {
+            let get = |key: &str| more.and_then(|m| m.get(key));
+            let usual = plain.iter().position(|p| *p == name);
+            let own = usual.is_none() && steps.is_none();
+            let goes = figure::steps(&name) || steps.is_some_and(|s| s != [0.0; 2]);
+            let root = get("root").is_some_and(|r| *r != Json::Bool(false));
+            if root && !own {
+                self.say(
+                    &format!("{at}.root"),
+                    "is for movements that act() or a stance plays once: what walks goes as fast as its rules say",
+                );
+            }
+            let key = (
+                path.to_string(),
+                which,
+                if root {
+                    Path::Root
+                } else if goes {
+                    Path::Steps
+                } else {
+                    Path::Stays
+                },
+            );
+            if !self.clips.contains_key(&key) {
+                let new = bones.clip(which, key.2, &mut self.room, fit);
+                let new = new.map_err(|e| self.say(&at, format!("{path}: the movement \"{}\": {e}", bones.names()[which])));
+                self.clips.insert(key.clone(), new.ok().map(Arc::new));
+            }
+            let Some(clip) = self.clips[&key].clone() else { continue };
+            let whole = get("whole").and_then(Json::as_bool).unwrap_or(clip.whole || root);
+            let far = match get("root").filter(|_| root) {
+                None | Some(Json::Bool(_)) => None,
+                v => Some(self.number(&format!("{at}.root"), v, 1.0, 0.01, 100.0)),
+            };
+            let goes = clip.gone.last().map_or([0.0; 2], |g| [Vector::new(g.x, 0.0, g.z).length(), g.y.abs()]);
+            if root && goes[0] < 1e-4 && (far.is_some() || goes[1] < 1e-4) {
+                self.say(&format!("{at}.root"), "needs a movement that goes somewhere in its file: this one stays in its place");
+            }
+            let events = self.events(&at, &name, get("at"), clip.seconds, own);
+            let root = root.then(Default::default);
+            match (usual, steps) {
+                (Some(n), _) => set.plain[n] = Some(moves.len()),
+                (_, Some([0.0, 0.0])) => set.plain[0] = Some(moves.len()),
+                (_, Some(at)) => set.steps.push((moves.len(), at)),
+                _ => {}
+            }
+            // Rules cannot say the names of those that belong to a stance.
+            let name = if stance.is_empty() { name } else { format!("{name} of {stance}") };
+            moves.push(Move { name, whole, clip, events, root, far });
+        }
+        set
+    }
+
+    /// When a movement runs rules: at one moment the one with its name, or `{ "step": [0.2, 0.7] }`.
+    fn events(&mut self, at: &str, name: &str, v: Option<&Json>, seconds: f32, own: bool) -> Vec<(u32, String)> {
+        let at = format!("{at}.at");
+        let Some(v) = v else { return Vec::new() };
+        if !own || v.as_object().is_none() && EVENTS[..5].contains(&name) {
+            self.say(at.trim_end_matches(".at"), "cannot have \"at\": give the movement that act() plays a name of its own");
+            return Vec::new();
+        }
+        let mut all: Vec<(String, &str, &Json)> = Vec::new();
+        for (event, v) in self.object(&at, Some(v).filter(|v| v.is_object()), &[]) {
+            let at = format!("{at}.{event}");
+            self.name(&at, event);
+            if EVENTS[..5].contains(&event) {
+                self.say(&at, "this name is taken by a rule of every kind, pick another");
+            }
+            let list = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
+            all.extend(list.iter().map(|v| (at.clone(), event, v)));
+        }
+        if !v.is_object() {
+            all.push((at.clone(), name, v));
+        }
+        if all.len() > figure::MOST_EVENTS {
+            self.say(&at, format!("has {} moments, and the limit is {}", all.len(), figure::MOST_EVENTS));
+            return Vec::new();
+        }
+        let mut one = |(at, event, v): (String, &str, &Json)| {
+            let seconds = self.number(&at, Some(v), 0.0, 0.0, seconds);
+            // Those of this tick have already run.
+            (((seconds * TICKS_PER_SECOND as f32).round() as u32).max(1), event.to_string())
+        };
+        let mut out: Vec<_> = all.into_iter().map(&mut one).collect();
+        out.sort();
+        out
+    }
+
+    /// The stances of a kind, and the field that says which one a thing is in.
+    fn stances(
+        &mut self,
+        at: &str,
+        v: &Json,
+        shape: Option<&String>,
+        figure: Option<&Figure>,
+        fields: &mut Fields,
+    ) -> Vec<Stance> {
+        let at = format!("{at}.stances");
+        let members: Vec<(&str, &Json)> = each_stance(v).collect();
+        let names: Vec<&str> = members.iter().map(|m| m.0).collect();
+        let many = v.get("stances").and_then(Json::as_array).map_or(0, Vec::len);
+        if v.get("stances").is_some() && (many == 0 || names.len() < many) {
+            self.say(&at, "must be a list like [{ \"name\": \"upright\" }, { \"name\": \"crouched\", \"when\": \"low\" }], each with a name");
+        }
+        let Some(first) = names.first() else { return Vec::new() };
+        if names.len() > stance::MOST {
+            self.say(&at, format!("holds {} stances, and the limit is {}", names.len(), stance::MOST));
+            return Vec::new();
+        }
+        for name in stance::ASKS.iter().filter(|a| fields.iter().any(|f| f.0 == **a)) {
+            self.say(
+                &format!("{at}: {name}"),
+                "a field of this kind has this name, which stands for something else in \"when\": give it another",
+            );
+        }
+        fields.push((stance::FIELD.into(), Value::Text(first.to_string())));
+        let ticks = |seconds: f32| (seconds * TICKS_PER_SECOND as f32).round() as u32;
+        let mut out = Vec::new();
+        for (i, (name, v)) in members.iter().enumerate() {
+            let at = format!("{at}.{name}");
+            self.name(&at, name);
+            if names[..i].contains(name) {
+                self.say(&at, "two stances have this name");
+            }
+            self.object(&at, Some(v), &["name", "moves", "high", "act", "takes", "when", "to"]);
+            let high = v.get("high").map(|h| self.number(&format!("{at}.high"), Some(h), 1.0, 0.0, 1000.0));
+            let low = high.zip(shape).and_then(|(h, s)| Low::new(s, h).map_err(|e| self.say(&format!("{at}.high"), e)).ok());
+            let act = v.get("act").map(|a| self.text(&format!("{at}.act"), Some(a))).filter(|a| !a.is_empty());
+            let act = act.and_then(|name| {
+                let known = || figure.iter().flat_map(|f| &f.moves).map(|m| m.name.as_str()).filter(|n| !n.contains(' '));
+                let found = known().position(|n| n == name);
+                if found.is_none() {
+                    let how = "name it in the \"moves\" of the kind, which needs a \"model\" with movements";
+                    self.say(&format!("{at}.act"), format!("{} ({how})", unknown("movement", name, known())));
+                }
+                found
+            });
+            if v.get("moves").is_some() && figure.is_none() {
+                self.say(&format!("{at}.moves"), "needs a \"model\" with movements, as a .glb file can have them");
+            }
+            let acts = v.get("act").is_some();
+            let when = v.get("when").map(|w| self.when(&format!("{at}.when"), w, fields, acts));
+            if i == 0 && when.is_some() {
+                self.say(&format!("{at}.when"), "the first stance is the one when no other is true: leave this out");
+            }
+            let mut to = Vec::new();
+            for (next, way) in self.object(&format!("{at}.to"), v.get("to"), &names) {
+                let at = format!("{at}.to.{next}");
+                let more = way.as_object();
+                more.iter().for_each(|_| drop(self.object(&at, Some(way), &["when", "takes"])));
+                let slow = more
+                    .and_then(|m| m.get("takes"))
+                    .map(|t| ticks(self.number(&format!("{at}.takes"), Some(t), 0.0, 0.0, 10.0)));
+                let when = more.map_or(Some(way), |m| m.get("when"));
+                let when = self.when(&at, when.unwrap_or(&Json::Null), fields, acts);
+                to.extend(names.iter().position(|n| *n == next).filter(|n| *n != i).map(|n| (n, slow, when)));
+            }
+            let takes = ticks(self.number(&format!("{at}.takes"), v.get("takes"), stance::TAKES, 0.0, 10.0));
+            out.push(Stance { name: name.to_string(), low, act, takes, when, to });
+        }
+        out
+    }
+
+    /// One condition, or a list of them of which one must be true.
+    fn when(&mut self, at: &str, v: &Json, fields: &Fields, acts: bool) -> When {
+        let mut out = When::default();
+        for v in v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice) {
+            match v.as_str() {
+                Some(text) => out.add(text, fields, acts).unwrap_or_else(|e| self.say(at, e)),
+                None => self.say(at, "must be a text like \"low && fast < 1\", or a list of them"),
+            }
+        }
+        out
     }
 
     /// The file whose movements a model takes instead of its own, how its bones follow that, and a line about those that do not.
@@ -1084,11 +1356,12 @@ impl Reader {
         for (name, v) in all {
             let at = format!("{at}.{name}");
             let own = v.as_object();
-            own.iter().for_each(|_| drop(self.object(&at, Some(v), &["on", "at", "turn"])));
+            own.iter().for_each(|_| drop(self.object(&at, Some(v), &["on", "at", "turn", "second"])));
             let get = |key: &str| own.and_then(|o| o.get(key));
             let on = self.text(&at, own.map_or(Some(v), |o| o.get("on")));
             let place = get("at").map_or([0.0; 3], |p| self.position(&format!("{at}.at"), Some(p)));
             let pose = Pose::from_parts(place.into(), self.turned(&format!("{at}.turn"), get("turn")));
+            let second = get("second").map(|p| self.position(&format!("{at}.second"), Some(p)));
             let Some(kind) = kinds.iter().position(|k| k.name == name) else {
                 self.say(&at, unknown("kind", name, kinds.iter().map(|k| k.name.as_str())));
                 continue;
@@ -1117,7 +1390,7 @@ impl Reader {
                 self.say(&at, "needs a \"model\" with bones and movements, which carries it");
                 return;
             };
-            if let Err(e) = figure.carry(model, kind, &item, on, pose) {
+            if let Err(e) = figure.carry(model, kind, &item, on, pose, second) {
                 self.say(&at, e);
             }
         }
@@ -1706,11 +1979,11 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 40] = [
-            "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity", "arc", "metal",
-            "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits", "grass", "fields",
-            "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn", "passes", "solid",
-            "clips", "heights", "layers",
+        const KNOWN: [&str; 41] = [
+            "stances", "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size", "opacity",
+            "arc", "metal", "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels", "emits",
+            "grass", "fields", "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges", "worn",
+            "passes", "solid", "clips", "heights", "layers",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -1824,22 +2097,22 @@ impl Reader {
                             return Err(format!("only {} kinds can have a model with bones", figure::MOST_KINDS));
                         }
                         let other = v.get("clips").and_then(|v| self.clips(&kind, v, &bones, load));
-                        let (moves, said) = match &other {
+                        let (moves, sets, said) = match &other {
                             Some((from, clips, fit, lost)) => {
                                 let key = format!("{path} with {clips}");
-                                let (moves, said) = self.moves(&kind, v.get("moves"), &key, from, Some(fit));
-                                (moves, said + lost.as_str())
+                                let (moves, sets, said) = self.moves(&kind, v, &key, from, Some(fit));
+                                (moves, sets, said + lost.as_str())
                             }
                             // Its mistake is known already, and its own movements have other names.
                             None if v.get("clips").is_some() => return model::fit(bones.still(m.mesh), &shape),
-                            None => self.moves(&kind, v.get("moves"), &path, &bones, None),
+                            None => self.moves(&kind, v, &path, &bones, None),
                         };
                         if moves.is_empty() {
                             let (mesh, better) = model::fit(bones.still(m.mesh), &shape)?;
                             return Ok((mesh, better.or((!bones.names().is_empty()).then(|| format!("note: {name}: {said}")))));
                         }
                         let mut mesh = m.mesh;
-                        let new = Figure::new(moves, &bones, &mut mesh, &shape)?;
+                        let new = Figure::new(moves, sets, &bones, &mut mesh, &shape)?;
                         self.moved += new.faces.list.len();
                         if self.moved > model::MOST_MOVED {
                             return Err(format!("the faces of all kinds together move more than {} corners", model::MOST_MOVED));
@@ -1971,6 +2244,15 @@ impl Reader {
         let friction = self.number(&format!("{at}.friction"), v.get("friction"), 0.5, 0.0, 10.0);
         let soft = shape.as_ref().filter(|_| body == Some(Body::Soft) && model.is_none());
         let soft = soft.and_then(|s| Soft::new(s, pins, stiff, mass, friction)).map(Arc::new);
+        let mut fields = self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat());
+        if v.get("stances").is_some() && fields.iter().any(|f| f.0 == stance::FIELD) {
+            self.say(&format!("{at}.fields.stance"), "this name is taken: it says which of \"stances\" it is in");
+        }
+        let lower = each_stance(v).any(|s| s.1.get("high").is_some());
+        if lower && body != Some(Body::Character) {
+            self.say(&format!("{at}.stances"), "only the body \"character\" can be lower in one of them: leave out \"high\"");
+        }
+        let stances = self.stances(&at, v, shape.as_ref(), figure.as_ref(), &mut fields);
         Kind {
             name: name.to_string(),
             mass,
@@ -2005,7 +2287,8 @@ impl Reader {
             bounce,
             friction,
             paint,
-            fields: self.fields(&format!("{at}.fields"), v.get("fields"), &[&BUILT_IN[..], &["at"]].concat()),
+            fields,
+            stances,
         }
     }
 
@@ -2496,7 +2779,7 @@ impl Reader {
                 Some(new) => {
                     let at = format!("{at}.{name}");
                     let new = self.value(&at, new);
-                    if let Err(e) = old.accepts(&new) {
+                    if let Err(e) = old.accepts(&new).and_then(|()| kinds[kind].has_stance(name, &new)) {
                         self.say(&at, e);
                     }
                     new.like(old)

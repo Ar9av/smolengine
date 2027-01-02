@@ -147,7 +147,7 @@ A game has 16.7 ms for each tick and its picture.
 
 The last column is from the day before, when the player was smaller and surfaces had no relief. Of valley-run only places without a fire in view were timed: more than 900 things, hills and grass. The wide forest has about 16 million trees, bushes and stones, and about 34,000 of them are there at a time: those within about a kilometer, drawn up to 900 units away. A thick forest close to the camera costs the most: 11.8 ms and 400 MB in [tests/forest](tests/forest).
 
-A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 110 KB, with six movements and five faces.
+A figure with 65 bones and 13,700 triangles costs little: one of them in the style close to real takes 5.3 to 5.8 ms for a tick and its picture at 1920 x 1080, 20 take 6.6 ms, and 100 take 9.7 ms. Its file has 7.9 MB with 45 movements; `export --web` makes 1.8 MB of it for a game that uses 6. The [own figure](games/stroll/figure.py) of this repository has 162 KB, with twelve movements and five faces.
 
 Light that bounces and mirrors together add about 3 ms to each picture of the pier. The light also takes about 0.13 s at the start of each level.
 

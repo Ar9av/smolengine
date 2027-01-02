@@ -1,6 +1,6 @@
 //! Figures that move: the bones and movements of a `.glb` model, which of them a thing shows now, and how it stands then.
-//! All of it is only to be seen: rules cannot read it, and no world ends differently because of it. Only how long a movement takes
-//! and its `Move::at` reach the world, and those are as in the files.
+//! Nearly all of it is only to be seen: rules cannot read it, and no world ends differently because of it. Only how long a movement takes,
+//! its `Move::events` and its `Move::root` reach the world.
 
 use crate::mesh::Mesh;
 use crate::model::{File, whole};
@@ -28,6 +28,9 @@ const FRAMES_PER_SECOND: f32 = 30.0;
 const DT: f32 = 1.0 / TICKS_PER_SECOND as f32;
 /// How much of one movement gives way to the next in a tick.
 const FADE: f32 = 0.1;
+/// Movements between which one stance blends, and events in one movement.
+pub const MOST_STEPS: usize = 24;
+pub const MOST_EVENTS: usize = 32;
 
 /// The movements that a thing shows by itself, and words in the names of movements that mean them, the best first.
 pub const PLAIN: [(&str, &[&str]); 7] = [
@@ -97,6 +100,8 @@ pub struct Rig {
     joints: Vec<Joint>,
     /// The hip, the knee and the foot of each leg.
     legs: Vec<[usize; 3]>,
+    /// The shoulder, the elbow and the hand of the right arm and of the left one.
+    arms: [Option<[usize; 3]>; 2],
     head: Option<usize>,
     /// Where the body above the legs begins, and what holds the head and the arms.
     waist: Option<usize>,
@@ -146,6 +151,8 @@ pub struct Clip {
     /// How often its first foot rises, and how much of a step is over when it begins.
     strides: f32,
     ahead: f32,
+    /// How far its hips went until each frame, as large as in the file, if that was taken out of it.
+    pub gone: Vec<Vec3>,
 }
 
 /// One that a kind can show.
@@ -156,8 +163,32 @@ pub struct Move {
     pub clip: Arc<Clip>,
     /// Its legs must move too.
     pub whole: bool,
-    /// After how many ticks a rule with its name runs.
-    pub at: Option<u32>,
+    /// After how many ticks which rules run.
+    pub events: Vec<(u32, String)>,
+    /// Where it carries who does it, until each tick, and whether that goes up or down too. Empty before `Figure::new`.
+    pub root: Option<(Vec<[f32; 3]>, bool)>,
+    /// How far it goes ahead in all, if that is not as in the file.
+    pub far: Option<f32>,
+}
+
+/// What a thing shows by itself in one of its stances.
+#[derive(Clone, Debug, Default)]
+pub struct Set {
+    /// Those of `PLAIN`.
+    pub plain: [Option<usize>; 7],
+    /// Instead of those that go over the ground: movements, and how fast to its left and ahead each of them is the right one.
+    pub steps: Vec<(usize, [f32; 2])>,
+}
+
+/// What brings a file into the form in which a kind shows one of its movements.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Path {
+    /// As it is.
+    Stays,
+    /// It goes over the ground at one speed, which is taken out of it.
+    Steps,
+    /// However its hips go is taken out of it, and moves the thing.
+    Root,
 }
 
 impl Clip {
@@ -272,6 +303,11 @@ impl Rig {
         let waist = head.or(hand).zip(rig.legs.first()).map(|(top, leg)| below(top, leg[2]));
         let chest = head.zip(hand).map(|(head, hand)| rig.joints[below(head, hand)].parent);
         (rig.waist, rig.chest) = (waist, chest);
+        rig.arms = ["r", "l"].map(|side| {
+            let hand = rig.hand(side)?;
+            let above = |i: usize| rig.joints[i].parent;
+            Some([above(above(hand)), above(hand), hand]).filter(|a| a[0] > 0)
+        });
         (rig, which)
     }
 
@@ -332,6 +368,22 @@ impl Rig {
         let (low, far) = mesh_bounds(joints.chunks(many).map(|f| f[hips] - Vec3::Y * f[foot].y));
         low.y < high * 0.3 || (far - low).with_y(0.0).length() > high
     }
+
+    /// Where the hips go in a movement, seen from its first frame. Up and down only if it ends higher or lower than it began,
+    /// and then without what they bob: who rolls goes down and comes up again, which is not a way.
+    fn goes(&self, joints: &[Vec3], hips: usize) -> Vec<Vec3> {
+        let many = self.joints.len();
+        let way: Vec<Vec3> = joints.chunks(many).map(|f| f[hips] - joints[hips]).collect();
+        let last = way.last().map_or(0.0, |w| w.y);
+        let (low, high) = mesh_bounds(joints[..many].iter().copied());
+        let climbs = last.abs() > (high.y - low.y) * 0.1;
+        let mut most = 0.0_f32;
+        let one = |w: &Vec3| {
+            most = most.max((w.y / last).min(1.0));
+            w.with_y(if climbs { most * last } else { 0.0 })
+        };
+        way.iter().map(one).collect()
+    }
 }
 
 impl Bones {
@@ -353,9 +405,8 @@ impl Bones {
         mesh
     }
 
-    /// Works one movement out, for these bones or for those of another file. With `steps` it stays in its place, however far it goes
-    /// in the file. `room` is what is left for all.
-    pub fn clip(&self, which: usize, steps: bool, room: &mut usize, fit: Option<&Fit>) -> Result<Clip, String> {
+    /// Works one movement out, for these bones or for those of another file. `room` is what is left for all.
+    pub fn clip(&self, which: usize, path: Path, room: &mut usize, fit: Option<&Fit>) -> Result<Clip, String> {
         struct Track {
             joint: usize,
             part: usize,
@@ -473,9 +524,15 @@ impl Bones {
             frames.extend(own);
         }
         let name = j["animations"][which]["name"].as_str().unwrap_or_default().to_string();
-        let mut clip =
-            Clip { name, frames, faces, seconds: long.max(DT), whole: rig.whole(&joints), speed: None, strides: 1.0, ahead: 0.0 };
-        if steps {
+        let whole = rig.whole(&joints);
+        let (seconds, gone) = (long.max(DT), Vec::new());
+        let mut clip = Clip { name, frames, faces, seconds, whole, speed: None, strides: 1.0, ahead: 0.0, gone };
+        if path == Path::Root {
+            let hips = rig.legs.first().map_or(1, |l| rig.joints[l[0]].parent).min(many - 1);
+            clip.gone = rig.goes(&joints, hips);
+            clip.gone.iter().enumerate().for_each(|(i, gone)| clip.frames[i * many].at -= *gone);
+        }
+        if path == Path::Steps {
             let middle = |i: usize| joints[i * many..][..many].iter().sum::<Vec3>() / many as f32;
             let gone = (middle(count - 1) - middle(0)) * Vec3::new(1.0, 0.0, 1.0);
             for i in 0..count {
@@ -707,8 +764,8 @@ pub type Ground<'a> = &'a dyn Fn(Vec3, f32) -> (f32, Vec3);
 pub struct Figure {
     /// The first is how it stands.
     pub moves: Vec<Move>,
-    /// Those of `PLAIN`.
-    plain: [Option<usize>; 7],
+    /// What it shows by itself: first as its kind, or in its first stance, and then in the others.
+    sets: Vec<Set>,
     rig: Arc<Rig>,
     /// As in `Bones`.
     bones: Vec<(usize, Mat4)>,
@@ -719,6 +776,8 @@ pub struct Figure {
     blinks: Vec<usize>,
     /// The kinds that it carries. The last bones are theirs.
     pub carried: Vec<usize>,
+    /// The arm that helps to hold one of them, which one that is, and where on it the hand goes.
+    second: Vec<(usize, usize, Vec3)>,
     /// How high its feet are when it stands, as large as in the file.
     sole: f32,
     /// How much larger than in the file, the same for a corner as it is kept, and how far it is moved then.
@@ -731,7 +790,7 @@ pub struct Figure {
 
 impl Figure {
     /// Makes it as high as the shape, standing on its bottom. Its width does not count: arms can reach far.
-    pub fn new(moves: Vec<Move>, bones: &Bones, mesh: &mut Mesh, shape: &Mesh) -> Result<Self, String> {
+    pub fn new(mut moves: Vec<Move>, sets: Vec<Set>, bones: &Bones, mesh: &mut Mesh, shape: &Mesh) -> Result<Self, String> {
         let (low, high) = mesh_bounds(shape.vertices.iter().map(|v| Vec3::from(v.at)));
         let mut first = bones.rig.rest();
         moves.first().ok_or("it has no movements")?.clip.mix(0.0, &mut first, |_| 1.0);
@@ -751,7 +810,16 @@ impl Figure {
         mesh.vertices.iter_mut().for_each(|v| v.at = v.at.map(|a| a * scale * inner));
         let middle = (from + to) / 2.0;
         let by = Vec3::new((low.x + high.x) / 2.0, low.y, (low.z + high.z) / 2.0) - Vec3::new(middle.x, from.y, middle.z) * scale;
-        let plain = PLAIN.map(|p| moves.iter().position(|m| m.name == p.0));
+        for m in moves.iter_mut().filter(|m| m.root.is_some()) {
+            let (gone, last) = (&m.clip.gone, m.clip.gone.len().saturating_sub(1));
+            let large = m.far.map_or(scale, |far| far / gone[last].with_y(0.0).length());
+            let at = |tick: u32| {
+                let at = (tick as f32 * DT / m.clip.seconds).min(1.0) * last as f32;
+                let n = (at as usize).min(last);
+                (gone[n].lerp(gone[(n + 1).min(last)], at - n as f32) * large).to_array()
+            };
+            m.root = Some(((0..=m.clip.ticks()).map(at).collect(), gone[last].y != 0.0));
+        }
         let (rig, holds) = (bones.rig.clone(), bones.holds.clone());
         let mut faces = bones.faces.clone();
         faces.list.iter_mut().for_each(|f| f[..3].iter_mut().for_each(|a| *a *= scale * inner));
@@ -763,13 +831,14 @@ impl Figure {
         Ok(Self {
             falls,
             moves,
-            plain,
+            sets,
             rig,
             bones: bones.bones.clone(),
             holds,
             faces,
             blinks,
             carried: Vec::new(),
+            second: Vec::new(),
             sole,
             scale,
             ratio: 1.0 / inner,
@@ -779,7 +848,15 @@ impl Figure {
 
     /// Puts another kind, which looks like `item`, into its hand or to another place. In a hand its front is where the fingers
     /// begin, and its top is at the thumb. Everywhere else it stands like the figure.
-    pub fn carry(&mut self, mesh: &mut Mesh, kind: usize, item: &Mesh, on: &str, pose: Pose) -> Result<(), String> {
+    pub fn carry(
+        &mut self,
+        mesh: &mut Mesh,
+        kind: usize,
+        item: &Mesh,
+        on: &str,
+        pose: Pose,
+        second: Option<[f32; 3]>,
+    ) -> Result<(), String> {
         let joint = self.rig.spot(on).ok_or_else(|| {
             let usual = ["hand", "left hand", "head", "back"].into_iter().filter(|s| self.rig.spot(s).is_some());
             let all = self.rig.joints.iter().skip(1).take(60).map(|j| j.called.as_str());
@@ -816,6 +893,11 @@ impl Figure {
         let hold = [self.bones.len() as u8, 0, 0, 0, 255, 0, 0, 0];
         Arc::make_mut(&mut self.holds).extend(vec![hold; item.vertices.len()]);
         mesh.add(item, &Pose::IDENTITY, None);
+        if let Some(at) = second {
+            let arm = usize::from(self.rig.arms[0].is_some_and(|a| self.rig.part(a[2]).contains(&joint)));
+            self.rig.arms[arm].ok_or("its model has no other arm for \"second\"")?;
+            self.second.push((arm, self.carried.len(), Vec3::from(at)));
+        }
         self.bones.push((joint, held));
         self.carried.push(kind);
         Ok(())
@@ -849,7 +931,7 @@ impl Figure {
 
     /// The speed at which a movement goes as in the file.
     fn pace(&self, which: usize) -> f32 {
-        let usual = if self.plain[2] == Some(which) { 3.0 } else { 1.2 };
+        let usual = if self.sets.iter().any(|s| s.plain[2] == Some(which)) { 3.0 } else { 1.2 };
         self.moves[which].clip.speed.map_or(usual, |s| s * self.scale)
     }
 
@@ -858,7 +940,48 @@ impl Figure {
         let clip = &self.moves[which].clip;
         let part = time / clip.seconds;
         // A jump ends in one pose. What is made for falling goes on.
-        if self.plain[3] != Some(which) || clip.name.ends_with("Loop") { part.rem_euclid(1.0) } else { part }
+        let air = self.sets.iter().any(|s| s.plain[3] == Some(which));
+        if !air || clip.name.ends_with("Loop") { part.rem_euclid(1.0) } else { part }
+    }
+
+    /// Bends a leg or an arm until its end is at a place, or as close as it can be. A straight one bends around `straight`.
+    fn bend(&self, at: &mut [Mat4], [hip, knee, foot]: [usize; 3], goal: Vec3, straight: Vec3) -> bool {
+        let [a, b, c] = [hip, knee, foot].map(|i| place(&at[i]));
+        let (upper, lower) = (a.distance(b), b.distance(c));
+        if upper.min(lower) * self.scale < 0.01 {
+            return false;
+        }
+        let bend = |far: f32| {
+            let far = far.clamp((upper - lower).abs() * 1.01, (upper + lower) * 0.9995);
+            ((upper * upper + lower * lower - far * far) / (2.0 * upper * lower)).clamp(-1.0, 1.0).acos()
+        };
+        let axis = ((b - a).cross(c - b) + straight * upper * lower * 0.1).normalize_or(straight);
+        turn(at, self.rig.part(knee), Quat::from_axis_angle(axis, bend(c.distance(a)) - bend(goal.distance(a))));
+        let from = (place(&at[foot]) - a).normalize_or(Vec3::NEG_Y);
+        turn(at, self.rig.part(hip), Quat::from_rotation_arc(from, (goal - a).normalize_or(Vec3::NEG_Y)));
+        true
+    }
+
+    /// Brings a hand to a place in the space of the joints, so much of the way. The elbow goes down, out and back.
+    fn reach(&self, at: &mut [Mat4], side: usize, goal: Vec3, share: f32) {
+        let Some(arm) = self.rig.arms[side].filter(|_| share > 0.0) else { return };
+        let [a, b, c] = arm.map(|i| place(&at[i]));
+        let long = a.distance(b) + b.distance(c);
+        // Nobody can hold what is far away or behind him, and it would look as if he tried.
+        let far = 1.0 - ((goal.distance(a) / long - 1.15) / 0.35).clamp(0.0, 1.0);
+        let behind = ((goal - a).normalize_or_zero().z + 0.75).clamp(0.0, 0.25) * 4.0;
+        let share = share * far * behind;
+        if share <= 0.0 || !self.bend(at, arm, c.lerp(goal, share), Vec3::NEG_X) {
+            return;
+        }
+        let [a, b, c] = arm.map(|i| place(&at[i]));
+        let Some(along) = (c - a).try_normalize() else { return };
+        let out = if side == 0 { -0.45 } else { 0.45 };
+        let [is, wanted] = [b - a, Vec3::new(out, -1.0, -0.35)].map(|v| v.reject_from_normalized(along).normalize_or_zero());
+        if is != Vec3::ZERO && wanted != Vec3::ZERO {
+            let turned = along.dot(is.cross(wanted)).atan2(is.dot(wanted));
+            turn(at, self.rig.part(arm[0]), Quat::from_axis_angle(along, turned * share));
+        }
     }
 
     /// Brings the feet to the ground: the whole body as low as the lowest foot needs, and then the knees bend.
@@ -880,21 +1003,11 @@ impl Figure {
         let low = all.clone().fold(f32::MAX, f32::min) * 0.65 + all.sum::<f32>() / legs.len() as f32 * 0.35;
         at.iter_mut().for_each(|m| m.w_axis.y += low);
         for (([hip, knee, foot], (up, way)), kept) in legs.iter().copied().zip(found).zip(feet) {
-            let [a, b, c] = [hip, knee, foot].map(|i| place(&at[i]));
             let (goal, was) = (place(&kept[0]) + Vec3::Y * up, place(&kept[0]));
-            let (upper, lower) = (a.distance(b), b.distance(c));
-            if upper.min(lower) * self.scale < 0.01 {
+            // A straight leg bends with its knee forward.
+            if !self.bend(at, [hip, knee, foot], goal, Vec3::X) {
                 continue;
             }
-            let bend = |far: f32| {
-                let far = far.clamp((upper - lower).abs() * 1.01, (upper + lower) * 0.9995);
-                ((upper * upper + lower * lower - far * far) / (2.0 * upper * lower)).clamp(-1.0, 1.0).acos()
-            };
-            // A straight leg bends with its knee forward.
-            let axis = ((b - a).cross(c - b) + Vec3::X * upper * lower * 0.1).normalize_or(Vec3::X);
-            turn(at, self.rig.part(knee), Quat::from_axis_angle(axis, bend(c.distance(a)) - bend(goal.distance(a))));
-            let from = (place(&at[foot]) - a).normalize_or(Vec3::NEG_Y);
-            turn(at, self.rig.part(hip), Quat::from_rotation_arc(from, (goal - a).normalize_or(Vec3::NEG_Y)));
             // The foot itself stays as it was, apart from the slope.
             let lean = Quat::from_rotation_arc(Vec3::Y, way);
             let m = Mat4::from_rotation_translation(lean, place(&at[foot]) - lean * was);
@@ -902,24 +1015,33 @@ impl Figure {
         }
     }
 
+    /// Whether it has the right arm, or with 1 the left one.
+    pub fn has_arm(&self, side: usize) -> bool {
+        self.rig.arms[side].is_some()
+    }
+
+    fn set(&self, which: usize) -> &Set {
+        &self.sets[which.min(self.sets.len() - 1)]
+    }
+
     /// The movements that are seen now: which, how much of it is over, how much of it is seen over those before, and whether a rule
     /// asked for it.
     fn playing<'a>(&'a self, m: &'a Motion, after: u32) -> impl Iterator<Item = (&'a Clip, f32, f32, bool)> {
         // After the end of a game nobody walks on, but whoever falls still falls.
         let (more, mut sum) = (after as f32 * DT, 0.0);
-        let plain = m.shares.iter().enumerate().filter(|s| *s.1 > 0.0).map(move |(i, share)| {
+        let plain = m.shares.iter().map(move |((slot, which), share)| {
             sum += share;
-            let which = self.plain[i].unwrap_or(0);
+            // A game that was changed while it runs can have fewer movements.
+            let which = (*which).min(self.moves.len() - 1);
             let clip = &*self.moves[which].clip;
-            let part = match i {
-                0 => self.part(which, m.time + if self.plain[0].is_some() { more } else { 0.0 }),
+            let part = match slot {
+                0 => self.part(which, m.time + if self.set(m.set).plain[0].is_some() { more } else { 0.0 }),
                 3 => self.part(which, m.fell),
                 _ => ((m.stride - clip.ahead) / clip.strides).rem_euclid(1.0),
             };
             (clip, part, share / sum, false)
         });
         let acts = m.acts.iter().rev().filter(|a| a.share > 0.0).map(move |a| {
-            // A game that was changed while it runs can have fewer movements.
             let clip = &*self.moves[a.which.min(self.moves.len() - 1)].clip;
             (clip, (a.ticks + after) as f32 * DT / clip.seconds, a.share * a.share * (3.0 - 2.0 * a.share), true)
         });
@@ -984,6 +1106,14 @@ impl Figure {
                 turn(&mut at, self.rig.part(joint), Quat::from_rotation_y(side * part) * Quat::from_rotation_x(-up * part));
             }
         }
+        for (side, hold) in m.hands.iter().enumerate() {
+            self.reach(&mut at, side, (Vec3::from(hold.goal) - self.by) / self.scale, hold.share * awake);
+        }
+        for (side, item, place) in self.second.iter().filter(|s| m.bare >> s.1 & 1 == 0) {
+            let (joint, held) = self.bones[self.bones.len() - self.carried.len() + item];
+            let goal = (at[joint] * held).transform_point3(*place * self.ratio / self.scale);
+            self.reach(&mut at, *side, goal, awake * (1.0 - m.hands[*side].share));
+        }
         out.extend(self.rows(&at, m.bare).iter().flatten().flat_map(|r| r.to_array()));
     }
 }
@@ -1014,11 +1144,28 @@ struct Feel {
     by: f32,
 }
 
+/// Where a hand goes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Hand {
+    /// A thing by its id, and the place seen from it. Without a thing it is a place in the world.
+    to: Option<(Option<u32>, [f32; 3])>,
+    /// Where that is, seen from who reaches for it, and how much of the way the hand has gone.
+    goal: [f32; 3],
+    share: f32,
+}
+
+/// Which of the seven in `PLAIN` a movement is shown as, or 7 for one of `Set::steps`, and which one it is.
+type Shown = (usize, usize);
+
 /// Which movements a thing shows, and how far it is in them.
 #[derive(Clone, Debug)]
 pub struct Motion {
-    /// How much is seen of each of `PLAIN`.
-    shares: [f32; 7],
+    /// How much is seen of each of those that it shows by itself, in order.
+    shares: Vec<(Shown, f32)>,
+    /// Which of `Figure::sets` that is, how much one of them gives way to the next in a tick, and for how many ticks.
+    set: usize,
+    fade: (f32, u32),
+    hands: [Hand; 2],
     /// How long it stood and fell, and how many steps it made: all movements that go over the ground are at the same one.
     time: f32,
     fell: f32,
@@ -1048,16 +1195,21 @@ pub struct Motion {
 }
 
 /// One step closer.
-fn near(now: &mut f32, to: f32) {
-    *now += (to - *now).clamp(-FADE, FADE);
+fn near(now: &mut f32, to: f32, by: f32) {
+    *now += (to - *now).clamp(-by, by);
 }
 
 impl Motion {
     pub fn new(id: u32, turn: f32, figure: Option<&Figure>) -> Self {
         // Many of them must not all breathe at once.
-        let time = figure.filter(|f| f.plain[0].is_some()).map_or(0.0, |f| (id as f32 * 0.618).fract() * f.moves[0].clip.seconds);
+        let time = figure
+            .filter(|f| f.sets[0].plain[0].is_some())
+            .map_or(0.0, |f| (id as f32 * 0.618).fract() * f.moves[0].clip.seconds);
         Self {
-            shares: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            shares: figure.map_or_else(Vec::new, |f| vec![((0, f.sets[0].plain[0].unwrap_or(0)), 1.0)]),
+            set: 0,
+            fade: (FADE, 0),
+            hands: [Hand::default(); 2],
             time,
             fell: 0.0,
             stride: 0.0,
@@ -1104,6 +1256,41 @@ impl Motion {
         self.feels.retain(|f| f.to != 0.0 || f.now != 0.0);
     }
 
+    /// Shows another of `Figure::sets` after so many ticks, and ends the movement that belongs to the one before.
+    pub(crate) fn enter(&mut self, set: usize, act: Option<usize>, ticks: u32) {
+        (self.set, self.fade) = (set, (1.0 / ticks.max(1) as f32, ticks));
+        if Some(self.acts[0].which) == act {
+            self.acts[0].on = false;
+        }
+        if ticks == 0 {
+            self.shares.clear();
+        }
+    }
+
+    /// Sends a hand to a thing or a place, or lets it go.
+    pub(crate) fn reach(&mut self, hand: usize, to: Option<(Option<u32>, [f32; 3])>) {
+        self.hands[hand].to = to;
+    }
+
+    /// Whether a hand is anywhere else than its movement has it.
+    pub(crate) fn reaches(&self) -> bool {
+        self.hands.iter().any(|h| h.to.is_some() || h.share > 0.0)
+    }
+
+    /// What each hand goes to.
+    pub(crate) fn hands(&self) -> [Option<(Option<u32>, [f32; 3])>; 2] {
+        self.hands.map(|h| h.to)
+    }
+
+    /// One tick of a hand that goes to a place, as far from the thing as that is. None: back to where its movement has it.
+    pub(crate) fn hand(&mut self, hand: usize, to: Option<[f32; 3]>) {
+        let h = &mut self.hands[hand];
+        // Its body turns a little later than the thing.
+        let turned = Quat::from_rotation_y(-self.face.to_radians());
+        h.goal = to.map_or(h.goal, |to| (turned * Vec3::from(to)).to_array());
+        near(&mut h.share, f32::from(u8::from(to.is_some())), FADE);
+    }
+
     /// The next `act` begins anew.
     pub fn end(&mut self) {
         self.acts[0].on = false;
@@ -1127,10 +1314,15 @@ impl Motion {
         });
     }
 
-    /// How much of each of `PLAIN` fits to a speed and a direction, in radians to its left.
-    fn fits(&mut self, figure: &Figure, speed: f32, way: f32) -> [f32; 7] {
-        let [idle, walk, run, _, back, left, right] = figure.plain;
-        let Some(slow) = walk.or(run).map(|w| figure.pace(w)) else { return [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] };
+    /// How much of each movement fits to a speed and a direction, in radians to its left.
+    fn fits(&mut self, figure: &Figure, speed: f32, way: f32) -> Vec<(Shown, f32)> {
+        let set = figure.set(self.set);
+        let [idle, walk, run, _, back, left, right] = set.plain;
+        let stands = (0, idle.unwrap_or(0));
+        if !set.steps.is_empty() {
+            return self.between(set, stands, [speed * way.sin(), speed * way.cos()]);
+        }
+        let Some(slow) = walk.or(run).map(|w| figure.pace(w)) else { return vec![(stands, 1.0)] };
         // Slow steps are short too.
         let some = ((speed / slow - 0.05) / 0.95).clamp(0.0, 1.0).sqrt();
         let some = if idle.is_none() { some.ceil() } else { some };
@@ -1149,7 +1341,24 @@ impl Motion {
             Some((w, r)) => ((speed / (figure.pace(w) * figure.pace(r)).sqrt() - 0.85) / 0.3).clamp(0.0, 1.0),
             None => f32::from(u8::from(walk.is_none())),
         };
-        [1.0 - some, some * ahead * (1.0 - runs), some * ahead * runs, 0.0, some * behind, some * left, some * right]
+        let all = [1.0 - some, some * ahead * (1.0 - runs), some * ahead * runs, 0.0, some * behind, some * left, some * right];
+        all.into_iter().enumerate().filter(|s| s.1 > 0.0).map(|(i, s)| ((i, set.plain[i].unwrap_or(0)), s)).collect()
+    }
+
+    /// The same between movements that stand at places: each has all of it at its own, and nothing at that of another.
+    fn between(&mut self, set: &Set, stands: Shown, at: [f32; 2]) -> Vec<(Shown, f32)> {
+        let behind = set.steps.iter().any(|s| s.1[1] < 0.0);
+        self.backs = !behind && at[1] < if self.backs { 0.1 } else { -0.1 };
+        let at = Vec2::from(if self.backs { at.map(|n| -n) } else { at });
+        let all = || [(stands, Vec2::ZERO)].into_iter().chain(set.steps.iter().map(|s| ((7, s.0), Vec2::from(s.1))));
+        let share = |(which, own): (Shown, Vec2)| {
+            let left = all().filter(|o| o.1 != own).map(|o| 1.0 - (at - own).dot(o.1 - own) / (o.1 - own).length_squared());
+            (which, left.fold(1.0, f32::min).max(0.0))
+        };
+        let mut out: Vec<(Shown, f32)> = all().map(share).filter(|s| s.1 > 0.0).collect();
+        let sum: f32 = out.iter().map(|s| s.1).sum();
+        out.iter_mut().for_each(|s| s.1 /= sum);
+        out
     }
 
     /// One tick of a thing that goes this fast along x and z. `flies`: it has no ground below it, and then whether it goes up or
@@ -1157,43 +1366,61 @@ impl Motion {
     pub fn step(&mut self, figure: &Figure, turn: f32, went: [f32; 2], flies: Option<bool>) {
         let left = (turn - self.face + 540.0).rem_euclid(360.0) - 180.0;
         self.face = if left.abs() < 1.0 { turn } else { self.face + left * 0.3 };
+        let set = figure.set(self.set);
         // At the top of a jump it is slow for a moment.
-        let air = figure.plain[3].is_some() && flies.is_some_and(|fast| fast || self.shares[3] > 0.0);
+        let falls = self.shares.iter().any(|s| s.0.0 == 3);
+        let air = set.plain[3].filter(|_| flies.is_some_and(|fast| fast || falls));
         let (speed, way) = (went[0].hypot(went[1]), went[0].atan2(went[1]) - turn.to_radians());
-        let to = if air { [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] } else { self.fits(figure, speed, way) };
+        let to = air.map_or_else(|| self.fits(figure, speed, way), |air| vec![((3, air), 1.0)]);
         // All steps go on together, so that the same foot stays in front from one into the next.
         let (mut pace, mut long) = (0.0, 0.0);
-        for (i, share) in to.iter().enumerate().filter(|s| s.0 != 0 && s.0 != 3) {
-            if let Some(which) = figure.plain[i] {
-                let (clip, fast) = (&figure.moves[which].clip, figure.pace(which) * share);
-                (pace, long) = (pace + fast, long + fast * clip.seconds / clip.strides);
-            }
+        for ((slot, which), share) in to.iter().filter(|s| ![0, 3].contains(&s.0.0)) {
+            let (clip, which) = (&figure.moves[*which].clip, *which);
+            // What has no feet that say how fast it goes is as fast as the place where it stands.
+            let own = set.steps.iter().find(|s| *slot == 7 && s.0 == which && clip.speed.is_none());
+            let fast = own.map_or_else(|| figure.pace(which), |s| s.1[0].hypot(s.1[1])) * share;
+            (pace, long) = (pace + fast, long + fast * clip.seconds / clip.strides);
         }
         if long > 0.0 {
             let on = speed.min(pace * 3.0) * DT / long;
-            let on = if self.backs && figure.plain[4].is_none() { -on } else { on };
+            let on = if self.backs && set.plain[4].is_none() { -on } else { on };
             // A broken model can be larger than any number.
             self.stride = if on.is_finite() { (self.stride + on).rem_euclid(12.0) } else { 0.0 };
         }
-        self.time += if figure.plain[0].is_some() { DT } else { 0.0 };
-        self.fell = if air && self.shares[3] > 0.0 { self.fell + DT } else { self.fell * self.shares[3].ceil() };
-        (0..7).for_each(|i| near(&mut self.shares[i], to[i]));
+        self.time += if set.plain[0].is_some() { DT } else { 0.0 };
+        self.fell = if falls { self.fell + if air.is_some() { DT } else { 0.0 } } else { 0.0 };
+        let (fade, left) = self.fade;
+        let fade = if left > 0 { fade } else { FADE };
+        self.fade.1 = left.saturating_sub(1);
+        if self.shares.is_empty() {
+            self.shares.clone_from(&to);
+        }
+        for (which, _) in &to {
+            if let Err(i) = self.shares.binary_search_by_key(which, |s| s.0) {
+                self.shares.insert(i, (*which, 0.0));
+            }
+        }
+        for (which, share) in &mut self.shares {
+            near(share, to.iter().find(|t| t.0 == *which).map_or(0.0, |t| t.1), fade);
+        }
+        self.shares.retain(|s| s.1 > 0.0);
 
         let [now, before] = &mut self.acts;
         let Move { clip, whole, .. } = &figure.moves[now.which.min(figure.moves.len() - 1)];
-        let apart = f32::from(u8::from(to[0] < 0.7 && !whole));
+        let apart = f32::from(u8::from(to.iter().find(|s| s.0.0 == 0).is_none_or(|s| s.1 < 0.7) && !whole));
         // What begins while it walks leaves the legs alone from the start.
         if now.share > 0.0 {
-            near(&mut self.apart, apart)
+            near(&mut self.apart, apart, FADE)
         } else {
             self.apart = apart
         }
         for a in [&mut *now, &mut *before] {
             a.ticks = a.ticks.saturating_add(1);
         }
-        near(&mut self.planted, f32::from(u8::from(flies.is_none() && !(now.on && *whole))));
+        near(&mut self.planted, f32::from(u8::from(flies.is_none() && !(now.on && *whole))), FADE);
         // Without movements to the side its legs turn there, if it has two.
-        let turns = long > 0.0 && figure.plain[5].is_none() && figure.rig.legs.len() == 2 && !(now.on && *whole);
+        let sides = set.plain[5].is_some() || set.steps.iter().any(|s| s.1[0] != 0.0);
+        let turns = long > 0.0 && !sides && figure.rig.legs.len() == 2 && !(now.on && *whole);
         let way = if self.backs { way + std::f32::consts::PI } else { way };
         let aside = if turns { way.sin().atan2(way.cos()).clamp(-1.3, 1.3) - self.aside } else { -self.aside };
         self.aside = if aside.abs() < 1e-3 { self.aside + aside } else { self.aside + (aside * 0.2).clamp(-0.12, 0.12) };
@@ -1204,11 +1431,11 @@ impl Motion {
             *now = if left.abs() < 1e-3 { to } else { *now + (left * 0.15).clamp(-0.08, 0.08) };
         }
         now.on &= now.stay || now.ticks < clip.ticks();
-        near(&mut now.share, f32::from(u8::from(now.on)));
+        near(&mut now.share, f32::from(u8::from(now.on)), fade);
         if now.share >= 1.0 {
             before.share = 0.0;
         } else if !now.on {
-            near(&mut before.share, 0.0);
+            near(&mut before.share, 0.0, fade);
         }
     }
 }

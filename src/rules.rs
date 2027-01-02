@@ -374,7 +374,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
             }
             // Put somewhere else, or thrown up: it no longer stands, so a jump would be one in the air.
             if (i < 3 && (n - t.at[i]).abs() > 1.0) || (i == 4 && n > 0.0) {
-                t.stood = None;
+                (t.stood, t.climb) = (None, None);
             }
             if i < 3 {
                 // It would fly back to its way at a great speed.
@@ -474,6 +474,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
             return Err(format!("\"{name}\" {how}").into());
         }
         let i = kind.fields.iter().position(|f| f.0 == name).ok_or_else(|| missing(kind, &name))?;
+        new.as_ref().map_or(Ok(()), |v| kind.has_stance(&name, v))?;
         set(&mut t.fields[i], &name, new, LONGEST_FIELD)
     });
     let c = s.clone();
@@ -842,17 +843,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let Some(which) = figure.moves.iter().position(|known| known.name == name) else {
             return Err(no_move(k, name).into());
         };
-        {
-            let w = &mut *c.world.borrow_mut();
-            let (now, t, wanted) = (w.tick, &mut w.things[m.0], &figure.moves[which]);
-            // The same one goes on if it is under way, and another one ends it.
-            let goes_on = t.deed.filter(|d| d.1 == which && (d.2 || now - d.0 < wanted.clip.ticks()));
-            if wanted.at.is_some() && goes_on.is_none() {
-                t.motion.end();
-            }
-            t.deed = wanted.at.map(|_| (goes_on.map_or(now, |d| d.0), which, stay));
-            t.motion.act(figure, which, stay);
-        }
+        c.world.borrow_mut().begin(&c.game, m.0, which, stay);
         c.log(What::Act(kind, name.into()));
         Ok(())
     };
@@ -885,6 +876,52 @@ fn engine(s: &Rc<Shared>) -> Engine {
         };
         w.things[m.0].motion.gaze = to;
         Ok(())
+    });
+    let reach = |c: &Shared, m: Me, hand: &str, to: Option<(Option<u32>, [f32; 3])>| -> Res<()> {
+        let t = &mut c.world.borrow_mut().things[m.0];
+        let k = &c.game.kinds[t.kind];
+        let side = HANDS.iter().position(|h| *h == hand).ok_or_else(|| unknown("hand", hand, HANDS))? / 2;
+        if !k.figure.as_ref().is_some_and(|f| f.has_arm(side)) {
+            return Err(format!("{} cannot reach: its model needs movements and bones for this arm and its hand", k.name).into());
+        }
+        t.motion.reach(side, to);
+        Ok(())
+    };
+    let thing = |c: &Shared, to: &Dynamic| -> Res<Option<u32>> {
+        match from_script(to, &c.world.borrow())? {
+            Value::Thing(to) => Ok(to),
+            _ => Err("reach(me, \"hand\", other) needs a thing, a place x, y, z, or () to let go".into()),
+        }
+    };
+    let c = s.clone();
+    e.register_fn("reach", move |m: Me, hand: &str, to: Dynamic| {
+        let to = thing(&c, &to)?;
+        reach(&c, m, hand, to.map(|id| (Some(id), [0.0; 3])))
+    });
+    let c = s.clone();
+    e.register_fn("reach", move |m: Me, hand: &str, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<()> {
+        reach(&c, m, hand, Some((None, [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?])))
+    });
+    let c = s.clone();
+    e.register_fn("reach", move |m: Me, hand: &str, to: Dynamic, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<()> {
+        let place = [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?];
+        reach(&c, m, hand, thing(&c, &to)?.map(|id| (Some(id), place)))
+    });
+    let c = s.clone();
+    e.register_fn("climb", move |m: Me, high: Dynamic| -> Res<bool> {
+        let high = within("climb", &high, 0.0, 100.0)?;
+        let kind = c.world.borrow().things[m.0].kind;
+        let k = &c.game.kinds[kind];
+        if k.body != Body::Character {
+            return Err(format!("only a \"character\" can climb, and {} is not one", k.name).into());
+        }
+        // A few rays, and the whole shape three times.
+        c.steps.set(c.steps.get() + 30);
+        let goes = c.world.borrow_mut().climb(&c.game, &c.shapes, m.0, high);
+        if goes {
+            c.log(What::Act(kind, "climb".into()));
+        }
+        Ok(goes)
     });
     let face = |c: &Shared, m: Me, name: &str, much: Dynamic, seconds: Dynamic| -> Res<()> {
         let (much, seconds) = (within("face", &much, 0.0, 1.0)?, within("face", &seconds, 0.0, 60.0)?);
@@ -1553,6 +1590,9 @@ pub fn reserved(name: &str) -> bool {
         || Engine::new_raw().compile_expression(name).is_err()
 }
 
+/// The hands that can go to a place. Those of the right arm come first.
+const HANDS: [&str; 3] = ["hand", "right hand", "left hand"];
+
 /// What a function's text argument must name.
 #[derive(Clone, Copy, PartialEq)]
 enum Names {
@@ -1564,6 +1604,8 @@ enum Names {
     /// A movement of the thing before it.
     Move,
     Face,
+    Hand,
+    Stance,
     /// What follows the kind in the name of a rule, which takes this.
     Rule(&'static str),
     /// What this function began somewhere.
@@ -1573,7 +1615,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 67] = [
+const CALLS: [(&str, &str, &[Names]); 69] = [
     ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
     ("save", "save(\"one\")", &[Any]),
     ("load", "load(\"one\")", &[Any]),
@@ -1615,6 +1657,12 @@ const CALLS: [(&str, &str, &[Names]); 67] = [
     ("act", "act(me, \"wave\", true)", &[Any, Names::Move, Any]),
     ("carry", "carry(me, \"sword\", false)", &[Any, Names::Kind, Any]),
     ("gaze", "gaze(me, other)", &[Any, Any]),
+    (
+        "reach",
+        "reach(me, \"hand\", other), reach(me, \"hand\", other, x, y, z), reach(me, \"hand\", x, y, z) or reach(me, \"hand\", ())",
+        &[Any, Names::Hand, Any, Any, Any, Any],
+    ),
+    ("climb", "climb(me, 2.2)", &[Any, Any]),
     ("face", "face(me, \"smile\", 1, 0.2)", &[Any, Names::Face, Any, Any]),
     ("shake", "shake(0.3)", &[Any]),
     ("shot", "shot(x, y, z, tx, ty, tz, 2) or shot()", &[Any; 8]),
@@ -1772,14 +1820,21 @@ impl<'a> Reading<'a> {
             body.statements().iter().for_each(|s| self.walk(s, &roles));
         }
         for k in &self.game.kinds {
-            for m in k.figure.iter().flat_map(|f| &f.moves).filter(|m| m.at.is_some()) {
-                let name = format!("{}_{}", k.name, m.name);
+            for (_, event) in k.figure.iter().flat_map(|f| &f.moves).flat_map(|m| &m.events) {
+                let name = format!("{}_{event}", k.name);
                 if self.functions.get(&name).is_none_or(|n| !n.contains(&2)) {
                     self.out
                         .push(format!("game.rhai: {name} has an \"at\" in game.json: write fn {name}(g, me), which runs then"));
                 }
                 self.used.push(name);
             }
+            self.out.extend(self.never(k).map(|name| {
+                format!(
+                    "game.json: kinds.{}.stances.{name}: nothing leads here: give it a \"when\", name it in the \"to\" of another one, \
+                     or write me.stance = \"{name}\" in a rule",
+                    k.name
+                )
+            }));
         }
         let hooks: Vec<String> = self.game.kind_names().flat_map(|k| EVENTS.map(|e| format!("{k}_{e}"))).collect();
         let mut states: Vec<(usize, Vec<String>)> = vec![(0, Vec::new()); self.game.kinds.len()];
@@ -1811,6 +1866,28 @@ impl<'a> Reading<'a> {
         self.out.dedup();
         states.iter_mut().for_each(|s| s.1.sort());
         (self.out, states)
+    }
+
+    /// Whether any kind has stances. Without them a field of this name can hold what it wants.
+    fn stances(&self) -> bool {
+        self.game.kinds.iter().any(|k| !k.stances.is_empty())
+    }
+
+    /// The stances of a kind in which nobody ever is.
+    fn never<'b>(&self, k: &'b Kind) -> impl Iterator<Item = &'b str> + use<'b> {
+        let of = |p: &&crate::world::Place| self.game.kinds[p.kind].name == k.name;
+        let placed: Vec<&Value> = self.game.levels.iter().flat_map(|l| &l.1).filter(of).flat_map(|p| &p.fields).collect();
+        let named = |name: &str| {
+            self.game.rules.contains(&format!("\"{name}\"")) || placed.iter().any(|v| matches!(v, Value::Text(t) if t == name))
+        };
+        let mut seen: Vec<bool> =
+            k.stances.iter().enumerate().map(|(i, s)| i == 0 || s.when.is_some() || named(&s.name)).collect();
+        for _ in &k.stances {
+            for (i, s) in k.stances.iter().enumerate() {
+                s.to.iter().for_each(|t| seen[t.0] |= seen[i]);
+            }
+        }
+        k.stances.iter().zip(seen).filter(|s| !s.1).map(|s| s.0.name.as_str())
     }
 
     /// Whether a function is what a kind does while its field `state` has that name: a name that is written down somewhere,
@@ -1849,6 +1926,14 @@ impl<'a> Reading<'a> {
             match path.last() {
                 Some(ASTNode::Expr(Expr::FnCall(call, at)) | ASTNode::Stmt(Stmt::FnCall(call, at))) => {
                     self.call(call, 0, *at, roles)
+                }
+                Some(ASTNode::Stmt(Stmt::Assignment(pair))) => {
+                    if let (Expr::Dot(to, _, _), Expr::StringConstant(text, at)) = (&pair.1.lhs, &pair.1.rhs)
+                        && self.stances()
+                        && property(&to.rhs).is_some_and(|p| p.0 == crate::stance::FIELD)
+                    {
+                        self.named(Names::Stance, text, *at);
+                    }
                 }
                 Some(ASTNode::Expr(Expr::MethodCall(call, at))) => self.call(call, 1, *at, roles),
                 Some(ASTNode::Expr(Expr::DynamicConstant(v, _))) if v.is_fnptr() => {
@@ -1977,6 +2062,7 @@ impl<'a> Reading<'a> {
                 && given + 1 == args.len()
                 || ["join", "route"].contains(&name) && given == 3
                 || name == "menu" && given < 2
+                || name == "reach" && [3, 5].contains(&given)
                 || name == "face" && (2..4).contains(&given)
                 || name == "shot" && [0, 1, 7].contains(&given)
                 || ["sound", "hush"].contains(&name) && (1..args.len()).contains(&given);
@@ -2015,12 +2101,23 @@ impl<'a> Reading<'a> {
             Names::Kind => ("kind", g.kind_names().collect()),
             Names::Menu if text.is_empty() => return,
             Names::Menu => ("menu", g.menus.iter().map(String::as_str).collect()),
+            Names::Hand => ("hand", HANDS.to_vec()),
+            Names::Stance => {
+                let all = g.kinds.iter().flat_map(|k| &k.stances).map(|s| s.name.as_str());
+                ("stance", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())
+            }
             Names::Face => {
                 let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.faces.names).map(String::as_str);
                 ("face", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())
             }
             Names::Move => {
-                let all = g.kinds.iter().flat_map(|k| &k.figure).flat_map(|f| &f.moves).map(|m| m.name.as_str());
+                let all = g
+                    .kinds
+                    .iter()
+                    .flat_map(|k| &k.figure)
+                    .flat_map(|f| &f.moves)
+                    .map(|m| m.name.as_str())
+                    .filter(|n| !n.contains(' '));
                 ("movement", all.collect::<std::collections::BTreeSet<_>>().into_iter().collect())
             }
             Names::Rule(form) => {
@@ -2072,6 +2169,7 @@ impl<'a> Reading<'a> {
             };
             match (asked, b) {
                 ("kind", _) if self.is_kind(a, roles) => self.kind_text(b),
+                ("stance", Expr::StringConstant(text, at)) if self.stances() => self.named(Names::Stance, text, *at),
                 ("pressed" | "grounded", Expr::IntegerConstant(..)) => {
                     self.out.push(line(at, format!("{asked} is true or false, so test it without a number")));
                 }
