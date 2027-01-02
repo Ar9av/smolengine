@@ -1,0 +1,2 @@
+{ "input": "wait 7s; hold left 40; hold up 75; wait 2s; hold right 38; hold up 1s",
+  "expect": ["met == 1", "!playing(\"intro\")", "gate.y > 5.5", "hero.z < -3.5"] }

@@ -1188,17 +1188,17 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let timeline = |c: &Shared, what: &str, m: Option<Me>, name: &Dynamic, speed: &Dynamic| -> Res<Dynamic> {
         let name = name.as_immutable_string_ref().map_err(|t| format!("{what} needs the name of a timeline, not {t}"))?;
         let (who, speed) = (m.map(|m| m.0), within(what, speed, -100.0, 100.0)?);
-        let w = &mut *c.world.borrow_mut();
-        let kind = who.map(|i| w.things[i].kind);
+        let kind = who.map(|i| c.world.borrow().things[i].kind);
         let Some(which) = c.game.timelines.iter().position(|t| t.kind == kind && t.name == name.as_str()) else {
             let known = c.game.timelines.iter().filter(|t| t.kind == kind).map(|t| t.name.as_str());
             let of = kind.map_or("the game", |k| &c.game.kinds[k].name);
             return Err(unknown(&format!("timeline of {of}"), &name, known).into());
         };
         match what {
-            "playing" => return Ok(w.playing(which, who).into()),
-            "skip" => w.skip_timeline(which, who),
-            _ => w.begin_timeline(&c.game, which, who, speed.into())?,
+            // Questions of a play ask this too, while they read the world.
+            "playing" => return Ok(c.world.borrow().playing(which, who).into()),
+            "skip" => c.world.borrow_mut().skip_timeline(which, who),
+            _ => c.world.borrow_mut().begin_timeline(&c.game, which, who, speed.into())?,
         }
         Ok(Dynamic::UNIT)
     };

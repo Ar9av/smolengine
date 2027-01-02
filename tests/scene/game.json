@@ -1,0 +1,37 @@
+{
+  "smolengine": 1, "name": "The gate",
+  "controls": { "left": "A", "right": "D", "up": "W", "down": "S", "skip": "Enter" },
+  "game": { "says": "", "met": 0, "scene": false },
+  "look": { "style": "real", "camera": [0, 3, 9], "sky": "#20304c", "fog": 40, "sun": [-2, 2, 2], "sunlight": "#ffd9b0" },
+  "sounds": { "bell": "sine 660 .8" },
+  "kinds": {
+    "hero": { "shape": "capsule .3 1.8", "model": "assets/figure.glb", "moves": { "wave": "Wave" }, "body": "character" },
+    "guard": { "shape": "capsule .3 1.8", "model": "assets/figure.glb", "moves": { "wave": "Wave" }, "color": "#9fc0ff", "body": "character" },
+    "floor": { "shape": "box 24 1 24", "color": "#6d7466", "pattern": "cobbles", "body": "fixed" },
+    "wall": { "shape": "box 8 4 .8", "color": "#8a8f9c", "pattern": "bricks", "body": "fixed" },
+    "gate": { "shape": "box 4 4 .4", "color": "#7a5234", "pattern": "planks", "body": "moving",
+      "timelines": { "open": { "y": [1.5, "+3.6", "spring"] } } },
+    "plate": { "shape": "box 1.6 .2 1.6", "color": "#c9a13b", "body": "trigger", "fields": { "down": false } },
+    "fire": { "shape": "sphere .25", "color": "#ff7a2a", "glow": 2, "light": 6, "body": "none",
+      "timelines": { "flicker": { "light": [[0, 6], [0.3, 4], [0.5, 7], [0.9, 5]], "size": [[0, 1], [0.5, 1.3], [0.9, 1]], "loop": "back" } } }
+  },
+  "timelines": {
+    "intro": { "skip": "skip", "holds": true,
+      "shot": [[0, [6, 2, 7, 1.5, 1.2, 0]], [3, [1, 1.7, 5, 1.6, 1.5, 1]], [5, [1, 1.7, 5, 1.6, 1.5, 1]], [6.5, null]],
+      "game.says": [[0, "Nobody has come through this gate for years."], [3, "\"Wait! Step on the plate.\""], [6, ""]],
+      "game.scene": [[0, true], [6, false]],
+      "look.fog": [[0, 12], [4, 40]],
+      "sound": [2.9, "bell"],
+      "guard.act": [3, "wave"],
+      "hero.z": [[0, 8], [3, 4.5, "straight"]],
+      "gate.call": [6, "ready"] }
+  },
+  "levels": { "yard": [
+    { "kind": "floor", "at": [0, -0.5, 0] },
+    { "kind": "wall", "at": [-6, 2, -3] }, { "kind": "wall", "at": [6, 2, -3] }, { "kind": "gate", "at": [0, 2, -3] },
+    { "kind": "hero", "at": [0, 0.9, 8], "turn": 180 }, { "kind": "guard", "at": [1.6, 0.9, 1], "turn": 0 },
+    { "kind": "plate", "at": [-2.5, 0.05, 1] },
+    { "kind": "fire", "at": [-2.6, 2.6, -2.4] }, { "kind": "fire", "at": [2.6, 2.6, -2.4] }
+  ] },
+  "hud": [{ "text": "{says}", "at": "bottom" }, { "text": "Enter skips", "at": "top right", "when": "scene" }]
+}

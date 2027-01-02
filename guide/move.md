@@ -166,6 +166,7 @@ A field can also hold `null`, for a thing, or a list: `"fields": { "prey": null,
 
 - `after(me, 2, "wake")` runs `fn guard_wake(g, me)` once, two seconds later, unless the guard is gone by then.
 - `every(0.5)` is true on one tick each half second, the same for all.
+- What changes over time, like a door that opens or a cutscene, is a timeline: see "Timelines" in `guide feel`.
 
 A guard that sees the player, follows through the maze, and gives up three seconds after it lost sight:
 

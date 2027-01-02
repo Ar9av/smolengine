@@ -41,9 +41,10 @@ limit "one tick of 500 things, microseconds" "$(awk '/ user / {print int($3 * 10
 "$work/smolengine" play tests/roads all > "$work/roads"
 "$work/smolengine" play tests/drawn up > "$work/drawn"
 "$work/smolengine" play tests/broken all > "$work/broken"
-mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" "$work/math" "$work/stones" "$work/wild" "$work/cloth" "$work/moth" "$work/forest" "$work/wide" "$work/powers" "$work/roads" "$work/drawn" "$work/broken" | tr '\n' ' ')
+"$work/smolengine" play tests/scene all > "$work/scene"
+mine=$(sed -n 's/.*world hash //p' "$work/busy" "$work/starter" "$work/math" "$work/stones" "$work/wild" "$work/cloth" "$work/moth" "$work/forest" "$work/wide" "$work/powers" "$work/roads" "$work/drawn" "$work/broken" "$work/scene" | tr '\n' ' ')
 cp web/player.js "$work/player.mjs" && node --check "$work/player.mjs" || { echo "FAILED  web/player.js has a mistake"; exit 1; }
 node tests/pad.mjs || { echo "FAILED  a gamepad in the browser"; failed=1; }
-theirs=$(node tests/web.mjs tests/busy long games/starter win tests/math all tests/stones fall tests/wild all tests/cloth all games/moth-watch win tests/forest all tests/wide corner tests/powers all tests/roads all tests/drawn up tests/broken all)
-if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end thirteen plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
+theirs=$(node tests/web.mjs tests/busy long games/starter win tests/math all tests/stones fall tests/wild all tests/cloth all games/moth-watch win tests/forest all tests/wide corner tests/powers all tests/roads all tests/drawn up tests/broken all tests/scene all)
+if [ "$mine" = "$theirs" ]; then echo "ok      Mac and web end fourteen plays in the same worlds: $mine"; else echo "FAILED  Mac ends in $mine, web in $theirs"; failed=1; fi
 exit $failed

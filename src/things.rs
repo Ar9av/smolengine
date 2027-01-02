@@ -262,7 +262,7 @@ mod tests {
         let json = r##"{ "smolengine": 1, "name": "t", "look": { "view": "behind" }, "game": { "log": "", "n": 0 }, "kinds": {
             "land": { "shape": "hills 200 12 200 3", "body": "fixed" }, "lake": { "shape": "plane 30 30", "body": "trigger", "liquid": 1 },
             "me": { "shape": "capsule .4 1", "body": "character" }, "ball": { "shape": "sphere .5", "body": "dynamic", "light": 9, "shadows": true },
-            "tree": { "shape": "cylinder .3 4", "body": "fixed", "fields": { "hits": 0 } }, "bush": { "shape": "sphere .6", "body": "none" },
+            "tree": { "shape": "cylinder .3 4", "body": "fixed", "fields": { "hits": 0 } }, "bush": { "shape": "sphere .6", "body": "none", "timelines": { "grow": { "y": [1, "+2"], "size": [1, 2], "loop": "back" } } },
             "shot": { "shape": "sphere .2", "body": "trigger" }, "chip": { "shape": "box .3 .3 .3", "body": "dynamic" } },
           "levels": { "a": [ { "kind": "land", "at": [0, 0, 0] }, { "kind": "lake", "at": [30, 0, 0] }, { "kind": "tree", "at": [3, 0] },
             { "kind": "me", "at": [0, 0] }, { "kind": "ball", "at": [6, 9, 2] }, { "kind": "tree", "scatter": 300, "apart": 3, "size": [0.6, 1.5] },
@@ -278,6 +278,7 @@ mod tests {
               if tick() % 70 == 69 { remove(nearest(me, "tree")); create("tree", me.x + 2, me.y, me.z); }
               if tick() == 100 { g.n = blast(me, 12, 6).len(); }
               if tick() == 130 { shatter(nearest(me, "tree"), "chip"); }
+              if tick() == 150 { timeline(nearest(me, "bush"), "grow"); }
               if tick() == 200 { glide(nearest(me, "bush"), 0, 9, 0, 1); }
             }
             fn shot_touch(g, me, other) { if other.kind == "tree" { other.hits += 1; remove(me); if other.hits > 1 { remove(other); } } }
