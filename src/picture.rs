@@ -411,19 +411,38 @@ struct Seen {
     /// In a small world everything is drawn.
     all: bool,
     sides: [Vec4; 4],
-    /// That box, and the smaller one around the player, and how wide each is.
-    suns: [(Mat4, f32); 2],
+    /// That box, and the smaller one around the player: what says how far to its sides something is, and how wide each is.
+    suns: [([Vec4; 2], f32); 2],
+    /// How high half the view is, one unit away.
+    half: f32,
     /// For `WAYS` directions around the eye, how steeply one looks up to see over the hills that are at most as far away as each of
     /// `RINGS` rings. Nothing without hills.
     over: Vec<f32>,
 }
 
 const WAYS: usize = 256;
-const RINGS: usize = 48;
+const RINGS: usize = 40;
 
-/// How far away a ring is: each is 15 percent wider than the last.
+/// How far away a ring is: four of them, equally far apart, make it twice as far.
 fn ring(n: usize) -> f32 {
-    4.0 * 1.15f32.powi(n as i32)
+    f32::from_bits(4.0f32.to_bits() + ((n as u32) << 21))
+}
+
+/// The last ring that is not further away than this, which is at least as far as the first.
+fn inside(far: f32) -> usize {
+    (((far.to_bits() - 4.0f32.to_bits()) >> 21) as usize).min(RINGS - 1)
+}
+
+/// Which way this is, from 0 to 4 around a square instead of a circle, which needs no angles. It grows at most as fast as the angle.
+fn around(x: f32, z: f32) -> f32 {
+    let part = z / (x.abs() + z.abs());
+    if x < 0.0 {
+        2.0 - part
+    } else if part < 0.0 {
+        part + 4.0
+    } else {
+        part
+    }
 }
 
 /// Things are drawn in this order, so that each pass draws one part: those that only throw shadows from far away, those in the
@@ -432,11 +451,11 @@ const IN_ALL: usize = 2;
 
 impl Seen {
     fn new(eye: Vec3, view: Mat4, suns: [Mat4; 2], all: bool) -> Self {
-        let suns = suns.map(|s| (s, 1.0 / s.row(0).truncate().length()));
+        let suns = suns.map(|s| ([s.row(0), s.row(1)], 1.0 / s.row(0).truncate().length()));
         let side = |s: Vec4| s / s.truncate().length();
         let w = view.row(3);
         let sides = [w + view.row(0), w - view.row(0), w + view.row(1), w - view.row(1)].map(side);
-        Self { eye, all, sides, suns, over: Vec::new() }
+        Self { eye, all, sides, suns, half: HALF_VIEW.tan(), over: Vec::new() }
     }
 
     /// What is behind these hills is not in view then.
@@ -446,7 +465,10 @@ impl Seen {
         // heights take long to work out.
         self.over = vec![f32::MIN; WAYS * RINGS];
         for (way, all) in self.over.as_chunks_mut::<RINGS>().0.iter_mut().enumerate() {
-            let (z, x) = (way as f32 / WAYS as f32 * std::f32::consts::TAU).sin_cos();
+            let way = way as f32 * 4.0 / WAYS as f32;
+            let (x, z) = ((way - 2.0).abs() - 1.0, 1.0 - (way - 1.0).abs().min((way - 5.0).abs()));
+            let long = (x * x + z * z).sqrt();
+            let (x, z) = (x / long, z / long);
             let mut most = f32::MIN;
             for (n, to) in all.iter_mut().enumerate() {
                 let far = ring(n);
@@ -461,50 +483,52 @@ impl Seen {
     /// Whether hills hide all of a ball.
     fn hidden(&self, at: Vec3, radius: f32) -> bool {
         let way = at - self.eye;
-        let far = way.x.hypot(way.z);
+        let far = (way.x * way.x + way.z * way.z).sqrt();
         let near = far - radius;
         if self.over.is_empty() || near < ring(1) {
             return false;
         }
-        let ring = ((near / ring(0)).ln() / 1.15f32.ln()) as usize;
+        let ring = inside(near);
         let top = way.y + radius;
         let steep = top / if top > 0.0 { near } else { far + radius };
-        let parts = WAYS as f32 / std::f32::consts::TAU;
-        let (middle, wide) = (way.z.atan2(way.x) * parts, radius / near * parts);
+        let parts = WAYS as f32 / 4.0;
+        let (middle, wide) = (around(way.x, way.z) * parts, radius / near * parts);
         let (from, to) = ((middle - wide).floor() as i32, (middle + wide).ceil() as i32);
         to - from < WAYS as i32 / 4
-            && (from..=to).all(|n| self.over[n.rem_euclid(WAYS as i32) as usize * RINGS + ring.min(RINGS - 1)] > steep)
+            && (from..=to).all(|n| self.over[n.rem_euclid(WAYS as i32) as usize * RINGS + ring] > steep)
     }
 
     /// How large a ball around this is on the screen, as a part of its height, and when to draw it. None: it can neither be seen
     /// nor throw a shadow.
     fn size(&self, at: Vec3, radius: f32) -> Option<(f32, usize)> {
-        let size = radius / ((at - self.eye).length() * HALF_VIEW.tan()).max(1e-3);
+        // The root of std is one instruction in a browser, and that of `length` is not.
+        let size = radius / ((at - self.eye).length_squared().sqrt() * self.half).max(1e-3);
         if self.all {
             return Some((size, IN_ALL));
         }
         if size <= TINY {
             return None;
         }
-        let in_view = self.sides.iter().all(|s| s.dot(at.extend(1.0)) > -radius);
-        let [far, near] = self.suns.map(|(sun, reach)| {
-            let (shade, most) = (sun.transform_point3(at), 1.0 + radius / reach);
-            shade.x.abs() < most && shade.y.abs() < most
-        });
-        let in_view = in_view && !self.hidden(at, radius);
+        let in_view = self.sides.iter().all(|s| s.dot(at.extend(1.0)) > -radius) && !self.hidden(at, radius);
+        let shady = |(rows, reach): &([Vec4; 2], f32)| rows.iter().all(|r| r.dot(at.extend(1.0)).abs() < 1.0 + radius / reach);
+        let far = shady(&self.suns[0]);
+        if !in_view && !far {
+            return None;
+        }
+        let near = shady(&self.suns[1]);
         let turn = match (in_view, near) {
             (false, false) => 0,
             (false, true) => 1,
             (true, true) => IN_ALL,
             (true, false) => 4 - usize::from(far),
         };
-        (in_view || far).then_some((size, turn))
+        Some((size, turn))
     }
 
     /// Whether `size` could find one of some balls of this radius, whose middles are at most `around` away from here.
     fn any(&self, at: Vec3, around: f32, radius: f32) -> bool {
         let near = ((at - self.eye).length() - around).max(1e-3);
-        self.all || radius / (near * HALF_VIEW.tan()) > TINY * 0.99 && self.size(at, radius + around).is_some()
+        self.all || radius / (near * self.half) > TINY * 0.99 && self.size(at, radius + around).is_some()
     }
 }
 
@@ -1518,6 +1542,35 @@ mod tests {
             }
         }
         assert!(cells(&[]).1.is_empty());
+    }
+
+    /// What is left out because of hills is really behind them, whichever way one looks.
+    #[test]
+    fn only_what_is_behind_a_hill_is_hidden() {
+        let dice = |n: u32| (hash(&n.to_le_bytes()) >> 20 & 0xffff) as f32 / 65536.0;
+        let land = Land::new(&crate::land::parse("hills 2000 120 2000 5").unwrap());
+        let mut many = 0;
+        for eye in 0..6 {
+            let [x, z] = [0, 1].map(|k| (dice(eye * 2 + k) - 0.5) * 1000.0);
+            let eye = Vec3::new(x, land.at(x, z).unwrap() + 2.0, z);
+            let mut seen = Seen::new(eye, Mat4::IDENTITY, [Mat4::IDENTITY; 2], false);
+            seen.behind(&land, Vec3::ZERO);
+            for n in 0..2000 {
+                let [x, z, r] = [0, 1, 2].map(|k| dice(n * 3 + k + 99));
+                let (x, z, r) = ((x - 0.5) * 1900.0, (z - 0.5) * 1900.0, 1.0 + r * 5.0);
+                let at = Vec3::new(x, land.at(x, z).unwrap(), z);
+                if !seen.hidden(at, r) {
+                    continue;
+                }
+                many += 1;
+                let side = (at - eye).cross(Vec3::Y).normalize();
+                for to in [at + Vec3::Y * r, at + side * r, at - side * r] {
+                    let under = |k: i32| eye.lerp(to, k as f32 / 1000.0);
+                    assert!((1..1000).map(under).any(|p| land.at(p.x, p.z).unwrap() > p.y), "{to} is seen from {eye}");
+                }
+            }
+        }
+        assert!(many > 3000, "{many}");
     }
 
     /// Who walks past more lamps than can shine sees none of them, and no shadow, come or go at once. From high above all are in view,
