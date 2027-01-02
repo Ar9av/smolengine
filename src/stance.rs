@@ -83,6 +83,11 @@ struct Test {
 pub struct When(Vec<Vec<Test>>);
 
 impl When {
+    /// One that is true whatever happens.
+    pub fn always() -> Self {
+        Self(vec![Vec::new()])
+    }
+
     /// Reads `low && fast < 1`. `acts`: a movement plays in this stance, which can be over.
     pub fn add(&mut self, text: &str, fields: &Fields, acts: bool) -> Result<(), String> {
         let parts: Vec<&str> = text.split("&&").map(str::trim).collect();
@@ -147,7 +152,7 @@ impl When {
         Ok(())
     }
 
-    fn is_true(&self, t: &Thing, now: u32, ended: bool) -> bool {
+    pub(crate) fn is_true(&self, t: &Thing, now: u32, ended: bool) -> bool {
         let test = |q: &Test| {
             let is = match q.about {
                 About::Field(i) => match t.fields.get(i) {
@@ -223,9 +228,23 @@ impl Thing {
     }
 }
 
-/// A way up and over an edge, seen from what it climbs on.
+/// How somebody goes where his rules do not move him.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum By {
+    /// Up and over an edge, because a rule called `climb`.
+    Edge,
+    /// The same, on a way of `route`.
+    Link,
+    Jump,
+    Ladder,
+}
+
+/// A way up and over an edge, or along a link, seen from what has it.
 #[derive(Clone, Debug)]
 pub(crate) struct Climb {
+    pub by: By,
+    /// How high a jump goes over the straight line.
+    high: f32,
     on: u32,
     from: [f32; 3],
     to: [f32; 3],
@@ -240,6 +259,17 @@ impl Climb {
     /// Where it is after this tick: first up, and then forward.
     fn at(&self, tick: u32) -> [f32; 3] {
         let part = (tick + 1 - self.start) as f32 / self.ticks as f32;
+        let (a, b) = (Vector::from(self.from), Vector::from(self.to));
+        if self.by == By::Jump {
+            return (a + (b - a) * part + Vector::Y * (4.0 * self.high * part * (1.0 - part))).into();
+        }
+        if self.by == By::Ladder {
+            // Up before it and then over the edge, or the other way round.
+            let (up, over) = ((b.y - a.y).abs(), (b - a).with_y(0.0).length());
+            let along = |from: f32, long: f32| ((part * (up + over) - from) / long.max(1e-6)).clamp(0.0, 1.0);
+            let [rise, on] = if b.y > a.y { [along(0.0, up), along(up, over)] } else { [along(over, up), along(0.0, over)] };
+            return (a + (b - a).with_y(0.0) * on + Vector::Y * (b.y - a.y) * rise).into();
+        }
         let soft = |from: f32, to: f32| {
             let t = ((part - from) / (to - from)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
@@ -248,9 +278,14 @@ impl Climb {
         [0, 1, 2].map(|i| self.from[i] + (self.to[i] - self.from[i]) * if i == 1 { up } else { on })
     }
 
+    /// Along a link. What kind it is comes with how high a jump goes.
+    pub fn over(on: u32, [from, to]: [Vector; 2], turn: f32, start: u32, ticks: u32, (by, high): (By, f32)) -> Self {
+        Self { by, high, on, from: from.into(), to: to.into(), edge: [0.0; 3], turn, start, ticks: ticks.max(2) }
+    }
+
     /// Whether the hands still hold the edge.
     pub fn holds(&self, tick: u32) -> bool {
-        (tick - self.start) as f32 <= self.ticks as f32 * 0.6
+        matches!(self.by, By::Edge | By::Link) && (tick - self.start) as f32 <= self.ticks as f32 * 0.6
     }
 }
 
@@ -443,6 +478,8 @@ impl World {
         let t = &mut self.things[i];
         t.turn = libm::atan2f(into.x, into.z).to_degrees();
         t.climb = Some(Climb {
+            by: By::Edge,
+            high: 0.0,
             on: id,
             from: (Vector::from(t.at) - base).into(),
             to: (to - base).into(),

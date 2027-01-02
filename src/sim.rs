@@ -1503,7 +1503,7 @@ impl World {
                 b.extend(format!("{c:?}").bytes());
             }
             if let Some(w) = &t.way {
-                b.extend(format!("{} {:?}", w.made, w.points.first()).bytes());
+                b.extend(format!("{} {:?}", w.made, w.points.first().map(|p| p.0)).bytes());
             }
             // Rules can read it, so it can change what they do.
             if let Some(p) = &t.paint {
@@ -1677,6 +1677,7 @@ impl Sim {
         for (kind, to) in changed {
             s.log(What::Act(kind, s.game.kinds[kind].stances[to].name.clone()));
         }
+        s.world.borrow_mut().avoid(&s.game, &s.shapes);
         let clock = || s.clock.get().map_or(0.0, |now| now());
         let began = clock();
         let was = s.world.borrow_mut().advance(&s.game, &s.shapes);

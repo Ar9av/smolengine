@@ -1986,6 +1986,17 @@ impl<'a> Reading<'a> {
             self.used.push(name);
         }
         for k in &self.game.kinds {
+            let knock = format!("{}_knock", k.name);
+            if k.ways.door.is_some() {
+                if self.functions.get(&knock).is_none_or(|n| !n.contains(&3)) {
+                    self.out.push(format!(
+                        "game.rhai: {} is a \"door\" in game.json: write fn {knock}(g, me, other), which runs when somebody \
+                         on his way stands before it",
+                        k.name
+                    ));
+                }
+                self.used.push(knock);
+            }
             for (_, event) in k.figure.iter().flat_map(|f| &f.moves).flat_map(|m| &m.events) {
                 let name = format!("{}_{event}", k.name);
                 if self.functions.get(&name).is_none_or(|n| !n.contains(&2)) {

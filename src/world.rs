@@ -11,6 +11,7 @@ use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, MOST_SCENE, Rng, SCENE};
 use crate::soft::{self, Soft};
 use crate::sow::{self, Sown};
+use crate::links::Ways;
 use crate::stance::{self, Low, Stance, When};
 use crate::texture::{self, Grey, Icon, Texture};
 use crate::timeline::{self, Timeline};
@@ -177,6 +178,8 @@ pub struct Kind {
     pub figure: Option<Figure>,
     /// What it can do with its whole body, like standing and crouching. Mostly none.
     pub stances: Vec<Stance>,
+    /// What it is to those on a way, and how it goes around others.
+    pub ways: Ways,
     /// What `check` says about its model.
     pub note: Option<String>,
     pub body: Body,
@@ -1025,7 +1028,7 @@ impl Reader {
         }
     }
 
-    fn position(&mut self, at: &str, v: Option<&Json>) -> [f32; 3] {
+    pub(crate) fn position(&mut self, at: &str, v: Option<&Json>) -> [f32; 3] {
         let numbers: Vec<f32> =
             v.and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_f64).map(|n| n as f32).collect();
         let whole = v.and_then(Json::as_array).is_some_and(|a| a.len() == 3);
@@ -1565,7 +1568,7 @@ impl Reader {
     }
 
     /// One condition, or a list of them of which one must be true.
-    fn when(&mut self, at: &str, v: &Json, fields: &Fields, acts: bool) -> When {
+    pub(crate) fn when(&mut self, at: &str, v: &Json, fields: &Fields, acts: bool) -> When {
         let mut out = When::default();
         for v in v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice) {
             match v.as_str() {
@@ -2078,6 +2081,7 @@ impl Reader {
                 figure: None,
                 note: None,
                 stances: Vec::new(),
+                ways: Ways::default(),
                 model: None,
                 far: None,
                 fine: None,
@@ -2544,8 +2548,8 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 44] = [
-            "timelines",
+        const KNOWN: [&str; 47] = [
+            "timelines", "links", "door", "avoids",
             "label", "stances", "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size",
             "opacity", "arc", "metal", "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels",
             "emits", "grass", "fields", "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges",
@@ -2819,8 +2823,10 @@ impl Reader {
             self.say(&format!("{at}.stances"), "only the body \"character\" can be lower in one of them: leave out \"high\"");
         }
         let stances = self.stances(&at, v, shape.as_ref(), figure.as_ref(), &mut fields);
+        let ways = self.ways(&at, v, body, &fields);
         Kind {
             name: name.to_string(),
+            ways,
             mass,
             soft,
             gravity: self.number(&format!("{at}.gravity"), v.get("gravity"), 1.0, -10.0, 10.0),
