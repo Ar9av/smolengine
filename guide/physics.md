@@ -37,7 +37,11 @@ fn bomb_tick(g, me) {
 ```
 
 - `wheels`: the front wheel on one side, seen from the middle; the three others are across from it. With `"axles": [-1, -2]` the other axles are 1 and 2 behind the middle, for a truck with 6 wheels; up to 3 of them, so 8 wheels. With `"at": [0, -0.3, 0.7]` in the middle there is one wheel on each axle: a motorbike, which keeps its balance and leans into bends. Only the front axle steers. Optional: `speed` (the most, 25) and `grip` (1; 0.4 slides). A car looks toward +z, like everything else. `"follow": "car"` in `look` lets the camera go with it.
-- `drive(me, gas, steer)` on every tick, both from -1 to 1. Against the way it rolls, gas brakes. `me.turn = 0` puts a fallen car upright.
+  - `"gears": [8, 14, 20, 27]` instead of `speed`: the highest speed in each gear. It shifts by itself, and pulls hardest in the first gear and a little above the middle of each. `"pull": 10` is how much faster it gets in a second at the most.
+  - `"stiff": 0.6` makes soft springs that dive and lean, 3 those of a race car; `"damping": 0.4` lets it bounce longer. 1 is usual, and `[0.8, 1.5]` is for the front and for the rest.
+  - `"drives"` and `"steers"` are `"front"`, `"back"` or `"all"`. Usually all drive and the front ones steer. `"on": { "ice": 0.1, "mud": 0.5 }` is how much grip is left on these kinds of ground.
+- `drive(me, gas, steer)` on every tick, both from -1 to 1. Against the way it rolls, gas brakes. `me.turn = 0` puts a fallen car upright. A fourth number, `drive(me, gas, steer, held("brake"))`, is the hand brake: it holds the wheels behind, so that the back slides out of a bend.
+- `engine(me)` tells `speed` (below 0 backward), `gear` (-1 backward), `turns` of the engine from 0 to 1, and `slides`, how fast the back slides to the side: `let e = engine(me); sound(me, "engine", 0.6 + e.turns); if e.slides > 3 { burst(me); }`. `gear(me, 2)` holds a car in the second gear until `gear(me, 0)`.
 - `join(me, other, how)` ties two things, one of them `dynamic`, until one is removed or `cut(me)`. Call it once, in a start rule. Three more numbers say where the joint is; otherwise it is in the middle of `me`.
   - `"weld"` holds fast, `"ball"` turns every way, `"ball 40"` leans at most 40 degrees.
   - `"hinge y"` turns around one axis, `"hinge y -90 90"` only so many degrees. `"slide x 0 4"` moves along one.
