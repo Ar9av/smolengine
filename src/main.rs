@@ -68,6 +68,11 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --labels               film with a box and a name around everything
       --feel                 how late each key is seen, and what happens without sound or effect
       --why score            which rule changed this, and when; also --why player.vy
+      --stop \"player.hp < 1\"
+                             show the line that first makes this true, its values, who called it, and the last
+                             changes; also a line (42, or \"42 if speed > 3\"), a rule (bat_touch), \"tick 90\", mistake
+      --go \"back line 3, tick\"
+                             then go on or back from there, and show that: line, rule, tick, next
       --cost                 how many script steps each rule takes, and how many things there are
       --vary player.jump=1.2,1.6
                              play with each value and compare; more than one tries all combinations
@@ -82,10 +87,11 @@ const HELP: &str = "smolengine: a tiny 3D game engine for agents
       --seconds 300          search for longer than 90 s
       --from \"hold up 2s\"   press this first; also --level and --seed
 
-  smolengine run <folder>                 play it in a window; --level cave starts there, --fresh forgets what was saved
+  smolengine run <folder>                 play it in a window; --level cave starts there, --fresh forgets what was saved,
+                                          --stop \"player.hp < 1\" stands still there, as with play
       It reloads when you save. F1 shows names, F2 changes the level with the mouse, F3 shows where the time
-      goes, F4 goes on tick by tick and shows values,
-      F6 plays on, F5 starts again, P pauses, M turns the sound off.
+      goes, F4 goes on tick by tick and shows values, F7 goes back, F8 shows the next line of a rule and F9 the one
+      before; F6 plays on, F5 starts again, P pauses, M turns the sound off.
 
   smolengine run <folder> --host          wait for a second player: a browser, a phone, or the next line
   smolengine join <address>               be the second player there; the game comes from the other computer
@@ -218,7 +224,7 @@ fn put_away(file: &Path, saved: &str) -> std::io::Result<()> {
 }
 
 #[cfg(not(target_env = "musl"))]
-fn run_window(folder: &str, level: Option<&str>, host: bool, fresh: bool) -> Result<bool, Vec<String>> {
+fn run_window(folder: &str, level: Option<&str>, host: bool, fresh: bool, stop: Option<&str>) -> Result<bool, Vec<String>> {
     // The models and sounds that were asked for, to notice when one of them changes.
     let used = Rc::new(RefCell::new(BTreeSet::new()));
     let load = {
@@ -261,6 +267,12 @@ fn run_window(folder: &str, level: Option<&str>, host: bool, fresh: bool) -> Res
     if !host {
         live.new_game(seed);
         live.load(&saved);
+        // Whoever only plays a finished game has no use for this, and it costs memory.
+        if packed().is_none() {
+            live.remember(stop.map(str::to_string)).map_err(|e| vec![format!("--stop: {e}")])?;
+        }
+    } else if stop.is_some() {
+        return Err(vec!["--stop works without --host: the other computer would play on".into()]);
     }
     // Apart from what was reached, because that goes to the other computer too.
     let keys = |file: &Path| file.with_extension("keys");
@@ -288,7 +300,7 @@ fn run_window(folder: &str, level: Option<&str>, host: bool, fresh: bool) -> Res
 }
 
 #[cfg(target_env = "musl")]
-fn run_window(folder: &str, _: Option<&str>, _: bool, _: bool) -> Result<bool, Vec<String>> {
+fn run_window(folder: &str, _: Option<&str>, _: bool, _: bool, _: Option<&str>) -> Result<bool, Vec<String>> {
     Err(vec![format!("this build has no graphics; smolengine play {folder} tells in words what happens")])
 }
 
@@ -540,7 +552,7 @@ fn options<'a>(args: &'a [String], known: &[&str]) -> Result<Typed<'a>, Vec<Stri
         match a.strip_prefix("--") {
             None => words.push(a.as_str()),
             Some(name) if !known.contains(&name) => return Err(vec![unknown("option", name, known.iter().copied())]),
-            Some(name @ ("labels" | "feel" | "cost")) => flags.push((name, String::new())),
+            Some(name @ ("labels" | "feel" | "cost" | "host" | "fresh")) => flags.push((name, String::new())),
             Some(name) => {
                 let value = args.next().filter(|v| !v.starts_with("--"));
                 flags.push((name, value.ok_or_else(|| vec![format!("--{name} needs a value")])?.clone()));
@@ -598,10 +610,13 @@ fn run_find(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
 fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
     let (words, flags) = options(
         args,
-        &["until", "while", "expect", "level", "seed", "ticks", "film", "at", "size", "labels", "feel", "cost", "why", "vary"],
+        &[
+            "until", "while", "expect", "level", "seed", "ticks", "film", "at", "size", "labels", "feel", "cost", "why", "stop",
+            "go", "vary",
+        ],
     )?;
     let (mut film, mut to, mut felt, mut costs) = (Film::default(), None, false, false);
-    let (mut asked, mut changes) = (Vec::new(), Vec::new());
+    let (mut asked, mut changes, mut stop, mut go) = (Vec::new(), Vec::new(), None, None);
     let [folder, what @ ..] = &words[..] else { return Err(vec!["which folder? smolengine play <folder>".into()]) };
     let files = read(folder)?;
     let game = open(folder, &files)?;
@@ -634,6 +649,8 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
             "feel" => felt = true,
             "cost" => costs = true,
             "why" => asked.push(value),
+            "stop" => stop = Some(value),
+            "go" => go = Some(value),
             "vary" => changes.push(vary::parse(&value).map_err(|e| vec![format!("--vary {e}")])?),
             "until" => one.until.push(value),
             "while" => one.stay = Some(value),
@@ -657,8 +674,10 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
         }
     }
     if !changes.is_empty() {
-        if felt || costs || to.is_some() || !asked.is_empty() {
-            return Err(vec!["--vary only compares: ask for a film, --why, --cost or --feel with the values you choose".into()]);
+        if felt || costs || to.is_some() || !asked.is_empty() || stop.is_some() {
+            return Err(vec![
+                "--vary only compares: ask for a film, --why, --stop, --cost or --feel with the values you choose".into(),
+            ]);
         }
         let table = vary::vary(&files.game, &files.rules, &|path| asset(folder, path), &one, &changes)?;
         say!(out, "{table}");
@@ -676,6 +695,11 @@ fn run_plays(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
     }
     for text in &asked {
         r.story.extend(why(&game, &one, r.ticks, text)?);
+    }
+    match &stop {
+        Some(text) => r.story.extend(smolengine::stop::stop(&game, &one, r.ticks, text, &go.unwrap_or_default())?),
+        None if go.is_some() => return Err(vec!["--go needs --stop, which says where it begins".into()]),
+        None => {}
     }
     if costs {
         r.story.extend(cost(&game, &one, r.ticks)?);
@@ -739,13 +763,10 @@ fn command(args: &[String], out: &mut Out) -> Result<bool, Vec<String>> {
         }
         Some("find") => run_find(&args[1..], out),
         Some("run") => {
-            let has = |flag: &str| args.iter().any(|a| a == flag);
-            let (host, fresh) = (has("--host"), has("--fresh"));
-            match &args[1..].iter().filter(|a| *a != "--host" && *a != "--fresh").map(String::as_str).collect::<Vec<_>>()[..] {
-                [folder] => run_window(folder, None, host, fresh),
-                [folder, "--level", level] => run_window(folder, Some(level), host, fresh),
-                _ => Err(vec!["write: smolengine run <folder>, and if you like --level cave, --fresh or --host after it".into()]),
-            }
+            let (words, flags) = options(&args[1..], &["host", "fresh", "level", "stop"])?;
+            let value = |name: &str| flags.iter().rev().find(|f| f.0 == name).map(|f| f.1.as_str());
+            let [folder] = words[..] else { return Err(vec!["which folder? smolengine run <folder>".into()]) };
+            run_window(folder, value("level"), value("host").is_some(), value("fresh").is_some(), value("stop"))
         }
         Some("join") => match &args[1..] {
             [address] => join_window(address),
@@ -792,7 +813,7 @@ fn main() -> ExitCode {
     let mut out = Out::default();
     #[cfg(not(target_env = "musl"))]
     let done = match packed().filter(|_| args.is_empty()) {
-        Some(game) => run_window(&game, None, false, false),
+        Some(game) => run_window(&game, None, false, false, None),
         None => command(&args, &mut out),
     };
     #[cfg(target_env = "musl")]

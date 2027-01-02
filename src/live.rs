@@ -6,9 +6,12 @@ use crate::hud::{self, Hands, Hit, Line, Scene, Spot};
 use crate::link::Next;
 use crate::picture::pointed;
 use crate::play::{FULL, Keys, TICKS_PER_SECOND};
+use crate::rooms::Hearing;
 use crate::saved;
 use crate::sim::{Event, Sim};
-use crate::world::{Form, Game, How, Hud, Long, Style, View, is_key, unknown};
+#[cfg(not(target_family = "wasm"))]
+use crate::stop::{Past, Stopper, Unit};
+use crate::world::{Form, Game, How, Hud, Long, MOST_GROUPS, Style, View, is_key, unknown};
 use serde_json::Value as Json;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -51,6 +54,7 @@ enum Drag {
 enum Page {
     First,
     Keys,
+    Sounds,
     /// The next key is for this control.
     Listens(usize),
 }
@@ -60,6 +64,9 @@ const GO_ON: usize = usize::MAX;
 const CHANGE: usize = usize::MAX - 1;
 const BACK: usize = usize::MAX - 2;
 const AS_BEFORE: usize = usize::MAX - 3;
+const SOUNDS: usize = usize::MAX - 4;
+/// From here on, one for each group of sounds.
+const QUIETER: usize = usize::MAX - 100;
 
 /// Ticks after the end before Enter starts again, so that a key of the game that was still down does not do it.
 const REST: u32 = 30;
@@ -108,6 +115,9 @@ pub struct Live {
     /// The controls with the keys that count now, and those that the player gave them.
     pub controls: Vec<(String, Vec<String>)>,
     own: Vec<(String, Vec<String>)>,
+    /// How loud the player wants groups of sounds, in percent.
+    volumes: Vec<(String, u8)>,
+    hearing: Hearing,
     /// Where the pointer is, in a picture of this size.
     pointer: Option<((f32, f32), (u32, u32))>,
     /// Which way the player looks, for a camera that turns, since this tick at which the level began.
@@ -127,6 +137,18 @@ pub struct Live {
     /// Counts everything that could change the picture.
     moment: u32,
     files: Files,
+    /// What was played, for a window in which one can go back.
+    #[cfg(not(target_family = "wasm"))]
+    past: Option<Past>,
+    /// Walks through the lines of the rules.
+    #[cfg(not(target_family = "wasm"))]
+    stopper: Option<Stopper>,
+    /// Where somebody wants to stop.
+    #[cfg(not(target_family = "wasm"))]
+    stop: Option<String>,
+    /// The line of a rule that runs next, with its values, while one goes through them.
+    #[cfg(not(target_family = "wasm"))]
+    pub lines: Option<String>,
     /// Another computer in the same game.
     pub link: Option<crate::link::Link>,
     /// Where another computer comes in.
@@ -151,6 +173,8 @@ impl Live {
             seed: 1,
             controls: game.controls.clone(),
             own: Vec::new(),
+            volumes: Vec::new(),
+            hearing: Hearing::default(),
             game,
             mistake: String::new(),
             wrong_files: false,
@@ -181,6 +205,14 @@ impl Live {
             moment: 0,
             files,
             link: None,
+            #[cfg(not(target_family = "wasm"))]
+            past: None,
+            #[cfg(not(target_family = "wasm"))]
+            stopper: None,
+            #[cfg(not(target_family = "wasm"))]
+            stop: None,
+            #[cfg(not(target_family = "wasm"))]
+            lines: None,
             #[cfg(not(target_family = "wasm"))]
             door: None,
         })
@@ -279,18 +311,29 @@ impl Live {
         if self.page == Page::First {
             all.extend([title("Paused"), line("Press any key of the game to go on", None), line("Go on", Some(GO_ON))]);
             all.extend(changes.then(|| line("Change keys", Some(CHANGE))));
+            all.extend((!self.game.groups.is_empty()).then(|| line("Sounds", Some(SOUNDS))));
             all[0].inside = (1..all.len()).collect();
             return all;
         }
         let wide = |wide, align| Style { wide, align: Some(align), ..Style::default() };
         all[0].style.wide = Some(Long::Dots(220.0));
-        all.extend([title("Keys"), line("Choose a control, and then press its new key", None)]);
+        let sounds = self.page == Page::Sounds;
+        let (name, how) = if sounds {
+            ("Sounds", "Press one to make it quieter; after 0% it is loud again")
+        } else {
+            ("Keys", "Choose a control, and then press its new key")
+        };
+        all.extend([title(name), line(how, None)]);
         all.push(Hud { form: Form::Column, style: Style { high: Some(Long::Rest), gap: Some(3.0), ..style }, ..line("", None) });
-        for (i, (name, keys)) in self.controls.iter().enumerate().filter(|c| !c.1.1.is_empty()) {
+        let keys = self.controls.iter().enumerate().filter(|c| !sounds && !c.1.1.is_empty()).map(|(i, (name, keys))| {
+            (i, name, if self.page == Page::Listens(i) { "press a key".into() } else { keys.join(", ") })
+        });
+        let groups = self.game.groups.iter().enumerate().filter(|_| sounds);
+        let groups = groups.map(|(i, g)| (QUIETER + i, &g.name, format!("{}%", self.volume(&g.name))));
+        for (i, name, now) in keys.chain(groups) {
             let at = all.len();
             all[3].inside.push(at);
             all.push(Hud { form: Form::Row, inside: vec![at + 1, at + 2], ..line("", Some(i)) });
-            let now = if self.page == Page::Listens(i) { "press a key".into() } else { keys.join(", ") };
             all.push(Hud { style: wide(Some(Long::Rest), 0.0), ..line(name, None) });
             all.push(Hud { style: wide(None, 1.0), ..line(&now, None) });
         }
@@ -306,6 +349,15 @@ impl Live {
             Some(GO_ON) => self.toggle_pause(),
             Some(CHANGE) => self.page = Page::Keys,
             Some(BACK) => self.page = Page::First,
+            Some(SOUNDS) => self.page = Page::Sounds,
+            Some(AS_BEFORE) if self.page == Page::Sounds => self.volumes.clear(),
+            Some(i) if (QUIETER..SOUNDS).contains(&i) => {
+                if let Some(name) = self.game.groups.get(i - QUIETER).map(|g| g.name.clone()) {
+                    let now = self.volume(&name);
+                    self.volumes.retain(|v| v.0 != name);
+                    self.volumes.push((name, if now == 0 { 100 } else { now.saturating_sub(25) }));
+                }
+            }
             Some(AS_BEFORE) => {
                 self.own.clear();
                 self.rebind();
@@ -313,7 +365,7 @@ impl Live {
             Some(i) => self.page = if self.page == Page::Listens(i) { Page::Keys } else { Page::Listens(i) },
             None => {}
         }
-        if matches!(button, Some(CHANGE | BACK)) {
+        if matches!(button, Some(CHANGE | SOUNDS | BACK)) {
             self.hands[1] = Hands::default();
         }
     }
@@ -350,15 +402,27 @@ impl Live {
         self.down.clear();
     }
 
-    /// The keys that the player gave to controls, to be kept apart from what the game saves: no other computer needs them.
+    /// How loud the player wants a group of sounds, in percent.
+    fn volume(&self, group: &str) -> u8 {
+        self.volumes.iter().find(|v| v.0 == group).map_or(100, |v| v.1)
+    }
+
+    /// The keys that the player gave to controls and how loud groups of sounds are, to be kept apart from what the game saves: no
+    /// other computer needs them.
     pub fn own_keys(&self) -> String {
-        Json::Object(self.own.iter().map(|(name, keys)| (name.clone(), keys.clone().into())).collect()).to_string()
+        let mut all = serde_json::Map::new();
+        self.own.iter().for_each(|(name, keys)| drop(all.insert(name.clone(), keys.clone().into())));
+        // No control has a space in its name.
+        self.volumes.iter().for_each(|(name, v)| drop(all.insert(format!("volume {name}"), (*v).into())));
+        Json::Object(all).to_string()
     }
 
     pub fn load_keys(&mut self, text: &str) {
         let all: Json = serde_json::from_str(if text.len() > MOST_KEYS { "" } else { text }).unwrap_or_default();
         let key = |k: &Json| k.as_str().filter(|k| is_key(k)).map(String::from);
         let keys = |v: &Json| v.as_array().filter(|a| a.len() < 30)?.iter().map(key).collect::<Option<Vec<_>>>();
+        let loud = |(name, v): (&String, &Json)| Some((name.strip_prefix("volume ")?.to_string(), v.as_u64()?.min(100) as u8));
+        self.volumes = all.as_object().into_iter().flatten().filter_map(loud).collect();
         self.own = all.as_object().into_iter().flatten().filter_map(|(name, v)| Some((name.clone(), keys(v)?))).collect();
         self.rebind();
     }
@@ -647,8 +711,18 @@ impl Live {
     }
 
     /// What one hears now: what began with these events, and the loops that are on.
-    pub fn heard(&self, events: &[Event]) -> [Vec<Voice>; 2] {
-        heard(&self.game, &self.sim.world(), events, self.player(), self.looked())
+    pub fn heard(&mut self, events: &[Event]) -> [Vec<Voice>; 2] {
+        let mut own = [1.0; MOST_GROUPS];
+        for (own, g) in own.iter_mut().zip(&self.game.groups) {
+            *own = f32::from(self.volume(&g.name)) / 100.0;
+        }
+        let (who, now) = ((self.player(), self.looked()), self.sim.world().tick + self.after);
+        heard(&self.sim, events, who, (&own, now), &mut self.hearing)
+    }
+
+    /// The room around the ears, as `Mixer` wants it.
+    pub fn room(&self) -> [f32; 3] {
+        self.hearing.room()
     }
 
     /// Whether nothing should be heard. Loops go on in silence.
@@ -779,6 +853,13 @@ impl Live {
         (self.drag, self.again) = (None, None);
     }
 
+    /// What is pressed for the next tick.
+    fn keys(&self) -> Keys {
+        let (mut held, pressed) = (self.held(), self.pressed.clone());
+        held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
+        Keys { held, pressed, aim: self.aim(), amounts: self.amounts(), sets: self.sets.clone() }
+    }
+
     /// Lets time pass, and gives what happened in it.
     pub fn advance(&mut self, seconds: f64) -> Vec<Event> {
         let mut ticks = seconds.min(LONGEST_PAUSE) * f64::from(TICKS_PER_SECOND);
@@ -813,12 +894,10 @@ impl Live {
             self.due -= 1.0;
             self.moment += 1;
             if self.link.is_some() {
-                let (mut held, pressed) = (self.held(), self.pressed.clone());
-                held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
-                let (aim, amounts, sets, mut taken) = (self.aim(), self.amounts(), self.sets.clone(), false);
+                let (keys, mut taken) = (self.keys(), false);
                 let went = self.tick(|| {
                     taken = true;
-                    Keys { held, pressed, aim, amounts, sets }
+                    keys
                 });
                 if taken {
                     self.pressed.clear();
@@ -833,12 +912,17 @@ impl Live {
             }
             self.after = if self.sim.world().over.is_some() { self.after + 1 } else { 0 };
             if self.mistake.is_empty() {
-                let mut held = self.held();
-                let pressed = std::mem::take(&mut self.pressed);
-                held.extend(pressed.iter().filter(|p| !held.contains(p)).cloned().collect::<Vec<_>>());
-                let sets = std::mem::take(&mut self.sets);
-                if let Err(e) = self.sim.step(Keys { held, pressed, aim: self.aim(), amounts: self.amounts(), sets }) {
+                let keys = self.keys();
+                self.pressed.clear();
+                self.sets.clear();
+                #[cfg(not(target_family = "wasm"))]
+                let (keys, tick) = (self.note(keys), self.sim.world().tick);
+                if let Err(e) = self.sim.step(keys) {
                     (self.mistake, self.broken) = (e, true);
+                }
+                #[cfg(not(target_family = "wasm"))]
+                if self.stops(tick) {
+                    break;
                 }
             }
         }
@@ -931,6 +1015,10 @@ impl Live {
             Ok(sim) => {
                 sim.put(saved);
                 (self.sim, self.game, self.mistake, self.broken) = (sim, game, String::new(), false);
+                #[cfg(not(target_family = "wasm"))]
+                if self.past.is_some() {
+                    self.remember(self.stop.clone()).unwrap_or_else(|e| self.lines = Some(e));
+                }
             }
             Err(e) => self.mistake = e.join("\n"),
         }
@@ -971,6 +1059,93 @@ impl Live {
                 self.sim.shared.world.borrow_mut().things.wake_all();
             }
         }
+    }
+}
+
+/// Time that goes back, and rules line by line.
+#[cfg(not(target_family = "wasm"))]
+impl Live {
+    /// From now on, one can go back to what is played, and the time stands still where `stop` says.
+    pub fn remember(&mut self, stop: Option<String>) -> Result<(), String> {
+        (self.past, self.stopper, self.lines) = (Some(Past::default()), None, None);
+        self.stopper = stop.as_ref().map(|text| self.walker(text)).transpose()?;
+        self.stop = stop;
+        Ok(())
+    }
+
+    /// Whether one can go back here.
+    pub fn remembers(&self) -> bool {
+        self.past.is_some()
+    }
+
+    fn walker(&self, stop: &str) -> Result<Stopper, String> {
+        let level = self.sim.world().level;
+        Stopper::new(Sim::new(&self.game, self.seed, level).map_err(|e| e.join("\n"))?, stop)
+    }
+
+    /// Writes down what is pressed. Somebody who went back and only looks sees the same again.
+    fn note(&mut self, keys: Keys) -> Keys {
+        self.lines = None;
+        let Some(past) = self.past.as_mut().filter(|_| self.sim.world().over.is_none()) else { return keys };
+        let idle = self.steps.is_some() && keys.held.is_empty() && keys.sets.is_empty();
+        if let Some(old) = past.keys(self.sim.world().tick).filter(|_| idle) {
+            return old.clone();
+        }
+        past.add(&self.sim, &keys);
+        keys
+    }
+
+    /// Whether the tick that was just played has a place to stop. The world is then the one before that tick.
+    fn stops(&mut self, tick: u32) -> bool {
+        let (Some(past), Some(s), Some(_)) = (&self.past, &mut self.stopper, &self.stop) else { return false };
+        let stops = s.played(past, tick);
+        if stops {
+            self.lines = Some(s.show(past).join("\n"));
+            self.stand(tick);
+        }
+        stops
+    }
+
+    /// Lets the time stand still at a tick that was played. A world that a mistake broke is whole again there.
+    fn stand(&mut self, tick: u32) {
+        if self.past.as_ref().is_some_and(|past| past.to(&self.sim, tick)) {
+            (self.steps, self.paused, self.due, self.after) = (Some(0), false, 0.0, 0);
+            if std::mem::take(&mut self.broken) {
+                self.mistake.clear();
+            }
+            self.moment += 1;
+        }
+    }
+
+    /// Goes one tick back.
+    pub fn back(&mut self) {
+        let tick = self.sim.world().tick;
+        // A broken tick began, and did not end.
+        let to = if self.broken { Some(tick) } else { tick.checked_sub(1) };
+        if let (Some(to), None, false) = (to, &self.link, self.wrong_files) {
+            self.lines = None;
+            self.stand(to);
+        }
+    }
+
+    /// Shows the next line of a rule that runs, or the one before.
+    pub fn line(&mut self, back: bool) {
+        let (tick, keys, over) = (self.sim.world().tick, self.keys(), self.sim.world().over.is_some());
+        if self.link.is_some() || self.past.is_none() || !self.mistake.is_empty() || over && !back {
+            return;
+        }
+        let walker = self.stopper.take().map_or_else(|| self.walker("mistake"), Ok);
+        let (Ok(mut s), Some(mut past)) = (walker, self.past.take()) else { return };
+        past.reach(tick + 1, &keys);
+        if self.lines.is_none() {
+            s.enter(&past, tick);
+        } else {
+            s.go(&past, Unit::Line, back);
+        }
+        self.lines = Some(s.show(&past).join("\n"));
+        let to = s.at.0;
+        (self.stopper, self.past) = (Some(s), Some(past));
+        self.stand(to);
     }
 }
 

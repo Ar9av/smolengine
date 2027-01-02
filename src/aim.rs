@@ -103,7 +103,7 @@ impl World {
     /// The first thing on a way that a player can point at, and how much of the way is before it.
     pub fn first_on(&self, game: &Game, shapes: &Shapes, from: Vector, way: Vector, not: Option<u32>) -> Option<(usize, f32)> {
         let ray = Ray::new(from, way);
-        self.meets(game, shapes, &ray, |_, t| Some(t.id) != not && self.shown(game, t))
+        self.meets(game, shapes, &ray, &|_, t| Some(t.id) != not && self.shown(game, t))
     }
 
     /// The place that a player points at, and what is there.

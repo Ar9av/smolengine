@@ -89,6 +89,11 @@ fn way_out(a: (&Pose, &dyn Shape), b: (&Pose, &dyn Shape), within: f32) -> Optio
     (out.1 < within).then_some(out)
 }
 
+/// Puts those with the least in front. Each kind of sorting takes some KB in the program, so there is one for all that is asked for often.
+pub(crate) fn least_first(all: &mut [usize], much: &dyn Fn(usize) -> f32) {
+    all.sort_by(|a, b| much(*a).total_cmp(&much(*b)));
+}
+
 /// The speed that lifts a character by exactly `height`. The usual formula, the root of 2 * gravity * height, is for smooth
 /// time: in ticks it comes out lower, because gravity already slows the first one.
 pub fn leap(gravity: f32, height: f32) -> f32 {
@@ -271,6 +276,8 @@ pub struct Show {
     /// The loops that are on, by the thing they come from and the number of the sound: how high, and how loud. What sounds is always
     /// worked out from this, so nothing goes on after a rewind, a new start or a new level.
     pub loops: BTreeMap<(Option<u32>, usize), [f32; 2]>,
+    /// How loud rules want each group of sounds.
+    pub volumes: [Option<f32>; crate::world::MOST_GROUPS],
     /// Where rules want the camera of each player.
     pub shot: [Option<Shot>; 2],
     /// What lines of the HUD said last that move when they change, and when that was.
@@ -1029,7 +1036,7 @@ impl World {
         let me = self.things[i].kind;
         let solid =
             |t: &Thing| t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger) && !game.passes(me, t.kind);
-        self.meets(game, shapes, ray, |n, t| n != i && solid(t))
+        self.meets(game, shapes, ray, &|n, t| n != i && solid(t))
     }
 
     /// The same, and also the place where it is met, which way the surface faces there, and how far that is.
@@ -1045,34 +1052,89 @@ impl World {
         Some((n, at.into(), faces.into(), ray.dir.length() * part))
     }
 
-    /// The same for the whole shape of `i`: what it would meet on this way, and not what it stands on or slides along.
-    pub fn sweep(&self, game: &Game, shapes: &Shapes, i: usize, way: [f32; 3]) -> Option<(usize, [f32; 3], [f32; 3], f32)> {
-        let (way, (pose, shape)) = (Vector::from(way), self.outside(shapes, i)?);
+    /// The same for the whole shape of `i`, or another one in its middle: what it would meet on this way, and not what it stands
+    /// on or slides along.
+    pub fn sweep(
+        &self,
+        game: &Game,
+        shapes: &Shapes,
+        i: usize,
+        way: [f32; 3],
+        other: Option<SharedShape>,
+    ) -> Option<(usize, [f32; 3], [f32; 3], f32)> {
+        let way = Vector::from(way);
+        let (pose, shape) = other.map(|s| (self.things[i].pose(), s)).or_else(|| self.outside(shapes, i))?;
         let ahead = way.try_normalize()?;
         let area = shape.compute_swept_aabb(&pose, &Pose::from_parts(pose.translation + way, pose.rotation));
+        let mut first: Option<(usize, [f32; 3], [f32; 3], f32)> = None;
+        self.within(game, shapes, i, &area, None, &mut |n, other, its| {
+            let options = ShapeCastOptions { stop_at_penetration: false, ..ShapeCastOptions::with_max_time_of_impact(1.0) };
+            let Ok(Some(hit)) = cast_shapes(&pose, way, &*shape.0, other, Vector::ZERO, its, options) else { return };
+            let (at, faces, far) = (*other * hit.witness2, other.rotation * hit.normal2, way.length() * hit.time_of_impact);
+            let sooner = first.is_none_or(|f| far.total_cmp(&f.3).then(n.cmp(&f.0)).is_lt());
+            if at.is_finite() && faces.dot(ahead) < -0.01 && sooner {
+                first = Some((n, at.into(), faces.into(), far));
+            }
+        });
+        first
+    }
+
+    /// What a shape overlaps that has its middle at a place and is turned like `i`: what is solid for `i`, or else all of a kind.
+    /// What it only touches does not count.
+    pub fn overlaps(
+        &self,
+        game: &Game,
+        shapes: &Shapes,
+        i: usize,
+        shape: &SharedShape,
+        at: [f32; 3],
+        kind: Option<usize>,
+    ) -> Vec<usize> {
+        let pose = Pose { translation: at.into(), ..self.things[i].pose() };
+        let mut all = Vec::new();
+        self.within(game, shapes, i, &shape.compute_aabb(&pose), kind, &mut |n, other, its| {
+            if way_out((&pose, &*shape.0), (other, its), 0.0).is_some_and(|o| o.1 < -0.01) {
+                all.push(n);
+            }
+        });
+        all.sort_unstable();
+        // Wide hills can be met in several tiles.
+        all.dedup();
+        all
+    }
+
+    /// Shows all that is close to an area and solid for `i`, or else of a kind, and where that is now.
+    fn within(
+        &self,
+        game: &Game,
+        shapes: &Shapes,
+        i: usize,
+        area: &Aabb,
+        kind: Option<usize>,
+        show: &mut dyn FnMut(usize, &Pose, &dyn Shape),
+    ) {
         let solid = |n: usize| {
             let (me, t) = (self.things[i].kind, &self.things[n]);
-            n != i && t.alive && !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger) && !game.passes(me, t.kind)
+            let any = || !matches!(game.kinds[t.kind].body, Body::None | Body::Trigger) && !game.passes(me, t.kind);
+            n != i && t.alive && kind.map_or_else(any, |k| k == t.kind)
         };
-        let meet = |n: usize, other: &Pose, its: &dyn Shape| {
-            if !its.compute_aabb(other).intersects(&area) {
-                return None;
+        let mut meet = |n: usize, other: &Pose, its: &dyn Shape| {
+            if its.compute_aabb(other).intersects(area) {
+                self.looked.set(self.looked.get() + 50);
+                show(n, other, its);
             }
-            self.looked.set(self.looked.get() + 50);
-            let options = ShapeCastOptions { stop_at_penetration: false, ..ShapeCastOptions::with_max_time_of_impact(1.0) };
-            let hit = cast_shapes(&pose, way, &*shape.0, other, Vector::ZERO, its, options).ok()??;
-            let (at, faces) = (*other * hit.witness2, other.rotation * hit.normal2);
-            (at.is_finite() && faces.dot(ahead) < -0.01).then(|| (n, at.into(), faces.into(), way.length() * hit.time_of_impact))
         };
         let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
         let wide = self.wide_land(game).map(|l| l.0);
         // Wide hills are there as tiles, close to what is loose.
-        let asleep = fixed.intersect_aabb_conservative(area).filter_map(|(_, c)| Some((self.find(c.user_data as u32)?, c)));
+        let asleep = fixed.intersect_aabb_conservative(*area).filter_map(|(_, c)| Some((self.find(c.user_data as u32)?, c)));
         let asleep = asleep.filter(|(n, _)| solid(*n) && (self.things.asleep(*n) || wide == Some(*n)));
-        let asleep = asleep.filter_map(|(n, c)| meet(n, c.position(), c.shape()));
-        let awake = self.things.awake().filter(|n| solid(*n) && self.things[*n].solid(shapes).is_some());
-        let awake = awake.filter_map(|n| self.outside(shapes, n).and_then(|(at, its)| meet(n, &at, &*its.0)));
-        asleep.chain(awake).min_by(|a, b| a.3.total_cmp(&b.3).then(a.0.cmp(&b.0)))
+        asleep.for_each(|(n, c)| meet(n, c.position(), c.shape()));
+        for n in self.things.awake().filter(|n| solid(*n) && self.things[*n].solid(shapes).is_some()) {
+            if let Some((at, its)) = self.outside(shapes, n) {
+                meet(n, &at, &*its.0);
+            }
+        }
     }
 
     /// Which way the ground of hills faces.
@@ -1088,7 +1150,7 @@ impl World {
         game: &Game,
         shapes: &Shapes,
         ray: &Ray,
-        test: impl Fn(usize, &Thing) -> bool,
+        test: &dyn Fn(usize, &Thing) -> bool,
     ) -> Option<(usize, f32)> {
         let fixed = self.physics.0.query_pipeline_with_filter(QueryFilter::only_fixed());
         let asleep = fixed.intersect_ray(*ray, 1.0, true).filter_map(|(_, c, _)| self.find(c.user_data as u32));

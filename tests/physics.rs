@@ -415,9 +415,35 @@ fn mistakes_say_what_to_write() {
         "the strength of a motor takes a number from 0",
     );
     wrong(X, PAIR, &each("motor(me, 5, \"at\");"), "write motor(me, 45, \"to\")");
-    for how in ["weld break", "weld break nan", "weld break -1", "break 5", "ball 400", "weld break 5 6", "rope break 5"] {
+    for how in [
+        "weld break",
+        "weld break nan",
+        "weld break -1",
+        "break 5",
+        "ball 400",
+        "hinge y soft 3",
+        "weld soft 3",
+        "spring 2 soft 3",
+        "rope 3 soft",
+        "rope 3 soft 90",
+        "weld break 5 6",
+        "rope break 5",
+    ] {
         wrong(X, PAIR, &each(&format!(r#"join(me, nearest(me, "post"), "{how}");"#)), "is no joint: write");
     }
+    wrong(X, PAIR, &each(r#"join(me, nearest(me, "post"), "weld"); limit(me, 3);"#), "joined with a \"hinge\"");
+    wrong(
+        X,
+        PAIR,
+        &each(r#"join(me, nearest(me, "post"), "hinge y"); limit(me, 90, -90);"#),
+        "limit takes a number from -1000 to -90, not 90",
+    );
+    wrong(X, PAIR, &each(r#"join(me, nearest(me, "post"), "rope 3"); limit(me, -1);"#), "limit takes a number from 0");
+    for shape in ["hills 9 9 9 9", "sphere 101", "sphere", "box 1 1 .001", "turned 1 0 1 1"] {
+        wrong(X, PAIR, &each(&format!(r#"sweep(me, 0, 0, 1, "{shape}");"#)), "is no shape to look with");
+    }
+    wrong(X, PAIR, &each(r#"overlaps(me, "sphere 1", 0, 0, 0, "tire");"#), "nothing overlaps that");
+    wrong(X, PAIR, &each(r#"overlaps(me, "sphere 1", 0, 0, 0, "crat");"#), "did you mean");
     wrong(X, PAIR, "fn crate_break(g, me) {}", "write it as fn crate_break(g, me, other)");
     wrong(X, PAIR, &each("drive(me, 1, 0);"), "has no \"wheels\"");
     wrong(X, PAIR, &each(r#"spin(nearest(me, "post"), 0, 9, 0);"#), "spin needs the body");
@@ -691,6 +717,204 @@ fn a_sweep_meets_what_a_ray_goes_past() {
     assert_eq!(all, ["wide", "true", "wide", "true"]);
     let s = sim(kinds, r#"{ "kind": "eye", "at": [0, 1, 0] }"#, "fn eye_tick(g, me) { sweep(me, 1, 0, 0); }");
     assert!(s.step(Default::default()).unwrap_err().contains("eye has no shape for sweep"));
+}
+
+#[test]
+fn soft_ends_give_way_and_swing_back() {
+    // An arm of 2 that falls until the hinge stops it at 30 degrees: how far it went, and where it is in the end.
+    let falls = |how: &str, more: &str| {
+        let s = joined(how, "2", more);
+        let mut most = 0.0_f32;
+        let now = |s: &Sim| -s.world().held_by(2).unwrap().1;
+        for _ in 0..600 {
+            run(&s, "", 1);
+            most = most.max(now(&s));
+            let [x, y, z] = at(&s, 2);
+            assert!((x.hypot(y - 8.0) - 2.0).abs() < 0.05 && z.abs() < 0.05, "{how}: the hinge itself stays hard: {x} {y} {z}");
+        }
+        (most, now(&s))
+    };
+    let (hard, soft, softer) =
+        (falls("hinge z -30 30", ""), falls("hinge z -30 30 soft 3", ""), falls("hinge z -30 30 soft 1", ""));
+    assert!(hard.0 < 32.0 && (29.0..31.0).contains(&hard.1), "{hard:?}");
+    assert!((36.0..50.0).contains(&soft.0) && (30.0..34.0).contains(&soft.1), "{soft:?}");
+    assert!(softer.0 > soft.0 + 8.0 && softer.1 > soft.1 + 3.0, "{soft:?} {softer:?}");
+    // The ends of a slide, a ball and a rope.
+    let down = |how: &str| {
+        let s = joined(how, "0", "");
+        let low = (0..600).fold(8.0_f32, |low, _| {
+            run(&s, "", 1);
+            low.min(at(&s, 2)[1])
+        });
+        (8.0 - low, 8.0 - at(&s, 2)[1])
+    };
+    for (hard, soft) in [("slide y -2 0", "slide y -2 0 soft 1.5"), ("rope 2", "rope 2 soft 1.5")] {
+        let (hard, soft) = (down(hard), down(soft));
+        assert!(hard.0 < 2.1 && soft.0 > 2.4 && (2.05..2.6).contains(&soft.1), "{soft:?} {hard:?}");
+    }
+    // A ball leans 40 degrees from how it was joined: here an arm that points up and is pushed a little.
+    let leans = |how: &str| {
+        let rules = format!(
+            r#"fn crate_start(g, me) {{ me.y = 10.0; join(me, nearest(me, "post"), "{how}", 0, 8, 0); me.vx = 1.0; me.vz = 0.5; }}"#
+        );
+        let s = sim(X, PAIR, &rules);
+        let most = (0..600).fold(0.0_f32, |most, _| {
+            run(&s, "", 1);
+            most.max(s.world().held_by(2).unwrap().1)
+        });
+        (most, s.world().held_by(2).unwrap().1)
+    };
+    let (hard, soft) = (leans("ball 40"), leans("ball 40 soft 2"));
+    assert!(hard.0 < 50.0 && (39.0..44.0).contains(&hard.1), "{hard:?}");
+    assert!(soft.0 > hard.0 && soft.0 < 90.0 && (41.0..46.0).contains(&soft.1), "{soft:?}");
+    // Two loose things push each other, and both together go nowhere.
+    let pair = r#"{ "kind": "a", "at": [0, 9, 0] }, { "kind": "b", "at": [3, 9, 0] }"#;
+    let kinds = r#""a": { "shape": "box 1 1 1", "body": "dynamic", "gravity": 0 }, "b": { "shape": "box 2 1 1", "body": "dynamic", "gravity": 0, "mass": 3 }"#;
+    for how in ["hinge z -10 10 soft 4", "slide x -1 1 soft 4", "ball 10 soft 4", "rope 3.5 soft 4"] {
+        let s = sim(
+            kinds,
+            pair,
+            &format!(r#"fn a_start(g, me) {{ join(me, nearest(me, "b"), "{how}", 1, 9, 0); me.vx = -3.0; me.vy = 3.0; }}"#),
+        );
+        run(&s, "", 300);
+        let w = s.world();
+        let (a, b) = (&w.things[1], &w.things[2]);
+        let whole = [0, 1, 2].map(|i| (a.vel[i] + 3.0 * b.vel[i]) / 3.0);
+        assert!((whole[0] + 1.0).abs() < 0.05 && (whole[1] - 1.0).abs() < 0.05 && whole[2].abs() < 0.05, "{how}: {whole:?}");
+    }
+}
+
+#[test]
+fn rules_change_how_far_a_joint_goes() {
+    let with = |how: &str, place: &str, rule: &str| {
+        let rules = format!(
+            r#"fn crate_start(g, me) {{ me.x = {place}; join(me, nearest(me, "post"), "{how}", 0, 8, 0); }} fn crate_tick(g, me) {{ {rule} }}"#
+        );
+        sim(X, PAIR, &rules)
+    };
+    for how in ["hinge z -30 30", "hinge z -30 30 soft 9", "hinge z"] {
+        let s = with(how, "2", "if tick() == 200 { limit(me, -60, 10); } if tick() == 400 { limit(me, -5, 5); }");
+        for (ticks, angle) in [(200, if how == "hinge z" { f32::NAN } else { 30.0 }), (200, 60.0), (300, 5.0)] {
+            run(&s, "", ticks);
+            let now = -s.world().held_by(2).unwrap().1;
+            assert!(angle.is_nan() || (now - angle).abs() < 2.0, "{how}: {now}, not {angle}");
+        }
+    }
+    // A winch: 0.02 in each tick.
+    let s = with("rope 5", "0", "if tick() >= 200 && tick() < 350 { limit(me, 5 - (tick() - 200) * 0.02); }");
+    run(&s, "", 200);
+    assert!((at(&s, 2)[1] - 3.0).abs() < 0.1);
+    run(&s, "", 200);
+    assert!((at(&s, 2)[1] - 6.0).abs() < 0.1, "{:?}", at(&s, 2));
+    let s = with("spring 1", "0", "if tick() == 200 { limit(me, 4); }");
+    run(&s, "", 200);
+    let before = at(&s, 2)[1];
+    run(&s, "", 400);
+    assert!((before - at(&s, 2)[1] - 3.0).abs() < 0.1, "{before} {:?}", at(&s, 2));
+    // The soft end itself counts: nothing else holds on this rope, on which 20 hangs.
+    for (how, place, holds) in [
+        ("rope 2 soft 2 break 5", "0", false),
+        ("rope 2 soft 2 break 200", "0", true),
+        ("slide y -2 0 soft 2 break 5", "0", false),
+        ("slide y -2 0 soft 2 break 200", "0", true),
+    ] {
+        let s = with(how, place, "");
+        run(&s, "", 400);
+        assert_eq!(s.world().joints() == 1, holds, "{how}");
+        if holds {
+            let strain = s.world().held_by(2).unwrap().2;
+            assert!((strain - 0.1).abs() < 0.02, "{how}: {strain}");
+        }
+    }
+    // A long beam that hangs on its end moves there more easily than its weight says.
+    for how in ["rope 2 soft 2", "rope 2 soft 15", "rope 2 soft 30"] {
+        let rules = format!(r#"fn post_start(g, me) {{ join(me, nearest(me, "beam"), "{how}", 4.9, 6, 0); }}"#);
+        let s = sim(
+            r#""beam": { "shape": "box 10 .3 .3", "body": "dynamic" }"#,
+            r#"{ "kind": "post", "at": [4.9, 8, 0] }, { "kind": "beam", "at": [0, 6, 0] }"#,
+            &rules,
+        );
+        for tick in 0..1500 {
+            run(&s, "", 1);
+            let fast = s.world().things[2].vel.iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!(fast < 20.0, "{how}: {fast} at tick {tick}");
+        }
+    }
+    // What breaks has no ends any more, and neither has what is cut.
+    let s = with("hinge z -30 30 soft 3 break 5", "2", "");
+    run(&s, "", 200);
+    assert!(s.world().joints() == 0 && at(&s, 2)[1] < 1.0, "{:?}", at(&s, 2));
+    let s = with("hinge z -30 30 soft 3", "2", "if tick() == 100 { cut(me); }");
+    run(&s, "", 99);
+    assert_eq!(s.world().joints(), 1);
+    run(&s, "", 10);
+    assert_eq!(s.world().joints(), 0);
+}
+
+#[test]
+fn rules_look_with_shapes_of_their_own() {
+    let kinds = r#""coin": { "shape": "sphere .3", "body": "trigger" }, "eye": { "body": "none" }, "air": { "shape": "box 1 1 1", "body": "none" },
+        "wide": { "shape": "hills 500 30 500 7", "body": "fixed" }"#;
+    let level = r#"{ "kind": "eye", "at": [0, 3, 0] }, { "kind": "post", "at": [2, 3, 0] }, { "kind": "post", "at": [0, 3, 4] }, { "kind": "coin", "at": [0.5, 3, 0] },
+        { "kind": "crate", "at": [0, 0.5, 0] }, { "kind": "crate", "at": [1, 0.5, 0] }"#;
+    let names = r#"fn names(all) { let s = ""; for a in all { s += a.kind + " "; } print(s); }"#;
+    let look = r#"names(overlaps(me, "sphere 2", 0, 3, 0)); names(overlaps(me, "box 1 1 1", 2, 0.5, 0)); names(overlaps(me, "box 1.1 1 1", 2, 0.5, 0));
+        names(overlaps(me, "box 1 1 1", 0, 3, 0, "coin")); names(overlaps(me, "box 2 2 2", 0, 0, 0)); names(overlaps(me, "box 1 1 9", 0, 3, 0)); me.turn = 90;
+        names(overlaps(me, "box 1 1 9", 0, 3, 0)); me.turn = 0;
+        print(sweep(me, 0, 0, 9, "sphere .05").thing.kind); print(sweep(me, 3, 0, 3, "sphere .1") == ());
+        let hit = sweep(me, 3, 0, 3, "sphere 1.5"); print(hit.thing.kind); print((hit.distance * 100).round().to_int());"#;
+    // Before the physics engine knows anything, and when all of it lies still.
+    for tick in ["eye_start(g, me) { if true", "eye_tick(g, me) { if tick() == 90"] {
+        let s = sim(kinds, level, &format!("{names} fn {tick} {{ {look} }} }}"));
+        run(&s, "", 91);
+        let all: Vec<String> = said(&s).into_iter().map(|a| a.1).collect();
+        assert_eq!(all[..3], ["post ", "", "crate "], "{all:?}");
+        assert_eq!(all[3..7], ["coin ", "crate crate floor ", "post ", "post "], "{all:?}");
+        // 2 along x is as close as it comes to the first post, at (2, 0): it starts 2 away from it and has a radius of 1.5.
+        assert_eq!(all[7..10], ["post", "true", "post"], "{all:?}");
+        assert!((30..90).contains(&all[10].parse::<i32>().unwrap()), "{all:?}");
+    }
+    let hills = r#"{ "kind": "wide", "at": [200, 40, 200] }, { "kind": "crate", "at": [200, 80, 200] }"#;
+    let rules = format!(
+        "{names} fn crate_tick(g, me) {{ if tick() == 600 {{ let y = height(me.x, me.z); names(overlaps(me, \"sphere 9\", me.x, y + 2, me.z)); names(overlaps(me, \"sphere 1\", me.x, y + 30, me.z)); }} }}"
+    );
+    let s = sim(kinds, hills, &rules);
+    run(&s, "", 601);
+    let all: Vec<String> = said(&s).into_iter().map(|a| a.1).collect();
+    assert_eq!(all, ["wide ", ""]);
+}
+
+/// The example of the guide: a hammer, a crane with a winch, a gate with soft ends, and a bell for hard blows.
+#[test]
+fn the_yard_works() {
+    use smolengine::run::{Play, play};
+    let game = Rc::new(Game::parse(include_str!("yard/game.json"), include_str!("yard/game.rhai")).unwrap());
+    let r = play(&game, &Play::parse("all.json", include_str!("yard/plays/all.json")).unwrap()).unwrap();
+    assert!(r.failures.is_empty(), "{:?}", r.failures);
+}
+
+#[test]
+fn a_blow_counts_how_heavy_both_are() {
+    let kinds = r#""plate": { "shape": "box 3 .2 3", "body": "fixed" }, "light": { "shape": "box 1 1 1", "body": "dynamic", "mass": 0.5 },
+        "heavy": { "shape": "box 1 1 1", "body": "dynamic", "mass": 20 }"#;
+    let rules = "fn plate_hit(g, me, other, speed) { print(`${other.kind} ${blow(me, other, speed)} ${speed}`); } fn heavy_hit(g, me, other, speed) { if other.kind == \"light\" { print(`both ${blow(me, other, speed)} ${speed}`); } }";
+    let level = r#"{ "kind": "plate", "at": [0, 0.1, 0] }, { "kind": "light", "at": [-1, 3, 0] }, { "kind": "heavy", "at": [1, 3, 0] }, { "kind": "plate", "at": [9, 0.1, 0] }, { "kind": "light", "at": [9, 0.7, 0] }, { "kind": "heavy", "at": [9, 4, 0] }"#;
+    let s = sim(kinds, level, rules);
+    run(&s, "", 120);
+    let mut factors: Vec<(String, f32)> = Vec::new();
+    for (_, line) in said(&s) {
+        let all: Vec<&str> = line.split(' ').collect();
+        let [blow, speed] = [1, 2].map(|i| all[i].parse::<f32>().unwrap());
+        if speed > 1.0 {
+            factors.push((all[0].into(), blow / speed));
+        }
+    }
+    let of = |name: &str| factors.iter().find(|f| f.0 == name).unwrap_or_else(|| panic!("{name}: {factors:?}")).1;
+    // On something fixed the whole mass counts, and between two loose things the smaller one mostly: 1 / (1 / 20 + 1 / 0.5).
+    assert!(
+        (of("light") - 0.5).abs() < 0.01 && (of("heavy") - 20.0).abs() < 0.1 && (of("both") - 0.4878).abs() < 0.01,
+        "{factors:?}"
+    );
 }
 
 #[test]

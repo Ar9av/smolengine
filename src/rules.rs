@@ -80,6 +80,11 @@ pub struct Shared {
     pub clock: Cell<Option<fn() -> f64>>,
     /// Seconds that physics took by that clock.
     pub physics: Cell<f64>,
+    /// `ENDLESS`, and more for somebody who watches the rules, as that is none of the game.
+    pub most: Cell<u64>,
+    /// Writes down where the rules go, for somebody who stops them.
+    #[cfg(not(target_family = "wasm"))]
+    pub trace: RefCell<Option<Box<crate::stop::Trace>>>,
 }
 
 impl Shared {
@@ -97,6 +102,9 @@ impl Shared {
             costs: None.into(),
             clock: None.into(),
             physics: 0.0.into(),
+            most: ENDLESS.into(),
+            #[cfg(not(target_family = "wasm"))]
+            trace: None.into(),
         })
     }
 
@@ -139,6 +147,24 @@ impl Shared {
             return Err(format!("{what}, and a list can hold {LONGEST_ARRAY}").into());
         }
         Ok(all.into_iter().map(|i| Dynamic::from(Me(i))).collect())
+    }
+
+    /// The same, the closest to `m` first. Of two that are equally close, the older one stays first.
+    fn near_first(&self, m: Me, mut all: Vec<usize>, what: &str, smaller: &str) -> Res<rhai::Array> {
+        self.steps.set(self.steps.get() + all.len() as u64 / 8);
+        let w = self.world.borrow();
+        crate::sim::least_first(&mut all, &|i| w.distance(m.0, i));
+        let many = all.len();
+        Self::list(all, &format!("{what} finds {many} things: use a smaller {smaller}"))
+    }
+
+    fn overlaps(&self, m: Me, shape: &str, [x, y, z]: [Dynamic; 3], kind: Option<usize>) -> Res<rhai::Array> {
+        let (shape, at) = (looking(shape)?, [coordinate(&x)?, coordinate(&y)?, coordinate(&z)?]);
+        if let Some(k) = kind.map(|k| &self.game.kinds[k]).filter(|k| k.body == Body::None) {
+            return Err(format!("{} has the body \"none\", and nothing overlaps that: use \"trigger\", or around", k.name).into());
+        }
+        let all = self.look(1, || self.world.borrow().overlaps(&self.game, &self.shapes, m.0, &shape, at, kind));
+        self.near_first(m, all, "overlaps", "shape")
     }
 
     /// The speed for a jump of this height.
@@ -249,6 +275,17 @@ fn color(v: &Dynamic) -> Result<u32, String> {
     text.ok_or_else(|| "a color is a text like \"#ff8a3d\"".into())
 }
 
+/// A shape to look with. Simple ones only: a rule can ask for a new one each time, and others take long to make.
+fn looking(text: &str) -> Res<rapier3d::prelude::SharedShape> {
+    let well = |(name, n): &(&str, Vec<f32>)| {
+        ["box", "sphere", "capsule", "cylinder", "cone"].contains(name) && n.iter().all(|n| (0.02..=100.0).contains(n))
+    };
+    crate::mesh::parse(text).ok().filter(well).and_then(|_| crate::sim::shape(text)).ok_or_else(|| {
+        let how = "write a box, sphere, capsule, cylinder or cone with sizes from 0.02 to 100, like \"box 2 1 2\"";
+        format!("\"{text}\" is no shape to look with: {how}").into()
+    })
+}
+
 fn within(what: &str, v: &Dynamic, from: f32, to: f32) -> Result<f32, String> {
     let n = number(v)? as f32;
     if (from..=to).contains(&n) { Ok(n) } else { Err(format!("{what} takes a number from {from} to {to}, not {n}")) }
@@ -344,7 +381,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let c = s.clone();
     e.on_progress(move |n| {
         c.call.set(n);
-        (c.steps.get() + n > ENDLESS).then(|| "this looks like a loop that never ends".into())
+        (c.steps.get() + n > c.most.get()).then(|| "this looks like a loop that never ends".into())
     });
     let c = s.clone();
     e.on_print(move |text| c.log(What::Print(text.chars().take(500).collect())));
@@ -564,6 +601,14 @@ fn engine(s: &Rc<Shared>) -> Engine {
     let map = |at: [f32; 3]| -> rhai::Map {
         ["x", "y", "z"].into_iter().zip(at).map(|(n, v)| (n.into(), f64::from(v).into())).collect()
     };
+    let met = move |hit: Option<(usize, [f32; 3], [f32; 3], f32)>| {
+        hit.map_or(Dynamic::UNIT, |(i, at, faces, far)| {
+            let mut all = map(at);
+            all.extend([("thing".into(), Dynamic::from(Me(i))), ("normal".into(), map(faces).into())]);
+            all.insert("distance".into(), f64::from(far).into());
+            all.into()
+        })
+    };
     for (name, whole) in [("probe", false), ("sweep", true)] {
         let c = s.clone();
         e.register_fn(name, move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Dynamic> {
@@ -572,25 +617,36 @@ fn engine(s: &Rc<Shared>) -> Engine {
             if whole && c.shapes[kind].is_none() {
                 return Err(format!("{} has no shape for sweep: probe is a ray from its middle", c.game.kinds[kind].name).into());
             }
-            let find = if whole { World::sweep } else { World::probe };
-            let hit = c.look(1, || find(&c.world.borrow(), &c.game, &c.shapes, m.0, way));
-            Ok(hit.map_or(Dynamic::UNIT, |(i, at, faces, far)| {
-                let mut all = map(at);
-                all.extend([("thing".into(), Dynamic::from(Me(i))), ("normal".into(), map(faces).into())]);
-                all.insert("distance".into(), f64::from(far).into());
-                all.into()
-            }))
+            let w = c.world.borrow();
+            Ok(met(c.look(1, || {
+                if whole { w.sweep(&c.game, &c.shapes, m.0, way, None) } else { w.probe(&c.game, &c.shapes, m.0, way) }
+            })))
         });
     }
+    let c = s.clone();
+    e.register_fn("sweep", move |m: Me, x: Dynamic, y: Dynamic, z: Dynamic, shape: &str| -> Res<Dynamic> {
+        let (way, shape) = ([coordinate(&x)?, coordinate(&y)?, coordinate(&z)?], looking(shape)?);
+        Ok(met(c.look(1, || c.world.borrow().sweep(&c.game, &c.shapes, m.0, way, Some(shape)))))
+    });
+    let c = s.clone();
+    e.register_fn("blow", move |m: Me, other: Me, speed: Dynamic| -> Res<f64> {
+        let w = c.world.borrow();
+        // What nothing moves is as heavy as can be, and two of these give no blow.
+        let light: f32 = [m, other].map(|m| w.heavy(&c.game, m.0).recip()).iter().sum();
+        Ok(if light > 1e-9 { number(&speed)? / f64::from(light) } else { 0.0 })
+    });
+    let c = s.clone();
+    e.register_fn("overlaps", move |m: Me, shape: &str, x: Dynamic, y: Dynamic, z: Dynamic| {
+        c.overlaps(m, shape, [x, y, z], None)
+    });
+    let c = s.clone();
+    e.register_fn("overlaps", move |m: Me, shape: &str, x: Dynamic, y: Dynamic, z: Dynamic, kind: &str| {
+        c.overlaps(m, shape, [x, y, z], Some(c.kind(kind)?))
+    });
     let around = |c: &Shared, m: Me, radius: Dynamic, kind: Option<usize>| -> Res<rhai::Array> {
         let radius = within("around", &radius, 0.0, 1e6)?;
-        let mut all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| kind.is_none_or(|k| k == t.kind)));
-        c.steps.set(c.steps.get() + all.len() as u64 / 8);
-        let w = c.world.borrow();
-        // Of two that are equally close, the older one stays first.
-        all.sort_by(|a, b| w.distance(m.0, *a).total_cmp(&w.distance(m.0, *b)));
-        let many = all.len();
-        Shared::list(all, &format!("around finds {many} things: use a smaller distance"))
+        let all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| kind.is_none_or(|k| k == t.kind)));
+        c.near_first(m, all, "around", "distance")
     };
     let c = s.clone();
     e.register_fn("around", move |m: Me, radius: Dynamic| around(&c, m, radius, None));
@@ -698,6 +754,18 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("motor", move |m: Me, place: Dynamic, to: &str| motor_to(&c, m, place, to, None));
     let c = s.clone();
     e.register_fn("motor", move |m: Me, place: Dynamic, to: &str, most: Dynamic| motor_to(&c, m, place, to, Some(most)));
+    let limit = |c: &Shared, m: Me, from: Option<Dynamic>, to: Dynamic| -> Res<()> {
+        let to = within("limit", &to, if from.is_some() { -1000.0 } else { 0.0 }, 1000.0)?;
+        let from = from.map(|n| within("limit", &n, -1000.0, to)).transpose()?;
+        if c.world.borrow_mut().limit(m.0, from, to) {
+            return Ok(());
+        }
+        Err("limit(me, -10, 90) is for what was joined with a \"hinge\" or a \"slide\", and limit(me, 3) for a \"ball\", \"rope\" or \"spring\"".into())
+    };
+    let c = s.clone();
+    e.register_fn("limit", move |m: Me, from: Dynamic, to: Dynamic| limit(&c, m, Some(from), to));
+    let c = s.clone();
+    e.register_fn("limit", move |m: Me, to: Dynamic| limit(&c, m, None, to));
     let c = s.clone();
     e.register_fn("joint", move |m: Me| -> Dynamic {
         let Some((other, at, strain)) = c.look(1, || c.world.borrow().held_by(m.0)) else { return Dynamic::UNIT };
@@ -846,6 +914,13 @@ fn engine(s: &Rc<Shared>) -> Engine {
     e.register_fn("sound", move |m: Me, name: &str, high: Dynamic| sound(&c, Some(m), name, [high, usual()]));
     let c = s.clone();
     e.register_fn("sound", move |m: Me, name: &str, high: Dynamic, loud: Dynamic| sound(&c, Some(m), name, [high, loud]));
+    let c = s.clone();
+    e.register_fn("volume", move |group: &str, loud: Dynamic| -> Res<()> {
+        let known = || c.game.groups.iter().map(|g| g.name.as_str());
+        let which = known().position(|k| k == group).ok_or_else(|| unknown("group of sounds", group, known()))?;
+        c.world.borrow_mut().show.volumes[which] = Some(within("volume", &loud, 0.0, 4.0)?);
+        Ok(())
+    });
     let hush = move |c: &Shared, m: Option<Me>, name: Option<&str>| -> Res<()> {
         let which = name.map(|name| named(c, name)).transpose()?;
         if let Some(s) = which.map(|i| &c.game.sounds[i]).filter(|s| !s.loops) {
@@ -1517,12 +1592,13 @@ impl Rules {
     }
 
     /// Looks at the watched value, if there is one, after something that `who` names.
-    pub fn look(&self, who: impl FnOnce() -> String) {
+    pub fn look(&self, who: impl Fn() -> String) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.shared.trace.borrow().is_some() {
+            crate::stop::after(&self.shared, &self.engine, &who);
+        }
         if let Some(watch) = &mut *self.shared.watch.borrow_mut() {
-            // Asking counts as script too, which must not change what the game may use.
-            let steps = self.shared.steps.get();
             let now = self.value(&watch.question).unwrap_or_else(|e| e);
-            self.shared.steps.set(steps);
             if now != watch.now && watch.log.len() < MOST_EVENTS {
                 let tick = self.shared.world.borrow().tick;
                 watch.log.push((tick, who(), std::mem::replace(&mut watch.now, now.clone()), now));
@@ -1532,9 +1608,18 @@ impl Rules {
 
     /// Reads an `until` or `expect` expression, which can look at the world but not change it.
     pub fn question(&self, text: &str) -> Result<AST, String> {
-        let ast = self.engine.compile_expression_with_scope(&self.names(), text).map_err(|e| match e.err_type() {
+        self.question_about(text, &[])
+    }
+
+    /// The same, where more names mean something, like those of a rule.
+    pub fn question_about(&self, text: &str, more: &[String]) -> Result<AST, String> {
+        let mut names = names(&self.shared);
+        for name in more {
+            names.push_dynamic(name.as_str(), Dynamic::UNIT);
+        }
+        let ast = self.engine.compile_expression_with_scope(&names, text).map_err(|e| match e.err_type() {
             rhai::ParseErrorType::VariableUndefined(name) => {
-                let known: Vec<String> = self.names().iter().map(|v| v.0.to_string()).collect();
+                let known: Vec<String> = names.iter().map(|v| v.0.to_string()).collect();
                 format!("`{text}`: {}", unknown("name", name, known.iter().map(String::as_str)))
             }
             e => format!("`{text}`: {e}"),
@@ -1543,14 +1628,7 @@ impl Rules {
         let roles =
             self.shared.game.kind_names().map(|k| (k.to_string(), Role::Kind(self.shared.game.kind(k).unwrap_or(0)))).collect();
         ast.statements().iter().for_each(|s| reading.walk(s, &roles));
-        for name in reading.used.iter().filter(|u| {
-            CALLS.iter().any(|c| c.0 == *u)
-                && ![
-                    "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
-                    "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint",
-                ]
-                .contains(&u.as_str())
-        }) {
+        for name in reading.used.iter().filter(|u| changes(u)) {
             reading.out.push(format!("{name}() is for rules, a question can only look"));
         }
         match reading.out.into_iter().next() {
@@ -1564,14 +1642,13 @@ impl Rules {
 
     /// The value of a question now. The error is `GONE` when it asks about a thing that is not there.
     pub fn answer(&self, question: &AST) -> Result<Dynamic, String> {
-        self.shared.steps.set(0);
-        self.shared.asking.set(true);
-        let answer = self.engine.eval_ast_with_scope::<Dynamic>(&mut self.names(), question);
-        self.shared.asking.set(false);
-        self.shared.call.set(0);
-        answer
-            .map_err(|e| explain(*e).1)
-            .map_err(|e| if ["'()'", "(()", ", ()"].iter().any(|gone| e.contains(gone)) { GONE.into() } else { e })
+        ask(&self.shared, &self.engine, &mut names(&self.shared), question)
+    }
+
+    /// For somebody who changes the rules so that they say where they are.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn open(&mut self) -> (&mut Engine, &mut AST) {
+        (&mut self.engine, &mut self.ast)
     }
 
     /// Whether a question is true now.
@@ -1587,41 +1664,69 @@ impl Rules {
         })
     }
 
-    /// What the parts of a question are now, to show why it is not true: `score is 1, lost is "fell"`.
-    pub fn parts(&self, text: &str) -> String {
+    /// The parts of a question that have a value of their own.
+    pub fn pieces(&self, text: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for part in text.split(['=', '<', '>', '!', '&', '|']).map(str::trim).filter(|p| p.contains(char::is_alphabetic)) {
-            let text = match self.question(part).and_then(|q| self.answer(&q)) {
-                Ok(v) => format!("{part} is {}", shown(&v)),
-                Err(e) if e == GONE => format!("{part} is nothing, {e}"),
-                Err(_) => continue,
-            };
-            if !part.starts_with('"') && !out.contains(&text) {
-                out.push(text);
+            if !part.starts_with('"') && !out.iter().any(|p| p == part) && self.question(part).is_ok() {
+                out.push(part.to_string());
             }
         }
-        out.join(", ")
+        out
     }
 
-    /// What a question can name: `level`, game fields, `won`, `lost`, and each kind that has a thing alive (the first one).
-    fn names(&self) -> Scope<'static> {
-        let (game, w) = (&self.shared.game, self.shared.world.borrow());
-        let mut scope = Scope::new();
-        // First, so that a game field with this name wins.
-        scope.push("level", game.levels[w.level].0.clone());
-        for (i, kind) in game.kind_names().enumerate() {
-            scope.push_dynamic(kind, w.alive(i).next().map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))));
-        }
-        for ((name, _), v) in game.fields.iter().zip(&w.game) {
-            scope.push_dynamic(name.as_str(), to_script(v, &w));
-        }
-        scope.push("won", w.over == Some(Over::Won));
-        scope.push("lost", if let Some(Over::Lost(why)) = &w.over { why.clone() } else { String::new() });
-        scope
+    /// What the parts of a question are now, to show why it is not true: `score is 1, lost is "fell"`.
+    pub fn parts(&self, text: &str) -> String {
+        let value = |part: String| match self.answer(&self.question(&part).ok()?) {
+            Ok(v) => Some(format!("{part} is {}", shown(&v))),
+            Err(e) if e == GONE => Some(format!("{part} is nothing, {e}")),
+            Err(_) => None,
+        };
+        self.pieces(text).into_iter().filter_map(value).collect::<Vec<_>>().join(", ")
     }
 }
 
-fn shown(v: &Dynamic) -> String {
+/// What a question can name: `level`, game fields, `won`, `lost`, and each kind that has a thing alive (the first one).
+pub(crate) fn names(s: &Shared) -> Scope<'static> {
+    let (game, w) = (&s.game, s.world.borrow());
+    let mut scope = Scope::new();
+    // First, so that a game field with this name wins.
+    scope.push("level", game.levels[w.level].0.clone());
+    for (i, kind) in game.kind_names().enumerate() {
+        scope.push_dynamic(kind, w.alive(i).next().map_or(Dynamic::UNIT, |i| Dynamic::from(Me(i))));
+    }
+    for ((name, _), v) in game.fields.iter().zip(&w.game) {
+        scope.push_dynamic(name.as_str(), to_script(v, &w));
+    }
+    scope.push("won", w.over == Some(Over::Won));
+    scope.push("lost", if let Some(Over::Lost(why)) = &w.over { why.clone() } else { String::new() });
+    scope
+}
+
+/// Asks without changing anything, not even how much script the tick has used.
+pub(crate) fn ask(s: &Shared, engine: &Engine, names: &mut Scope, question: &AST) -> Result<Dynamic, String> {
+    let used = (s.steps.replace(0), s.call.get());
+    s.asking.set(true);
+    let answer = engine.eval_ast_with_scope::<Dynamic>(names, question);
+    s.asking.set(false);
+    s.steps.set(used.0);
+    s.call.set(used.1);
+    answer
+        .map_err(|e| explain(*e).1)
+        .map_err(|e| if ["'()'", "(()", ", ()"].iter().any(|gone| e.contains(gone)) { GONE.into() } else { e })
+}
+
+/// Whether a function does more than look.
+pub(crate) fn changes(name: &str) -> bool {
+    CALLS.iter().any(|c| c.0 == name)
+        && ![
+            "count", "all", "nearest", "distance", "ray", "toward", "height", "depth", "sees", "probe", "around", "menu",
+            "tables", "left", "stacks", "cooldown", "slot", "sweep", "engine", "joint", "overlaps", "blow",
+        ]
+        .contains(&name)
+}
+
+pub(crate) fn shown(v: &Dynamic) -> String {
     match (v.as_immutable_string_ref(), v.as_float()) {
         (Ok(text), _) => format!("\"{}\"", *text),
         (_, Ok(n)) => Value::Float(n).to_string(),
@@ -1670,6 +1775,7 @@ const HANDS: [&str; 3] = ["hand", "right hand", "left hand"];
 enum Names {
     Control,
     Sound,
+    Group,
     Kind,
     Level,
     Menu,
@@ -1687,10 +1793,17 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 74] = [
+const CALLS: [(&str, &str, &[Names]); 78] = [
+    ("volume", "volume(\"music\", 0.3)", &[Names::Group, Any]),
     ("amount", "amount(\"right\")", &[Control]),
     ("rumble", "rumble(0.5, 0.2)", &[Any, Any, Any]),
-    ("sweep", "sweep(me, 0, 0, 2)", &[Any, Any, Any, Any]),
+    ("sweep", "sweep(me, 0, 0, 2) or sweep(me, 0, 0, 2, \"sphere 1\")", &[Any, Any, Any, Any, Any]),
+    (
+        "overlaps",
+        "overlaps(me, \"box 2 1 2\", x, y, z) or overlaps(me, \"box 2 1 2\", x, y, z, \"bat\")",
+        &[Any, Any, Any, Any, Any, Names::Kind],
+    ),
+    ("blow", "blow(me, other, speed)", &[Any, Any, Any]),
     ("save", "save(\"one\")", &[Any]),
     ("load", "load(\"one\")", &[Any]),
     ("slot", "slot(\"one\")", &[Any]),
@@ -1717,6 +1830,7 @@ const CALLS: [(&str, &str, &[Names]); 74] = [
     ("join", "join(me, other, \"hinge y\", x, y, z)", &[Any, Any, Any, Any, Any, Any]),
     ("cut", "cut(me)", &[Any]),
     ("motor", "motor(me, 90) or motor(me, 45, \"to\") or motor(me, 45, \"to\", 50)", &[Any, Any, Any, Any]),
+    ("limit", "limit(me, -10, 90) or limit(me, 3)", &[Any, Any, Any]),
     ("joint", "joint(me).at", &[Any]),
     ("spin", "spin(me, 0, 90, 0)", &[Any, Any, Any, Any]),
     ("push", "push(me, 0, 30, 0)", &[Any, Any, Any, Any]),
@@ -2137,7 +2251,7 @@ impl<'a> Reading<'a> {
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
         let shorter = [
             "look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "drive", "tell", "effect", "limp",
-            "rumble",
+            "rumble", "sweep", "overlaps", "limit",
         ]
         .contains(&name)
             && given + 1 == args.len()
@@ -2180,6 +2294,7 @@ impl<'a> Reading<'a> {
             Any => return,
             Control => ("control", g.controls.iter().map(|c| c.0.as_str()).collect()),
             Sound => ("sound", g.sounds.iter().map(|s| s.name.as_str()).collect()),
+            Names::Group => ("group of sounds", g.groups.iter().map(|s| s.name.as_str()).collect()),
             Names::Kind => ("kind", g.kind_names().collect()),
             Names::Menu if text.is_empty() => return,
             Names::Menu => ("menu", g.menus.iter().map(String::as_str).collect()),

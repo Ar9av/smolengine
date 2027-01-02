@@ -16,10 +16,7 @@ pub fn describe(game: &Game, w: &World) -> String {
     };
     let seconds = f64::from(w.tick) / f64::from(TICKS_PER_SECOND);
     let mut out = format!("tick {} ({seconds:.1} s), level \"{}\", {state}\n", w.tick, game.levels[w.level].0);
-    let names: Vec<&str> = game.fields.iter().map(|f| f.0.as_str()).collect();
-    if !names.is_empty() {
-        out += &format!("game: {}\n", pairs(&names, &w.game));
-    }
+    out.extend(fields(game, w).map(|line| line + "\n"));
     for (s, here) in game.spots[w.level].iter().zip(&w.near.spots) {
         let (name, [x, z], is) = (&s.name, s.at, if here.1 { "here" } else { "not here, as nobody is near" });
         out += &format!("{name} at ({x}, {z}): {is}\n");
@@ -91,17 +88,26 @@ fn one(game: &Game, hero: Option<&Thing>, t: &Thing) -> String {
 }
 
 /// What one reads in the window while the time stands still: the values of the game, and of one thing.
-pub fn stopped(game: &Game, w: &World, which: Option<usize>) -> String {
-    let mut out = format!("tick {}. F4: one tick, F6: go on\n", w.tick);
-    if !game.fields.is_empty() {
-        let names: Vec<&str> = game.fields.iter().map(|f| f.0.as_str()).collect();
-        out += &format!("game: {}\n", pairs(&names, &w.game));
-    }
-    match which.map(|i| &w.things[i]) {
-        Some(t) => out += &format!("{}:{}", game.kinds[t.kind].name, one(game, w.player(game), t)),
+pub fn stopped(game: &Game, w: &World, which: Option<usize>, back: bool) -> String {
+    let keys = if back { "F7: back, F4: one tick, F8: one line, F9: a line back" } else { "F4: one tick" };
+    let mut out = format!("tick {}. {keys}, F6: go on\n", w.tick);
+    out.extend(fields(game, w).map(|line| line + "\n"));
+    match which {
+        Some(i) => out += &thing(game, w, i).replacen(" at", ": at", 1),
         None => out += "Point at a thing to see its values",
     }
     out
+}
+
+/// The values of the game.
+pub fn fields(game: &Game, w: &World) -> Option<String> {
+    let names: Vec<&str> = game.fields.iter().map(|f| f.0.as_str()).collect();
+    (!names.is_empty()).then(|| format!("game: {}", pairs(&names, &w.game)))
+}
+
+/// One thing with its name.
+pub fn thing(game: &Game, w: &World, i: usize) -> String {
+    format!("{}{}", game.kinds[w.things[i].kind].name, one(game, w.player(game), &w.things[i]))
 }
 
 fn pairs(names: &[&str], values: &[Value]) -> String {

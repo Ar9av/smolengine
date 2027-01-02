@@ -84,6 +84,8 @@ pub mod model;
 #[cfg(not(target_family = "wasm"))]
 pub mod net;
 pub mod pack;
+#[cfg(not(any(target_env = "musl", target_family = "wasm")))]
+pub mod pad;
 pub mod picture;
 pub mod play;
 pub mod puffs;
@@ -91,6 +93,7 @@ pub mod puffs;
 /// The browser has its own few lines for this, in web/player.js.
 #[cfg(not(any(target_env = "musl", target_family = "wasm")))]
 pub mod render;
+pub mod rooms;
 pub mod route;
 pub mod rules;
 pub mod run;
@@ -103,6 +106,8 @@ pub mod sow;
 pub mod speaker;
 pub mod squeeze;
 pub mod stance;
+#[cfg(not(target_family = "wasm"))]
+pub mod stop;
 pub mod text;
 pub mod texture;
 pub mod things;

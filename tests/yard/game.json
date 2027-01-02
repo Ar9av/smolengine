@@ -1,0 +1,34 @@
+{
+  "smolengine": 1,
+  "name": "Yard",
+  "controls": { "left": ["A", "Left"], "right": ["D", "Right"], "up": ["W", "Up"], "down": ["S", "Down"], "hammer": ["Space", "PadA"], "lift": ["E", "PadR1"], "lower": ["Q", "PadL1"] },
+  "game": { "rope": 6.0, "rung": 0, "heaviest": 0.0 },
+  "look": { "camera": [3, 7, 15], "sky": "#9cc4dd" },
+  "hud": [{ "text": "Heaviest blow {heaviest}", "at": "top left" }, { "text": "Bell rung {rung}", "at": "top right" }],
+  "kinds": {
+    "ground": { "shape": "box 40 1 30", "color": "#7a9a5b", "pattern": "grass", "body": "fixed" },
+    "player": { "shape": "capsule 0.4 1.6", "color": "#ffd166", "body": "character" },
+    "post": { "shape": "box 0.3 3 0.3", "color": "#6b4f3a", "body": "fixed" },
+    "gate": { "shape": "box 3 1.6 0.15", "color": "#c98b4e", "pattern": "planks", "body": "dynamic" },
+    "beam": { "shape": "box 7 0.4 0.4", "color": "#3d5a80", "body": "fixed" },
+    "leg": { "shape": "box 0.4 9 0.4", "color": "#3d5a80", "body": "fixed" },
+    "load": { "shape": "box 1.4 1.4 1.4", "color": "#e07a5f", "body": "dynamic", "mass": 2 },
+    "crate": { "shape": "box 0.8 0.8 0.8", "color": "#d9a566", "pattern": "planks", "body": "dynamic" },
+    "bell": { "shape": "cylinder 1.3 0.3", "color": "#f2cc8f", "body": "fixed" }
+  },
+  "levels": {
+    "yard": [
+      { "kind": "ground", "at": [0, -0.5, 0] },
+      { "kind": "player", "at": [-8, 0.85, 6] },
+      { "kind": "post", "at": [-8, 1.5, 0] },
+      { "kind": "gate", "at": [-6.3, 1.1, 0] },
+      { "kind": "leg", "at": [9.5, 4.5, 0] },
+      { "kind": "beam", "at": [6, 8.8, 0] },
+      { "kind": "load", "at": [4, 2.8, 0] },
+      { "kind": "bell", "at": [4, 0.15, 0] },
+      { "kind": "crate", "at": [-1.5, 0.4, 6] },
+      { "kind": "crate", "at": [-1.5, 1.2, 6] },
+      { "kind": "crate", "at": [-0.6, 0.4, 5.4] }
+    ]
+  }
+}

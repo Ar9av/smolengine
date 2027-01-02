@@ -547,7 +547,20 @@ pub struct Sound {
     pub loops: bool,
     /// From so far away nobody hears it, if it has a place.
     pub far: f32,
+    pub seconds: f32,
+    /// The place of its group in `groups`.
+    pub group: Option<usize>,
 }
+
+/// Sounds that are made louder or quieter together.
+#[derive(Clone, Debug)]
+pub struct SoundGroup {
+    pub name: String,
+    pub volume: f32,
+    /// The group that makes this one quieter while it is heard, and how loud this one is then.
+    pub under: Option<(usize, f32)>,
+}
+pub const MOST_GROUPS: usize = 8;
 
 /// Gives the content of a file in the game's folder.
 pub type Load<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
@@ -565,6 +578,9 @@ pub struct Game {
     /// Those of the fields that stay when the game is closed.
     pub saved: Vec<usize>,
     pub sounds: Vec<Sound>,
+    pub groups: Vec<SoundGroup>,
+    /// Whether walls and rooms change what one hears.
+    pub acoustics: bool,
     pub waves: BTreeMap<String, Vec<u8>>,
     pub look: Look,
     pub budget: Budget,
@@ -670,7 +686,7 @@ pub type Cover = [f32; 20];
 pub const MOST_COVERS: usize = 16;
 const MOST_OVER: usize = 4;
 /// How metal a surface is goes up to 1. To it comes so many times the number of its first layer, times 8, and how many it has.
-const COVERED: f32 = 2.0;
+pub(crate) const COVERED: f32 = 2.0;
 /// What a material can say, and how long it can be.
 const MATERIAL: [&str; 7] = ["color", "glow", "pattern", "texture", "rough", "metal", "layers"];
 const LONGEST_MATERIAL: usize = 5000;
@@ -1817,7 +1833,7 @@ impl Reader {
     }
 
     fn game(&mut self, root: &Map<String, Json>, load: Load) -> Game {
-        const KNOWN: [&str; 19] = [
+        const KNOWN: [&str; 21] = [
             "pictures",
             "theme",
             "materials",
@@ -1830,6 +1846,8 @@ impl Reader {
             "saved",
             "tables",
             "sounds",
+            "groups",
+            "acoustics",
             "look",
             "budget",
             "kinds",
@@ -1902,13 +1920,51 @@ impl Reader {
                 None => self.say("saved", unknown("field under \"game\"", name, fields.iter().map(|f| f.0.as_str()))),
             }
         }
+        let listed = self.object("groups", get("groups"), &[]);
+        let known = || listed.iter().map(|g| g.0);
+        if listed.len() > MOST_GROUPS {
+            self.say("groups", format!("a game can have up to {MOST_GROUPS}"));
+        }
+        let mut groups = Vec::new();
+        for &(name, v) in listed.iter().take(MOST_GROUPS) {
+            let at = format!("groups.{name}");
+            self.name(&at, name);
+            self.object(&at, Some(v).filter(|v| !v.is_number()), &["volume", "under", "to"]);
+            let volume =
+                self.number(&format!("{at}.volume"), if v.is_number() { Some(v) } else { v.get("volume") }, 1.0, 0.0, 4.0);
+            let to = self.number(&format!("{at}.to"), v.get("to"), 0.3, 0.0, 1.0);
+            let under = v.get("under").and_then(|u| {
+                let u = self.text(&format!("{at}.under"), Some(u));
+                let found = known().take(MOST_GROUPS).position(|k| k == u && k != name);
+                if found.is_none() {
+                    self.say(&format!("{at}.under"), unknown("other group", u, known().filter(|k| *k != name)));
+                }
+                Some((found?, to))
+            });
+            groups.push(SoundGroup { name: name.to_string(), volume, under });
+        }
+        let acoustics = get("acoustics").is_some_and(|v| {
+            if !v.is_boolean() {
+                self.say("acoustics", "must be true or false");
+            }
+            v == true
+        });
         let (mut sounds, mut waves, mut seconds) = (Vec::new(), BTreeMap::new(), 0.0);
         for (name, v) in self.object("sounds", get("sounds"), &[]) {
             let at = format!("sounds.{name}");
             let more = v.is_object().then_some(v);
-            self.object(&at, more, &["sound", "volume", "loop", "far"]);
+            self.object(&at, more, &["sound", "volume", "loop", "far", "group"]);
             let get = |key: &str| more.and_then(|m| m.get(key));
             let text = self.text(&at, if more.is_some() { get("sound") } else { Some(v) });
+            let before = seconds;
+            let group = get("group").and_then(|g| {
+                let g = self.text(&format!("{at}.group"), Some(g));
+                let found = groups.iter().position(|k| k.name == g);
+                if found.is_none() {
+                    self.say(&format!("{at}.group"), unknown("group under \"groups\"", g, known()));
+                }
+                found
+            });
             let volume = self.number(&format!("{at}.volume"), get("volume"), 1.0, 0.0, 4.0);
             let far = self.number(&format!("{at}.far"), get("far"), 30.0, 1.0, 10_000.0);
             let loops = get("loop").is_some_and(|l| {
@@ -1937,7 +1993,8 @@ impl Reader {
                 self.say(&at, format!("all sounds together can last up to {MOST_SOUND} seconds"));
                 break;
             }
-            sounds.push(Sound { name: name.to_string(), text: text.to_string(), volume, loops, far });
+            let (name, text, seconds) = (name.to_string(), text.to_string(), seconds - before);
+            sounds.push(Sound { name, text, volume, loops, far, seconds, group });
         }
 
         let hills = get("kinds")
@@ -2123,6 +2180,8 @@ impl Reader {
             tables,
             saved,
             sounds,
+            groups,
+            acoustics,
             waves,
             look,
             budget,

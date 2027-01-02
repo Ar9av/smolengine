@@ -470,7 +470,7 @@ function draw() {
 
 // ---- Sound
 
-let speaker, loud, sounds = [], voices = [], loops = new Map();
+let speaker, loud, clear, dull, sounds = [], voices = [], loops = new Map(), rooms;
 
 /** Browsers allow sound only after a key or a touch. */
 function wake() {
@@ -480,41 +480,73 @@ function wake() {
     loud.gain.value = 0.5;
     // Loud moments are pressed together instead of cut off.
     loud.connect(speaker.createDynamicsCompressor()).connect(speaker.destination);
+    [clear, dull] = [0, 1].map(() => speaker.createChannelMerger(2));
+    // What comes through walls, as `Low` in src/rooms.rs.
+    const low = speaker.createBiquadFilter();
+    [low.frequency.value, low.Q.value] = [600, 0];
+    clear.connect(loud);
+    dull.connect(low).connect(loud);
   }
   if (speaker.state === 'suspended') speaker.resume();
 }
 
-/** What `advance` in web/player.rs says: the sounds that begin, and the loops that are on. */
+/** The three rooms of src/rooms.rs that all others are mixed from. Most games need none. */
+function echo() {
+  rooms ??= [0, 1, 2].map((i) => {
+    const at = engine.answer(i), n = u32(at, 1)[0], all = f32(at + 4, n), b = speaker.createBuffer(2, n / 2, 48000);
+    const c = speaker.createConvolver(), g = speaker.createGain();
+    [0, 1].forEach((side) => b.copyToChannel(all.subarray(side * n / 2, (side + 1) * n / 2), side));
+    c.normalize = false;
+    c.buffer = b;
+    g.gain.value = 0;
+    g.connect(c).connect(loud);
+    return g;
+  });
+  return rooms;
+}
+
+/** What `advance` in web/player.rs says: the sounds that begin, and the loops that are on. Last, the room around the ears. */
 function heard(at) {
-  const starts = u32(at + 4, 1)[0], n = (u32(at, 1)[0] - 1) / 5, whole = u32(at + 8, n * 5), parts = f32(at + 8, n * 5);
-  const all = Array.from({ length: n }, (_, i) => ({ which: whole[i * 5], of: whole[i * 5 + 1], sides: [...parts.subarray(i * 5 + 2, i * 5 + 4)], pitch: parts[i * 5 + 4] }));
-  return [all.slice(0, starts), all.slice(starts)];
+  const starts = u32(at + 4, 1)[0], n = (u32(at, 1)[0] - 4) / 7, whole = u32(at + 20, n * 7), parts = f32(at + 20, n * 7);
+  const all = Array.from({ length: n }, (_, i) => {
+    const [which, of] = whole.subarray(i * 7), [left, right, pitch, part, room] = parts.subarray(i * 7 + 2, i * 7 + 7);
+    // As `Voice::parts` in src/audio.rs.
+    return { which, of, pitch, loud: Math.max(left, right), parts: [left * (1 - part), right * (1 - part), left * part, right * part, room] };
+  });
+  return [all.slice(0, starts), all.slice(starts), [...f32(at + 8, 3)]];
 }
 
 /** Begins a sound: one that ends, or a loop that is still silent. */
-function begin({ which, of, sides, pitch }, loop) {
+function begin({ which, of, parts, pitch, loud }, loop) {
   if (!sounds[which]) {
     const [at, n] = list(engine.sound(which));
     sounds[which] = speaker.createBuffer(1, Math.max(1, n), 48000);
     sounds[which].copyToChannel(f32(at, n), 0);
   }
-  const s = speaker.createBufferSource(), both = speaker.createChannelMerger(2);
+  const s = speaker.createBufferSource();
   s.buffer = sounds[which];
   s.playbackRate.value = pitch;
   s.loop = loop;
-  s.sides = sides.map((v, i) => { const g = speaker.createGain(); g.gain.value = loop ? 0 : v; s.connect(g).connect(both, 0, i); return g.gain; });
-  s.loud = Math.max(...sides);
-  s.onended = () => { both.disconnect(); voices = voices.filter((v) => v !== s); };
-  both.connect(loud);
+  // Only games with walls have more than the first two.
+  s.parts = parts.slice(0, parts[4] ? 5 : 2).map((v, i) => {
+    const g = speaker.createGain();
+    g.gain.value = loop ? 0 : v;
+    s.connect(g);
+    if (i < 4) g.connect(i < 2 ? clear : dull, 0, i % 2); else echo().forEach((r) => g.connect(r));
+    return g;
+  });
+  s.loud = loud;
+  s.onended = () => { s.parts.forEach((g) => g.disconnect()); voices = voices.filter((v) => v !== s); };
   // Ten fires that burn since the start must not sound like one loud fire. All of this is as in src/audio.rs.
   s.start(0, loop ? of * 0.618 % 1 * s.buffer.duration : 0);
   return s;
 }
 
-function play([starts, now], quiet) {
+function play([starts, now, room], quiet) {
   if (speaker?.state !== 'running') return;
   const t = speaker.currentTime;
   loud.gain.setTargetAtTime(quiet ? 0 : 0.5, t, 0.01);
+  rooms?.forEach((g, i) => g.gain.setTargetAtTime(room[i], t, 0.2));
   for (const v of quiet ? [] : starts) {
     voices.push(begin(v, false));
     // The quietest gives way.
@@ -525,7 +557,7 @@ function play([starts, now], quiet) {
   for (const [key, v] of on) if (!loops.has(key)) loops.set(key, begin(v, true));
   for (const [key, s] of loops) {
     const v = on.get(key), soft = key.startsWith('0 ') ? 0.25 : 0.02;
-    s.sides.forEach((g, i) => g.setTargetAtTime(v ? v.sides[i] : 0, t, soft));
+    s.parts.forEach((g, i) => g.gain.setTargetAtTime(v ? v.parts[i] : 0, t, soft));
     if (v) s.playbackRate.setTargetAtTime(v.pitch, t, 0.02);
     // What is wanted again before it is silent goes on.
     s.ends = v ? undefined : s.ends ?? t + soft * 8;
