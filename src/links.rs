@@ -190,10 +190,12 @@ impl World {
     }
 
     /// Lets walkers go around each other. Each one tries some speeds that are near to the one it wants, and takes the one that meets
-    /// nobody soon. Everybody decides from what all want in this tick, so the order of the things does not matter.
-    pub(crate) fn avoid(&mut self, game: &Game, shapes: &Shapes) {
+    /// nobody soon. Everybody decides from what all want in this tick, so the order of the things does not matter. In a crowd they
+    /// can be pressed into each other a little, and push each other away more slowly than they walk, so that nobody is ever stuck.
+    /// Gives what each of them wanted, which counts again after the movement.
+    pub(crate) fn avoid(&mut self, game: &Game, shapes: &Shapes) -> Vec<(usize, [f32; 2])> {
         if !game.kinds.iter().any(|k| k.ways.avoids) {
-            return;
+            return Vec::new();
         }
         let walker = |i: usize| {
             let (t, k) = (&self.things[i], &game.kinds[self.things[i].kind]);
@@ -211,13 +213,13 @@ impl World {
         for me in &all {
             let t = &self.things[me.i];
             let speed = libm::hypotf(me.vel[0], me.vel[1]);
-            if !game.kinds[t.kind].ways.avoids || speed < 0.05 || t.climb.is_some() {
+            if !game.kinds[t.kind].ways.avoids || t.climb.is_some() {
                 continue;
             }
             let mut near: Vec<(f32, &Walker)> = Vec::new();
             for other in all.iter().filter(|o| o.i != me.i && o.low < me.top && o.top > me.low) {
                 let far = libm::hypotf(other.at[0] - me.at[0], other.at[1] - me.at[1]) - me.wide - other.wide;
-                let reach = (speed + libm::hypotf(other.vel[0], other.vel[1])) * AHEAD;
+                let reach = (speed + libm::hypotf(other.vel[0], other.vel[1])) * AHEAD + 0.01;
                 if far < reach && !game.passes(t.kind, self.things[other.i].kind) {
                     near.push((far, other));
                 }
@@ -228,7 +230,7 @@ impl World {
                 continue;
             }
             let mut best = (f32::MAX, me.vel);
-            for part in [1.0, 0.6, 0.3, 0.0_f32] {
+            for part in [1.0, 0.6, 0.3, 0.0_f32].into_iter().filter(|_| speed > 0.05) {
                 // To the right first: two that meet head on both go to their right.
                 for turn in [0.0, -20.0, 20.0, -40.0, 40.0, -65.0, 65.0, -95.0, 95.0, -130.0, 130.0_f32] {
                     if part == 0.0 && turn != 0.0 {
@@ -238,7 +240,7 @@ impl World {
                     let way = [me.vel[0] * cos + me.vel[1] * sin, me.vel[1] * cos - me.vel[0] * sin].map(|n| n * part);
                     let off = |to: [f32; 2]| libm::hypotf(way[0] - to[0], way[1] - to[1]) / speed;
                     let went = if t.motion.went == [0.0; 2] { me.vel } else { t.motion.went };
-                    let mut cost = off(me.vel) + 0.3 * off(went) + if turn > 0.0 { 0.1 } else { 0.0 };
+                    let mut cost = off(me.vel) + 0.5 * off(went) + if turn > 0.0 { 0.1 } else { 0.0 } + if part == 0.0 { 0.8 } else { 0.0 };
                     for (_, other) in &near {
                         // Both give way, and who came later gives more, so that two in a narrow door do not wait for each other.
                         let moves = other.vel != [0.0; 2] && game.kinds[self.things[other.i].kind].ways.avoids;
@@ -252,17 +254,32 @@ impl World {
                     }
                 }
             }
-            new.push((me.i, best.1));
+            // Who is pressed into somebody goes away from him too.
+            let mut push = [0.0; 2];
+            for (far, other) in near.iter().filter(|n| n.0 < 0.0) {
+                let way = [0, 1].map(|n| me.at[n] - other.at[n]);
+                let long = libm::hypotf(way[0], way[1]);
+                // Two in the same place: who came first goes to the right.
+                let way = if long > 1e-4 { way.map(|n| n / long) } else { [if me.i < other.i { 1.0 } else { -1.0 }, 0.0] };
+                push = [0, 1].map(|n| push[n] - way[n] * far * 6.0);
+            }
+            let long = libm::hypotf(push[0], push[1]);
+            let most = if speed > 0.05 { speed * 0.7 } else { 1.0 };
+            let part = if long > most { most / long } else { 1.0 };
+            new.push((me.i, [0, 1].map(|n| best.1[n] + push[n] * part), speed > 0.05));
         }
-        for (i, [x, z]) in new {
+        let mut wanted = Vec::new();
+        for (i, [x, z], walks) in new {
             let t = &mut self.things[i];
+            wanted.push((i, [t.vel[0], t.vel[2]]));
             (t.vel[0], t.vel[2]) = (x, z);
-            if x != 0.0 || z != 0.0 {
+            if walks && (x != 0.0 || z != 0.0) {
                 // Not at once, or it would shake.
                 let to = (libm::atan2f(x, z).to_degrees() - t.turn + 540.0).rem_euclid(360.0) - 180.0;
                 t.turn += to.clamp(-10.0, 10.0);
             }
         }
+        wanted
     }
 }
 

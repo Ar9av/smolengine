@@ -109,3 +109,59 @@ fn who_walks_knocks_at_a_door() {
     let error = open(0.0, &kind, things, "").err().unwrap();
     assert!(error.contains("write fn door_knock(g, me, other)"), "{error}");
 }
+
+/// Two groups of `many` that change places, and a wall between them with a gap so wide. Gives the tick in which the last one is
+/// there, and how many ticks somebody wanted to go and stood.
+fn crowd(avoids: bool, many: usize, gap: f32) -> (u32, usize) {
+    let wide = ((20.0 - gap) / 2.0).max(0.1);
+    let json = format!(
+        r##"{{ "smolengine": 1, "name": "T", "gravity": 20, "game": {{ "there": 0 }},
+        "kinds": {{ "floor": {{ "shape": "box 40 1 40", "body": "fixed" }}, "wall": {{ "shape": "box {wide} 3 .6", "body": "fixed" }},
+            "walker": {{ "shape": "capsule .3 1.8", "body": "character", "avoids": {avoids}, "fields": {{ "tx": 0.0, "tz": 0.0, "done": false }} }} }},
+        "levels": {{ "a": [{{ "kind": "floor", "at": [0, -0.5, 0] }} {}] }} }}"##,
+        if gap < 20.0 {
+            let x = (gap + wide) / 2.0;
+            format!(r#", {{ "kind": "wall", "at": [{x}, 1.5, 0] }}, {{ "kind": "wall", "at": [-{x}, 1.5, 0] }}"#)
+        } else {
+            String::new()
+        }
+    );
+    let rules = format!(
+        "fn floor_start(g, me) {{
+            for n in 0..{many} {{
+                let x = (n % 4) * 1.6 - 2.4; let z = 5 + (n / 4) * 1.6;
+                let a = create(\"walker\", x, 0.91, z); a.tx = x; a.tz = -z;
+                let b = create(\"walker\", x, 0.91, -z); b.tx = x; b.tz = z;
+            }}
+        }}
+        fn walker_tick(g, me) {{
+            if me.done {{ me.vx = 0; me.vz = 0; return; }}
+            route(me, me.tx, 0.91, me.tz, 3);
+            if abs(me.x - me.tx) + abs(me.z - me.tz) < 1 {{ me.done = true; g.there += 1; }}
+        }}"
+    );
+    let game = Game::open(&json, &rules, &|_| Err("no files".into())).unwrap();
+    let s = Sim::new(&Rc::new(game), 1, 0).unwrap();
+    let (input, mut stood) = (Inputs::parse("", &[]).unwrap(), 0);
+    for tick in 0..3000 {
+        let was: Vec<_> = s.world().things.iter().map(|t| t.at).collect();
+        s.step(input.keys(0)).unwrap();
+        let w = s.world();
+        if w.game[0] == Value::Int(many as i64 * 2) {
+            return (tick, stood);
+        }
+        let still = |t: &smolengine::sim::Thing, a: &[f32; 3]| t.fields.first() == Some(&Value::Bool(false)) && t.at == *a;
+        stood += w.things.iter().zip(&was).skip(5).filter(|(t, a)| still(t, a)).count();
+    }
+    (3000, stood)
+}
+
+#[test]
+fn a_crowd_does_not_get_stuck() {
+    // Two that meet head on, 24 in the open, and 24 in a gap that two can just pass.
+    assert_eq!(crowd(false, 1, 20.0).0, 3000);
+    for (many, gap, most) in [(1, 20.0, 250), (12, 20.0, 800), (12, 1.4, 1500)] {
+        let (ticks, stood) = crowd(true, many, gap);
+        assert!(ticks < most && stood < 50, "{many} through {gap}: {ticks} ticks, and {stood} times somebody stood");
+    }
+}

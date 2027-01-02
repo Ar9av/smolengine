@@ -1146,12 +1146,20 @@ impl World {
         let waits = |n: usize| before(self, n).is_some_and(|at| at == self.things[n].at);
         let mut ride: Vector = ride.filter(|n| !waits(*n)).map_or(Vector::ZERO, |n| self.things[n].vel.into());
         let Some(shape) = self.body_of(shapes, i).cloned() else { return };
+        // Those who go around each other are never in each other's way.
+        let avoids = |t: &Thing| game.kinds[t.kind].ways.avoids;
+        let soft: Vec<u32> = if avoids(&self.things[i]) {
+            let near = |t: &&Thing| avoids(t) && Vector::from(t.at).distance(self.things[i].at.into()) < 10.0;
+            self.things.awake().map(|n| &self.things[n]).filter(near).map(|t| t.id).collect()
+        } else {
+            Vec::new()
+        };
         let (shape, t) = (&shape, &mut self.things[i]);
         let (Some(body), speed) = (t.body, t.vel) else { return };
         // The others must meet it where it is now, not where it was in the last tick.
         self.physics.place(body, t.pose());
         let physics = &self.physics.0;
-        let solid = |_: ColliderHandle, c: &Collider| c.user_data & crate::soft::PARTS == 0;
+        let solid = |_: ColliderHandle, c: &Collider| c.user_data & crate::soft::PARTS == 0 && !soft.contains(&(c.user_data as u32));
         let filter = QueryFilter::default().exclude_rigid_body(body).predicate(&solid).groups(game.kinds[t.kind].layer);
         let space = Space { physics, filter, shape: &**shape };
         let (was_grounded, tick) = (t.grounded, self.tick);
@@ -1677,10 +1685,14 @@ impl Sim {
         for (kind, to) in changed {
             s.log(What::Act(kind, s.game.kinds[kind].stances[to].name.clone()));
         }
-        s.world.borrow_mut().avoid(&s.game, &s.shapes);
+        let wanted = s.world.borrow_mut().avoid(&s.game, &s.shapes);
         let clock = || s.clock.get().map_or(0.0, |now| now());
         let began = clock();
         let was = s.world.borrow_mut().advance(&s.game, &s.shapes);
+        for (i, [x, z]) in wanted {
+            let t = &mut s.world.borrow_mut().things[i];
+            (t.vel[0], t.vel[2]) = (x, z);
+        }
         let moved = clock();
         self.rules.look(|| "movement".into());
         let touched = clock();
