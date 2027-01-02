@@ -186,7 +186,7 @@ impl Editor {
         let game = Rc::new(Game::open(json, rules, &*files)?);
         let shapes = shapes(&game);
         let level = level.min(game.levels.len() - 1);
-        let world = World::new(&game, &shapes, 1, level).map_err(|e| vec![e])?;
+        let world = World::whole(&game, &shapes, level).map_err(|e| vec![e])?;
         let (mut eye, target) = camera(&game, &world, 0, None);
         let to = (target - eye).normalize_or(Vector::NEG_Z);
         let mut far = (target - eye).length();
@@ -273,7 +273,7 @@ impl Editor {
             // By name, as there may be another one before it now.
             let name = &self.game.levels[self.level].0;
             let level = game.levels.iter().position(|l| l.0 == *name).unwrap_or(game.first);
-            let world = World::new(&game, &shapes, 1, level).map_err(|e| vec![e])?;
+            let world = World::whole(&game, &shapes, level).map_err(|e| vec![e])?;
             Ok((game, shapes, world))
         });
         match made {
@@ -300,7 +300,7 @@ impl Editor {
     /// What was dragged goes back to where it was.
     fn undrag(&mut self) {
         self.moment += 1;
-        if let Ok(world) = World::new(&self.game, &self.shapes, 1, self.level) {
+        if let Ok(world) = World::whole(&self.game, &self.shapes, self.level) {
             self.world = world;
         }
     }

@@ -10,7 +10,7 @@ use crate::puffs::{self, Emits, Weather};
 use crate::rules::{EVENTS, LONGEST_FIELD, LONGEST_LIST};
 use crate::sim::{self, MOST_SCENE, Rng, SCENE};
 use crate::soft::{self, Soft};
-use crate::sow::{self, Sown};
+use crate::sow::{self, Sown, Spot};
 use crate::stance::{self, Low, Stance, When};
 use crate::texture::{self, Grey, Icon, Texture};
 use crate::{audio, model};
@@ -579,6 +579,8 @@ pub struct Game {
     pub levels: Vec<(String, Vec<Place>)>,
     /// For each level what grows on hills that are too wide to hold all of it.
     pub sown: Vec<Vec<Sown>>,
+    /// For each level the files whose things are only there while a player is near.
+    pub spots: Vec<Vec<Spot>>,
     pub first: usize,
     /// Also the lines in boxes, each after its box.
     pub hud: Vec<Hud>,
@@ -776,6 +778,8 @@ const MOST_MISTAKES: usize = 100;
 const MOST_SOUND: f32 = 300.0;
 const MOST_IN_BROWSER: usize = 1_000_000;
 const MOST_CORNERS: usize = if cfg!(target_arch = "wasm32") { MOST_IN_BROWSER } else { 3_000_000 };
+/// Files in a level whose things come and go.
+const MOST_SPOTS: usize = 1000;
 /// Kinds of hills in a game, and things in all levels together.
 const MOST_LANDS: usize = 8;
 const MOST_PLACES: usize = 100_000;
@@ -870,6 +874,7 @@ pub(crate) struct Reader {
     /// Whether some are too wide to be stored.
     wide: bool,
     sown: Vec<Vec<Sown>>,
+    spots: Vec<Vec<Spot>>,
     looking: usize,
     /// What `check` says about the levels.
     notes: Vec<String>,
@@ -886,6 +891,8 @@ struct Group {
     turn: f32,
     /// Its height counts from the ground of the hills here.
     on: Option<[f32; 2]>,
+    /// The number of the place that comes and goes, and that this is a part of.
+    spot: Option<usize>,
 }
 
 impl Group {
@@ -954,6 +961,7 @@ impl Reader {
             lands: 0,
             wide: false,
             sown: Vec::new(),
+            spots: Vec::new(),
             looking: 0,
             notes: Vec::new(),
             files: BTreeMap::new(),
@@ -1998,6 +2006,7 @@ impl Reader {
         let mut levels = Vec::new();
         for (name, v) in self.object("levels", get("levels"), &[]) {
             self.sown.push(Vec::new());
+            self.spots.push(Vec::new());
             let places = self.level(&format!("levels.{name}"), v, &kinds, &feet, load);
             // Water counts from the same middle as its hills, so anywhere else it is beside its beds.
             let river = kinds.iter().find_map(|k| k.river.as_ref());
@@ -2011,7 +2020,16 @@ impl Reader {
                 }
             }
             levels.push((name.to_string(), places));
-            if levels.iter().map(|l| l.1.len()).sum::<usize>() > MOST_PLACES {
+            // Nobody could come near to a player that is only there when one is near.
+            for s in self.spots.last().into_iter().flatten() {
+                if let Some(k) = look.follow.iter().flatten().find(|k| s.things.iter().any(|p| p.kind == **k)) {
+                    let (name, file) = (&kinds[*k].name, &s.name);
+                    let says = format!("{file}: the camera follows the {name}, so it must be in the level itself");
+                    self.said.push(format!("{}: levels.{}: {says}", self.file, levels[levels.len() - 1].0));
+                }
+            }
+            let spots = self.spots.iter().flatten().map(|s| s.things.len()).sum::<usize>();
+            if levels.iter().map(|l| l.1.len()).sum::<usize>() + spots > MOST_PLACES {
                 self.say("levels", format!("all levels together can hold up to {MOST_PLACES} things"));
                 break;
             }
@@ -2104,6 +2122,7 @@ impl Reader {
             exact: self.greys.keys().cloned().collect(),
             levels,
             sown: std::mem::take(&mut self.sown),
+            spots: std::mem::take(&mut self.spots),
             first,
             hud,
             menus,
@@ -3175,7 +3194,7 @@ impl Reader {
                 out.push(Entry { name, json, group });
                 continue;
             }
-            self.object(&name, Some(json), &["file", "at", "turn"]);
+            self.object(&name, Some(json), &["file", "at", "turn", "near"]);
             let path = self.text(&format!("{name}.file"), json.get("file"));
             let turn = self.number(&format!("{name}.turn"), json.get("turn"), 0.0, -360.0, 360.0);
             let on = json.get("at").and_then(Json::as_array).is_some_and(|a| a.len() == 2);
@@ -3188,9 +3207,18 @@ impl Reader {
                 v => self.position(&format!("{name}.at"), v),
             };
             let old = group.unwrap_or_default();
-            let mut new = Group { at: old.put(to), turn: (old.turn + turn) % 360.0, on: old.on };
+            let mut new = Group { at: old.put(to), turn: (old.turn + turn) % 360.0, ..old };
             if on {
                 (new.at[1], new.on) = (0.0, Some([new.at[0], new.at[2]]));
+            }
+            if let (Some(near), Some(spots)) = (json.get("near"), self.spots.last_mut()) {
+                new.spot = Some(spots.len());
+                spots.push(Spot { name: path.to_string(), at: [new.at[0], new.at[2]], near: 0.0, things: Vec::new() });
+                let (many, near) = (spots.len(), self.number(&format!("{name}.near"), Some(near), 200.0, 10.0, 2000.0));
+                if many > MOST_SPOTS {
+                    return self.say(&name, format!("a level can have up to {MOST_SPOTS} files with \"near\""));
+                }
+                self.spots.last_mut().into_iter().flatten().last().expect("there is one").near = near;
             }
             if inside.contains(&path) {
                 self.say(&name, format!("{path} holds itself: {} > {path}", inside.join(" > ")));
@@ -3206,7 +3234,8 @@ impl Reader {
 
     /// The things of a level. What has only `[x, z]` stands on the hills there, and `scatter` puts many things on them.
     fn filled(&mut self, at: &str, list: &[Entry], kinds: &[Kind], feet: &[[f32; 3]], load: Load) -> Vec<Place> {
-        let (mut written, mut places) = (Vec::new(), Vec::new());
+        // Which place that comes and goes each belongs to.
+        let (mut written, mut places, mut spots) = (Vec::new(), Vec::new(), Vec::new());
         // Those of game.json first: the editor counts them.
         let single = || list.iter().filter(|e| e.json.get("scatter").is_none());
         for e in single().filter(|e| e.group.is_none()).chain(single().filter(|e| e.group.is_some())) {
@@ -3225,6 +3254,7 @@ impl Reader {
             }
             written.push((&e.name, above));
             places.push(p);
+            spots.push(e.group.and_then(|g| g.spot));
         }
         let lands: Vec<(Pose, &Land)> = (places.iter().filter(|p| !p.at[1].is_nan()))
             .filter_map(|p| Some((p.pose(), &**kinds[p.kind].land.as_ref()?)))
@@ -3375,6 +3405,7 @@ impl Reader {
                 let size = between(sizes[0], sizes[1], d);
                 let Some(y) = stand(like.kind, x, z, size) else { continue };
                 near.entry(cell).or_default().push([x, z]);
+                spots.push(e.group.and_then(|g| g.spot));
                 let mut new = Place { at: [x, y, z], turn: c * 360.0, scattered: true, ..like.clone() };
                 if size != 1.0 {
                     new.paint.get_or_insert(kinds[like.kind].paint).looks[3] = size;
@@ -3396,7 +3427,29 @@ impl Reader {
         } else if piled(kinds, &places) || crowded(kinds, &dense) {
             self.say(at, "has too many solid things inside of each other: give them more room, or use the body \"none\"");
         }
-        places
+        if spots.iter().all(Option::is_none) {
+            return places;
+        }
+        let (mut here, mut wrong) = (Vec::new(), None);
+        for (p, spot) in places.into_iter().zip(spots) {
+            let Some(s) = spot.and_then(|n| self.spots.last_mut()?.get_mut(n)) else {
+                here.push(p);
+                continue;
+            };
+            let far = libm::hypotf(p.at[0] - s.at[0], p.at[2] - s.at[1]);
+            if kinds[p.kind].land.is_some() || kinds[p.kind].river.is_some() {
+                wrong = Some(format!("{}: hills and their water cannot come and go: put them into the level itself", s.name));
+            } else if far > s.near {
+                let (kind, near) = (&kinds[p.kind].name, s.near);
+                let says = format!("{}: \"near\" is {near}, but a {kind} in it is {far:.0} away from its \"at\"", s.name);
+                wrong = Some(format!("{says}: one could be there before it comes"));
+            }
+            s.things.push(p);
+        }
+        if let Some(wrong) = wrong {
+            self.say(at, wrong);
+        }
+        here
     }
 
     /// Some numbers in a list.

@@ -1,0 +1,1 @@
+{ "input": "hold ahead 0-800; hold back 800-1700; hold ahead 1700-2600", "ticks": 2600, "expect": ["coins == 2", "met == 1", "houses == 3", "crate.x > 156.5"] }

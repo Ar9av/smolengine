@@ -1,6 +1,6 @@
 //! Hills, what stands and grows on them, and the camera that goes with who walks there.
 use smolengine::picture::camera;
-use smolengine::play::Inputs;
+use smolengine::play::{Inputs, Keys};
 use smolengine::sim::{Sim, World};
 use smolengine::world::{Body, Game, Value};
 use std::rc::Rc;
@@ -384,6 +384,77 @@ fn a_level_takes_things_from_files_and_moves_them() {
     for p in &all[17..] {
         assert!((70.0..74.0).contains(&p.at[0]) && (-80.0..-60.0).contains(&p.at[2]), "{:?}", p.at);
     }
+}
+
+#[test]
+fn a_place_comes_and_goes_and_remembers() {
+    let root = format!("{}/tests/valley", env!("CARGO_MANIFEST_DIR"));
+    let load = |f: &str| std::fs::read(format!("{root}/{f}")).map_err(|e| e.to_string());
+    let text = |f: &str| String::from_utf8(load(f).unwrap()).unwrap();
+    let game = Rc::new(Game::open(&text("game.json"), &text("game.rhai"), &load).unwrap_or_else(|e| panic!("{e:?}")));
+    let kind = |name: &str| game.kinds.iter().position(|k| k.name == name).unwrap();
+    let sim = Sim::new(&game, 1, 0).unwrap();
+    let all = |kind| {
+        let w = sim.world();
+        let found = w.things.iter().filter(|t| t.kind == kind && t.alive).map(|t| (t.id, t.at, t.fields.clone()));
+        found.collect::<Vec<_>>()
+    };
+    let go = |keys: &[&str], ticks: u32| {
+        let keys = Keys { held: keys.iter().map(|k| k.to_string()).collect(), ..Keys::default() };
+        (0..ticks).for_each(|_| sim.step(keys.clone()).unwrap());
+    };
+    assert!(all(kind("house")).is_empty());
+    go(&["ahead"], 800);
+    let (houses, coins, crates) = (all(kind("house")), all(kind("coin")), all(kind("crate")));
+    assert_eq!((houses.len(), coins.len(), crates.len()), (3, 1, 1));
+    let before = sim.snapshot();
+    go(&["back"], 1000);
+    assert!([all(kind("house")), all(kind("coin")), all(kind("crate")), all(kind("pine"))].iter().all(Vec::is_empty));
+    let far = sim.snapshot();
+    go(&["ahead"], 650);
+    // The same numbers, so whoever wrote one down still finds them, and the crate is not back where the file says.
+    assert_eq!((all(kind("house")), all(kind("coin"))), (houses, coins));
+    let [was, is] = [&crates[0], &all(kind("crate"))[0]];
+    assert!(was.0 == is.0 && was.1[0] > 158.0 && is.1[0] > 158.0, "{was:?} {is:?}");
+    assert!(sim.world().things.iter().is_sorted_by_key(|t| t.id));
+    // A rewind to either side of it plays the same again.
+    let end = sim.world().hash();
+    sim.restore(&far);
+    go(&["ahead"], 650);
+    assert_eq!(sim.world().hash(), end);
+    sim.restore(&before);
+    go(&["back"], 1000);
+    go(&["ahead"], 650);
+    assert_eq!(sim.world().hash(), end);
+}
+
+#[test]
+fn mistakes_in_places_that_come_and_go_are_found() {
+    for (file, near, says) in [
+        (r#"[ { "kind": "house", "at": [0, 0, 0] } ]"#, "5", "levels.one[1].near: must be a number from 10 to 2000"),
+        (r#"[ { "kind": "house", "at": [0, 0, 0] } ]"#, "\"far\"", "levels.one[1].near: must be a number from 10 to 2000"),
+        (
+            r#"[ { "kind": "house", "at": [90, 0, 0] } ]"#,
+            "50",
+            r#"a.json: "near" is 50, but a house in it is 90 away from its "at""#,
+        ),
+        (r#"[ { "kind": "land", "at": [0, 0, 0] } ]"#, "50", "a.json: hills and their water cannot come and go"),
+    ] {
+        let things = format!(r#"{{ "file": "a.json", "at": [5, 0, 0], "near": {near} }}"#);
+        let said = from_files(&things, &[("a.json", file)]).unwrap_err();
+        assert!(said.contains(says), "{file}: {said}");
+    }
+    let many = vec![r#"{ "file": "a.json", "near": 50 }"#; 1001].join(", ");
+    assert!(from_files(&many, &[("a.json", "[]")]).unwrap_err().contains("up to 1000 files with \"near\""));
+    let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "a": { "shape": "box 1 1 1" } }, "look": { "follow": "a" },
+        "levels": { "l": [{ "file": "a.json", "near": 50 }] } }"#;
+    let load = |_: &str| Ok(br#"[{ "kind": "a", "at": [0, 0, 0] }]"#.to_vec());
+    assert!(
+        Game::open(json, "", &load)
+            .unwrap_err()
+            .join("\n")
+            .contains("the camera follows the a, so it must be in the level itself")
+    );
 }
 
 #[test]

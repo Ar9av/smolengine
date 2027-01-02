@@ -603,7 +603,7 @@ pub fn check_game(game: &Rc<Game>, plays: &[(String, String)]) -> Result<String,
     for (i, (name, _)) in game.levels.iter().enumerate() {
         // A mistake in the rules is the same in every level.
         let sim = Sim::new(game, 1, i)?;
-        let start = sim.world();
+        let start = World::whole(game, &sim.shared.shapes, i).map_err(|e| vec![e])?;
         for (a, b) in start.stuck_together(game, &sim.shared.shapes) {
             let show = |i: usize| format!("{} at {}", game.kinds[start.things[i].kind].name, point(start.things[i].at));
             wrong.push(format!("game.json: levels.{name}: {} starts inside {}", show(a), show(b)));

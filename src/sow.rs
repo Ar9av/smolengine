@@ -2,10 +2,10 @@
 //! the players are there, and a square that comes back is as it was. What a rule changed or removed is remembered.
 
 use crate::land::{Land, chance};
-use crate::sim::{Shapes, World};
+use crate::sim::{Shapes, Thing, World};
 use crate::texture::Grey;
 use crate::things::SQUARE;
-use crate::world::{Body, Game, Paint, Place};
+use crate::world::{Body, Game, Paint, Place, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
 use std::sync::Arc;
@@ -209,6 +209,124 @@ impl World {
             }
             Arc::make_mut(&mut self.grown.squares).insert(s, things);
         }
+        Ok(())
+    }
+}
+
+/// The things of a file that are only there while a player is near.
+#[derive(Clone, Debug)]
+pub struct Spot {
+    pub name: String,
+    /// Its middle: x and z. It comes when a player is closer to it than `near`.
+    pub at: [f32; 2],
+    pub near: f32,
+    pub things: Vec<Place>,
+}
+
+/// A thing while its place is not there.
+#[derive(Clone, Debug)]
+struct Kept {
+    at: [f32; 3],
+    vel: [f32; 3],
+    turn: f32,
+    rot: Option<[f32; 4]>,
+    paint: Option<Paint>,
+    fields: Vec<Value>,
+}
+
+/// Which places are there now. Their things keep their numbers, so whoever knows one still does when it is back.
+#[derive(Clone, Debug, Default)]
+pub struct Near {
+    /// The number of the first thing of each, whether it is there, and whether it ever was.
+    pub spots: Vec<(u32, bool, bool)>,
+    /// What is no more as its file says, by the numbers of the things. Nothing: it was removed.
+    kept: Arc<BTreeMap<u32, Option<Kept>>>,
+    /// What stayed when its place went: the number of the place, and its own there.
+    stay: Vec<(usize, usize)>,
+}
+
+impl World {
+    /// Lets places come and go as the players move. `all`: they come from any distance, for who wants to see the whole level.
+    pub(crate) fn come(&mut self, game: &Game, shapes: &Shapes, all: bool) -> Result<(), String> {
+        let spots = &game.spots[self.level];
+        if spots.is_empty() {
+            return Ok(());
+        }
+        let mut eyes: Vec<[f32; 3]> = (0..2).filter_map(|p| Some(self.followed(game, p)?.at)).collect();
+        if eyes.is_empty() {
+            eyes.push([0.0; 3]);
+        }
+        let near = |x: f32, z: f32, far: f32| all || eyes.iter().any(|e| (e[0] - x).powi(2) + (e[2] - z).powi(2) < far * far);
+        // It goes only when it is somewhat further away, or it would come and go with each step.
+        let out = |s: &Spot| s.near * 1.2 + 10.0;
+        for (n, s) in spots.iter().enumerate() {
+            if self.near.spots[n].1 && !near(s.at[0], s.at[1], out(s)) {
+                self.near.spots[n].1 = false;
+                self.near.stay.extend((0..s.things.len()).map(|i| (n, i)));
+            }
+        }
+        for (n, i) in std::mem::take(&mut self.near.stay) {
+            let (s, id) = (&spots[n], self.near.spots[n].0 + i as u32);
+            let Some(k) = self.find(id) else {
+                Arc::make_mut(&mut self.near.kept).insert(id, None);
+                continue;
+            };
+            let t = &self.things[k];
+            // What somebody took along stays with them, and what still happens to a thing happens.
+            if near(t.at[0], t.at[2], out(s)) || t.glide.is_some() || self.busy(t) {
+                self.near.stay.push((n, i));
+                continue;
+            }
+            let (rot, fields) = (t.rot, t.fields.clone());
+            let kept = Kept { at: t.at, vel: t.vel, turn: t.turn, rot, paint: t.paint, fields };
+            if !t.is_still(&s.things[i]) {
+                Arc::make_mut(&mut self.near.kept).insert(id, Some(kept));
+            } else if self.near.kept.contains_key(&id) {
+                Arc::make_mut(&mut self.near.kept).remove(&id);
+            }
+            self.remove(k);
+        }
+        for (n, s) in spots.iter().enumerate() {
+            if !self.near.spots[n].1 && near(s.at[0], s.at[1], s.near) {
+                self.bring(game, shapes, n, s)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether something is going on with a thing that needs it to be there.
+    fn busy(&self, t: &Thing) -> bool {
+        let held = |b| self.physics.0.impulse_joints.iter().any(|(_, j)| j.body1() == b || j.body2() == b);
+        t.limp
+            || t.body.is_some_and(held)
+            || self.later.iter().any(|l| l.1 == t.id)
+            || self.waits.range((t.id, false, String::new())..(t.id + 1, false, String::new())).next().is_some()
+    }
+
+    /// Puts all things of a place where they were when it went, or for the first time where its file says.
+    fn bring(&mut self, game: &Game, shapes: &Shapes, n: usize, s: &Spot) -> Result<(), String> {
+        let (first, _, before) = self.near.spots[n];
+        self.near.spots[n] = (first, true, true);
+        self.near.stay.retain(|l| l.0 != n);
+        let missing: Vec<(u32, &Place)> = (first..).zip(&s.things).filter(|t| self.find(t.0).is_none()).collect();
+        for (id, p) in missing {
+            let k = match self.near.kept.get(&id) {
+                Some(None) => continue,
+                Some(Some(k)) => k.clone(),
+                None => Kept { at: p.at, vel: [0.0; 3], turn: p.turn, rot: None, paint: p.paint, fields: p.fields.clone() },
+            };
+            self.again = Some(id);
+            let i = self.add(game, shapes, p.kind, k.at, k.turn, k.fields)?;
+            let t = &mut self.things[i];
+            (t.vel, t.rot, t.paint, t.started) = (k.vel, k.rot, k.paint, before);
+            let (pose, body) = (t.pose(), t.body);
+            if let Some(body) = body {
+                self.physics.place(body, pose);
+            }
+        }
+        // Until then nothing can be found by its number.
+        self.things.sort();
+        self.place_wheels();
         Ok(())
     }
 }

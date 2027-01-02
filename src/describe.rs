@@ -20,6 +20,10 @@ pub fn describe(game: &Game, w: &World) -> String {
     if !names.is_empty() {
         out += &format!("game: {}\n", pairs(&names, &w.game));
     }
+    for (s, here) in game.spots[w.level].iter().zip(&w.near.spots) {
+        let (name, [x, z], is) = (&s.name, s.at, if here.1 { "here" } else { "not here, as nobody is near" });
+        out += &format!("{name} at ({x}, {z}): {is}\n");
+    }
     for (h, text) in lines(game, w) {
         let bar = h.bar.map_or(String::new(), |(field, of)| format!(" (a bar: {} of {of})", w.game[field]));
         let button = h.button.map_or(String::new(), |b| format!(" (a button for {})", game.controls[b].0));

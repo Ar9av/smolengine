@@ -1,0 +1,24 @@
+{
+  "smolengine": 1, "name": "Two villages that are only there when somebody is near", "first": "valley",
+  "controls": { "ahead": "W", "back": "S", "left": "A", "right": "D" },
+  "game": { "coins": 0, "met": 0, "houses": 0 },
+  "look": { "view": "behind", "camera": [0, 4, 12], "follow": "walker", "style": "real", "fog": 260, "sun": [-3, 2, 1] },
+  "budget": { "triangles": 600000 },
+  "kinds": {
+    "land": { "shape": "hills 1200 14 1200 5", "color": "#6a7d4a", "body": "fixed" },
+    "walker": { "shape": "capsule .4 1", "color": "#d84030", "body": "character" },
+    "house": { "shape": "box 6 4 5", "color": "#cfc0a4", "body": "fixed", "parts": [
+      { "shape": "box 6 4 5", "pattern": "grain" }, { "shape": "roof 7 2.4 6", "at": [0, 3.2, 0], "color": "#8a4434", "pattern": "shingles" }] },
+    "coin": { "shape": "cylinder .5 .2", "color": "#ffc940", "body": "trigger" },
+    "crate": { "shape": "box 1 1 1", "color": "#a07040", "pattern": "planks", "body": "dynamic" },
+    "keeper": { "shape": "capsule .4 1", "color": "#4060c0", "body": "character", "fields": { "greeted": false } },
+    "pine": { "shape": "cylinder .3 6", "body": "fixed", "parts": [{ "shape": "pine 8", "at": [0, 1, 0], "color": "#3d6139" }] }
+  },
+  "levels": { "valley": [
+    { "kind": "land", "at": [0, 0, 0] },
+    { "kind": "walker", "at": [0, 0], "turn": 90 },
+    { "file": "levels/village.json", "at": [150, 0], "near": 110 },
+    { "file": "levels/village.json", "at": [-300, 60], "turn": 90, "near": 110 }
+  ] },
+  "hud": [{ "text": "{coins} coins, {met} met", "at": "top left" }]
+}

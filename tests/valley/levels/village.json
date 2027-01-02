@@ -1,0 +1,7 @@
+[
+  { "kind": "house", "at": [-12, -14], "turn": 10 }, { "kind": "house", "at": [3, -16], "turn": -5 }, { "kind": "house", "at": [10, 15], "turn": 180 },
+  { "kind": "coin", "at": [-10, 0] }, { "kind": "coin", "at": [0, 0] }, { "kind": "coin", "at": [0, 12] },
+  { "kind": "crate", "at": [6, 0] },
+  { "kind": "keeper", "at": [14, 3], "turn": -90 },
+  { "kind": "pine", "scatter": 20, "in": [-40, -50, 40, -25], "apart": 5 }
+]

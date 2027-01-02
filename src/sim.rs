@@ -11,7 +11,7 @@ use crate::mesh;
 use crate::play::Keys;
 use crate::route::Way;
 use crate::rules::{HIT, LEAVE, Rules, Shared};
-use crate::sow::Grown;
+use crate::sow::{Grown, Near};
 use crate::stance::{Climb, Mood};
 use crate::things::Things;
 use crate::world::{Body, Game, Kind, Paint, Place, Value, linear};
@@ -491,6 +491,10 @@ pub struct World {
     tiles: BTreeMap<[usize; 2], ColliderHandle>,
     /// What grows on them around the players.
     pub(crate) grown: Grown,
+    /// Which places are there that come and go.
+    pub(crate) near: Near,
+    /// The number of the next thing that is made, if it had one before.
+    pub(crate) again: Option<u32>,
     /// Effects, and with `true` the waits of `ready`: of which thing, and the ticks at which they end, the last one last.
     pub(crate) waits: BTreeMap<(u32, bool, String), Vec<u32>>,
     /// What `after` put off: when, for which thing, and the name of the rule.
@@ -537,6 +541,8 @@ impl World {
             stood: 0,
             tiles: BTreeMap::new(),
             grown: Grown::default(),
+            near: Near::default(),
+            again: None,
             waits: BTreeMap::new(),
             later: Vec::new(),
             told: Vec::new(),
@@ -549,6 +555,13 @@ impl World {
             physics: Physics(PhysicsWorld::default()),
         };
         w.enter(game, shapes, level)?;
+        Ok(w)
+    }
+
+    /// How a level begins, with all places that would come and go.
+    pub(crate) fn whole(game: &Game, shapes: &Shapes, level: usize) -> Result<Self, String> {
+        let mut w = Self::new(game, shapes, 1, level)?;
+        w.come(game, shapes, true)?;
         Ok(w)
     }
 
@@ -580,12 +593,19 @@ impl World {
             let i = self.add(game, shapes, p.kind, p.at, p.turn, p.fields.clone())?;
             self.things[i].paint = p.paint;
         }
+        self.near = Near::default();
+        for s in &game.spots[level] {
+            self.near.spots.push((self.next_id, false, false));
+            self.next_id += s.things.len() as u32;
+        }
+        self.come(game, shapes, false)?;
         self.grow(game, shapes)
     }
 
     /// How many things there can be: those of the level, and as many again as rules may make.
     pub(crate) fn most(&self, game: &Game) -> usize {
-        game.levels[self.level].1.len() + self.grown.many + MOST_THINGS
+        let near = game.spots[self.level].iter().map(|s| s.things.len()).sum::<usize>();
+        game.levels[self.level].1.len() + near + self.grown.many + MOST_THINGS
     }
 
     pub fn add(
@@ -618,8 +638,8 @@ impl World {
         if self.things.len() >= most {
             return Err(format!("there are already {most} things, a rule may be creating them without end"));
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.again.take().unwrap_or(self.next_id);
+        self.next_id += u32::from(id == self.next_id);
         let mut t = Thing {
             id,
             kind,
@@ -1433,6 +1453,9 @@ impl World {
         if !self.grown.taken.is_empty() {
             b.extend(format!("{:?}", self.grown.taken).bytes());
         }
+        if !self.near.spots.is_empty() {
+            b.extend(format!("{:?}", self.near).bytes());
+        }
         if let Some(menu) = self.menu {
             b.extend(format!("{menu:?}").bytes());
         }
@@ -1736,6 +1759,7 @@ impl Sim {
         let mut w = s.world.borrow_mut();
         w.tick += 1;
         w.tidy(&s.game);
+        w.come(&s.game, &s.shapes, false)?;
         w.grow(&s.game, &s.shapes)?;
         w.things.sweep();
         w.things.rest(|t| t.idle(&s.game.kinds[t.kind]) && !self.rules.has(t.kind, 1));

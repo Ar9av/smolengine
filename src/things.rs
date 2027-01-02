@@ -88,6 +88,21 @@ impl Things {
         self.all.push(t);
     }
 
+    /// Puts all in order again, after some came back with the numbers that they had.
+    pub(crate) fn sort(&mut self) {
+        let mut order: Vec<(usize, u32)> = self.all.iter().enumerate().map(|(i, t)| (t.id as usize, i as u32)).collect();
+        order.sort_unstable();
+        let mut all: Vec<Option<Thing>> = std::mem::take(self).all.into_iter().map(Some).collect();
+        for t in order.into_iter().filter_map(|(_, i)| all[i as usize].take()) {
+            let i = self.all.len();
+            let sleeps = t.calm >= ASLEEP;
+            self.push(t);
+            if sleeps {
+                self.lay_down(i);
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }

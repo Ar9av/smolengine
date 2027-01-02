@@ -1,0 +1,1 @@
+{ "input": "hold ahead 0-500; hold back 500-2700", "ticks": 2700, "expect": ["met == 2", "houses == 3"] }
