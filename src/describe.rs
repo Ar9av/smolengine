@@ -79,6 +79,9 @@ fn one(game: &Game, hero: Option<&Thing>, t: &Thing) -> String {
     if kind.body == Body::Character {
         text += if t.grounded { ", on the ground" } else { ", in the air" };
     }
+    for (item, far) in kind.figure.iter().filter(|_| !t.limp).flat_map(|f| f.misses(&t.motion)) {
+        text += &format!(", its other hand does not reach {}: {far:.2} away", game.kinds[item].name);
+    }
     if !kind.fields.is_empty() {
         let names: Vec<&str> = kind.fields.iter().map(|f| f.0.as_str()).collect();
         text += &format!(", {}", pairs(&names, &t.fields));

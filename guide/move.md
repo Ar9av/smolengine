@@ -147,7 +147,7 @@ A `route` walks. What else it can do to get on is said by things in the level:
 "door": { ..., "body": "moving", "door": true, "timelines": { "open": { "x": [0.5, "+2.2"] } } }
 ```
 
-- `from` and `to` are places on the ground (the feet), seen from the thing and turned with it. A kind can have links and no shape. `by` is `jump`, `ladder` or `climb` (up an edge, as with `climb`). `"both": true` leads back too, but not for `climb`. Up to 16 in a kind, for a `character` only.
+- `from` and `to` are places on the ground (the feet), seen from the thing and turned with it. A kind can have links and no shape. `by` is `jump`, `ladder` or `climb` (up an edge, as with `climb`). `"both": true` leads back too, but not for `climb`. Up to 16 in a kind and 200 in a level (one for both ways counts twice), for a `character` only.
 - While he is on a link the rules do not move him, and `route` is `true`. Movements called `jump`, `ladder` and `climb` in `moves` are shown then.
 - Ways lead through a `"door"`. Who stands before it waits, and `fn door_knock(g, me, other)` runs, again each half second: open it there. `"door": "!locked"` is a wall while its field `locked` is true.
 - `"avoids": true` lets a `character` or `moving` kind go around all others that walk, whatever moves it (`route`, `seek` or `me.vx`). In a crowd such walkers press through each other slowly instead of getting stuck. Without it two that meet head on stop each other.
@@ -267,7 +267,7 @@ fn bullet_touch(g, me, other) { tell(other, "hurt", 5); noise(me, 10); remove(me
 
 ```
 fn guard_chase(g, me) { route(me, me.knows_x, me.knows_y, me.knows_z, 4); }
-fn guard_strike(g, me) { me.vx = 0; me.vz = 0; if me.state_for == 0 { act(me, "strike"); } }
+fn guard_strike(g, me) { me.vx = 0; me.vz = 0; if me.state_for == 0 { let it = me.knows; it.hp -= 5; } }
 fn guard_walk(g, me) { if !route(me, 8, 0, 3, 2) || abs(me.x - 8) < 0.5 { done(me); } }
 fn guard_rest(g, me) { me.vx = 0; me.vz = 0; }
 ```

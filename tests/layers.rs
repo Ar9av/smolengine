@@ -171,3 +171,32 @@ fn mistakes_in_layers_are_found() {
         assert!(said.contains(says), "{moves} {rule}: {said}");
     }
 }
+
+#[test]
+fn a_second_hand_that_does_not_get_there_is_reported() {
+    let note = |second: &str, moves: &str, rules: &str| {
+        let json = format!(
+            r##"{{ "smolengine": 1, "name": "T", "gravity": 20,
+            "kinds": {{ "pipe": {{ "shape": "box .05 1.4 .05", "body": "none" }}, "floor": {{ "shape": "box 40 1 40", "body": "fixed" }},
+                "walker": {{ "shape": "capsule .3 1.8", "model": "a.glb", "body": "character", "moves": {{ {moves} }},
+                    "carries": {{ "pipe": {{ "on": "hand", "second": {second} }} }} }} }},
+            "levels": {{ "a": [{{ "kind": "floor", "at": [0, -0.5, 0] }}, {{ "kind": "walker", "at": [0, 0.91, 0] }}] }} }}"##
+        );
+        let game = Rc::new(Game::open(&json, rules, &|_| Ok(std::fs::read("games/stroll/assets/figure.glb").unwrap())).unwrap());
+        let play = smolengine::run::Play { ticks: Some(120), ..Default::default() };
+        let r = smolengine::run::play(&game, &play).unwrap();
+        (r.notes.join("\n"), r.end)
+    };
+    // Both arms ahead, and a place beside the right hand, where the left one is.
+    let (moves, rules) = (
+        r#""hold": { "turns": { "left arm": [-80, 0, 0], "right arm": [-80, 0, 0] } }"#,
+        "fn walker_start(g, me) { act(me, \"hold\"); }",
+    );
+    let (near, far) = (note("[0.4, 0, 0]", moves, rules), note("[0, 1.6, 0]", moves, rules));
+    assert!(!near.0.contains("other hand") && !near.1.contains("other hand"), "{near:?}");
+    assert!(far.0.contains("the other hand of walker does not get to \"second\" of pipe, up to "), "{far:?}");
+    assert!(far.1.contains("its other hand does not reach pipe"), "{far:?}");
+    // What is put away is not held.
+    let away = note("[0, 1.6, 0]", moves, "fn walker_start(g, me) { carry(me, \"pipe\", false); }");
+    assert!(!away.0.contains("other hand"), "{away:?}");
+}

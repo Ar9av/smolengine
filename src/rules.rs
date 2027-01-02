@@ -1373,7 +1373,8 @@ fn engine(s: &Rc<Shared>) -> Engine {
         let kind = c.world.borrow().things[m.0].kind;
         if senses.contains(&kind) {
             let all = c.look(4, || c.world.borrow().around(&c.game, m.0, radius, |t| World::minds(&c.game, t.kind, kind)));
-            all.into_iter().for_each(|i| c.world.borrow_mut().notice(&c.game, i, m.0, "noise"));
+            // Each of them can tell many others.
+            all.into_iter().for_each(|i| c.look(4, || c.world.borrow_mut().notice(&c.game, i, m.0, "noise")));
         }
         Ok(())
     });
@@ -1382,7 +1383,7 @@ fn engine(s: &Rc<Shared>) -> Engine {
         if kind.mind.is_none() {
             return Err(format!("notice needs \"senses\" in game.json for {}", kind.name).into());
         }
-        c.world.borrow_mut().notice(&c.game, m.0, other.0, &by.chars().take(20).collect::<String>());
+        c.look(4, || c.world.borrow_mut().notice(&c.game, m.0, other.0, &by.chars().take(20).collect::<String>()));
         Ok(())
     };
     let c = s.clone();

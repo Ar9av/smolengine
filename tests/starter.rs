@@ -132,6 +132,16 @@ fn the_rules_in_the_other_guides_are_right() {
     let mut found = 0;
     for guide in [include_str!("../guide/move.md"), include_str!("../guide/look.md"), include_str!("../guide/feel.md")] {
         for rules in guide.split("```").skip(1).step_by(2).filter(|b| b.trim_start().starts_with("fn ")) {
+            // Those of a guard that senses and thinks belong to what the guide writes above them.
+            let json = if rules.contains("fn guard_chase") {
+                let guard = guide.split("\"guard\": { ..., \"senses\"").nth(1).unwrap().split("```").next().unwrap();
+                let begin = json.find("\"guard\": {").unwrap();
+                let end = begin + json[begin..].find('\n').unwrap();
+                let guard = format!("\"guard\": {{ \"shape\": \"box 1 1 1\", \"body\": \"moving\", \"senses\"{},", guard.trim_end());
+                json.replacen(&json[begin..end], &guard.replace("\"hero\"", "\"player\""), 1)
+            } else {
+                json.clone()
+            };
             check(&json, rules, &[]).unwrap_or_else(|e| panic!("{rules}: {e:#?}"));
             found += 1;
         }

@@ -1098,6 +1098,28 @@ impl Figure {
 
     /// The same for one that is limp, as `World::lies` says.
     pub fn pose_limp(&self, m: &Motion, after: u32, ground: Option<Ground>, lies: Option<(Vec<Mat4>, f32, f32)>, out: &mut Vec<f32>) {
+        let at = self.joints(m, after, ground, lies, &mut Vec::new());
+        out.extend(self.rows(&at, m.bare).iter().flatten().flat_map(|r| r.to_array()));
+    }
+
+    /// The kinds of what it carries whose place for the other hand that hand does not get to, and how far away it stays.
+    pub fn misses(&self, m: &Motion) -> Vec<(usize, f32)> {
+        let mut out = Vec::new();
+        if !self.second.is_empty() {
+            self.joints(m, 0, None, None, &mut out);
+        }
+        out
+    }
+
+    /// Where all joints are. What a second hand does not reach goes into `misses`.
+    fn joints(
+        &self,
+        m: &Motion,
+        after: u32,
+        ground: Option<Ground>,
+        lies: Option<(Vec<Mat4>, f32, f32)>,
+        misses: &mut Vec<(usize, f32)>,
+    ) -> Vec<Mat4> {
         let mut own = self.rig.rest();
         let upper = self.rig.waist.map_or(0..own.len(), |w| self.rig.part(w));
         for (clip, part, share, asked) in self.playing(m, after) {
@@ -1143,12 +1165,17 @@ impl Figure {
             let goal = (Vec3::from(hold.goal) - self.by) / self.scale;
             self.reach(&mut at, side, goal, hold.share * awake * m.strength(side));
         }
-        for (side, item, place) in self.second.iter().filter(|s| m.bare >> s.1 & 1 == 0) {
+        for (side, item, spot) in self.second.iter().filter(|s| m.bare >> s.1 & 1 == 0) {
             let (joint, held) = self.bones[self.bones.len() - self.carried.len() + item];
-            let goal = (at[joint] * held).transform_point3(*place * self.ratio / self.scale);
-            self.reach(&mut at, *side, goal, awake * (1.0 - m.hands[*side].share) * m.strength(*side));
+            let goal = (at[joint] * held).transform_point3(*spot * self.ratio / self.scale);
+            let share = awake * (1.0 - m.hands[*side].share) * m.strength(*side);
+            self.reach(&mut at, *side, goal, share);
+            let far = self.rig.arms[*side].map_or(0.0, |a| place(&at[a[2]]).distance(goal) * self.scale);
+            if share > 0.9 && far > 0.1 {
+                misses.push((self.carried[*item], far));
+            }
         }
-        out.extend(self.rows(&at, m.bare).iter().flatten().flat_map(|r| r.to_array()));
+        at
     }
 }
 

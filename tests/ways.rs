@@ -183,3 +183,15 @@ fn mistakes_in_ways_are_found() {
     no(r#""shape": "box 1 1 1", "body": "fixed", "door": "opne""#, "unknown name");
     no(r#""avoids": true"#, "needs the body \"character\" or \"moving\"");
 }
+
+#[test]
+fn too_many_links_in_a_level_are_reported() {
+    let note = |many: usize| {
+        let link = r#"{ "by": "jump", "from": [0, 0, 0], "to": [0, 0, 3], "both": true }"#;
+        let kind = format!(r#", "way": {{ "links": [{}] }}"#, vec![link; 10].join(","));
+        let s = open(0.0, &kind, &r#", { "kind": "way", "at": [0, 0, 5] }"#.repeat(many), "").unwrap();
+        let play = smolengine::run::Play { ticks: Some(2), ..Default::default() };
+        smolengine::run::play(&s.shared.game, &play).unwrap().notes.join("\n").contains("more than 200 links")
+    };
+    assert!(!note(10) && note(11));
+}

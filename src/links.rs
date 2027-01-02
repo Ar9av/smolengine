@@ -10,7 +10,7 @@ use serde_json::Value as Json;
 
 const MOST_LINKS: usize = 16;
 /// Those that one search looks at, as a level can hold many things with links.
-const MOST_ASKED: usize = 500;
+pub(crate) const MOST_ASKED: usize = 200;
 /// Ticks after which somebody knocks again.
 const KNOCKS: u32 = 30;
 /// Seconds that walkers look ahead, and how many others each of them minds.
@@ -112,7 +112,7 @@ struct Walker {
 }
 
 impl World {
-    /// All links of the things in the level, where they are now.
+    /// All links of the things in the level, where they are now. One more than `MOST_ASKED` says that there are others.
     pub(crate) fn links(&self, game: &Game) -> Vec<Over> {
         let mut out = Vec::new();
         for (n, k) in game.kinds.iter().enumerate().filter(|k| !k.1.ways.links.is_empty()) {
@@ -125,7 +125,8 @@ impl World {
                     }
                     out.push(way);
                 }
-                if out.len() >= MOST_ASKED {
+                if out.len() > MOST_ASKED {
+                    out.truncate(MOST_ASKED + 1);
                     return out;
                 }
             }
