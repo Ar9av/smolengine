@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smolengine: a 3D game is a link</title>
+<meta name="description" content="A tiny open source 3D game engine for AI agents. A whole game is a few thousand letters, so it fits into its own link.">
+<meta property="og:title" content="Smolengine: a 3D game is a link">
+<meta property="og:description" content="A tiny open source 3D game engine for AI agents. A whole game fits into its own link.">
+<meta property="og:image" content="https://smolengine.com/pier.jpg">
+<meta property="og:url" content="https://smolengine.com/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23c1121f'/%3E%3Cellipse cx='11' cy='10' rx='4' ry='3' fill='%23fff' opacity='.7'/%3E%3C/svg%3E">
+<style>
+  :root { --deep: #0b2b40; --lake: #14618a; --mist: #e6eef1; --ball: #c1121f; --plank: #e2b674; --line: #0b2b4026; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--mist); color: var(--deep); font: 1.0625rem/1.55 ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif; }
+  main, header, footer { max-width: 1180px; margin: 0 auto; padding: 0 clamp(18px, 4vw, 40px); }
+  header { display: flex; justify-content: space-between; align-items: center; padding-block: 20px; }
+  header b { font-size: 1.2rem; }
+  a { color: var(--lake); text-underline-offset: 3px; }
+  a:hover { color: var(--ball); }
+  :focus-visible { outline: 3px solid var(--ball); outline-offset: 3px; border-radius: 4px; }
+  h1 { font-size: clamp(2.4rem, 6.4vw, 4.6rem); line-height: 1.02; letter-spacing: -.025em; margin: 0; text-wrap: balance; }
+  h2 { font-size: clamp(1.5rem, 3vw, 2.1rem); line-height: 1.15; letter-spacing: -.01em; margin: 0 0 .5em; }
+  p { max-width: 62ch; margin: 0 0 1em; }
+  section { padding-block: clamp(40px, 7vw, 84px) 0; }
+
+  .top { padding-top: clamp(18px, 3vw, 36px); }
+  .top > p { font-size: 1.2rem; margin: 18px 0 30px; }
+  /* The game, written out, runs into its own picture. */
+  .whole { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); color: inherit; text-decoration: none; background: var(--deep); border-radius: 14px; overflow: hidden; }
+  .whole code { padding: 22px; color: #9cc6dc; font: .715rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-wrap: anywhere; word-break: break-all; }
+  .whole code b { color: var(--plank); font-weight: inherit; }
+  .whole img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .whole:hover code { color: #d5e9f3; }
+  .under { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; margin-top: 18px; }
+  .play { background: var(--ball); color: #fff; padding: 12px 24px; border-radius: 999px; text-decoration: none; font-weight: 700; }
+  .play:hover { background: #99101a; color: #fff; }
+  .under span { font-size: .97rem; }
+
+  .games { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 30px 24px; margin: 26px 0 0; padding: 0; list-style: none; }
+  .games a { display: block; color: inherit; text-decoration: none; }
+  .games img { width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; display: block; border-radius: 10px; }
+  .games b { display: block; margin-top: 10px; font-size: 1.1rem; }
+  .games a:hover b { color: var(--ball); text-decoration: underline; text-underline-offset: 3px; }
+  .games span { display: block; font-size: .97rem; }
+
+  .make { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 30px 48px; }
+  pre { margin: 0 0 1em; padding: 16px 18px; background: var(--deep); color: #e6eef1; border-radius: 10px; overflow-x: auto; font: .86rem/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  ul.plain { margin: 0; padding-left: 1.1em; max-width: 64ch; }
+  ul.plain li { margin-bottom: .5em; }
+  footer { margin-top: clamp(48px, 8vw, 96px); padding-block: 22px 40px; border-top: 1px solid var(--line); font-size: .95rem; }
+  @media (max-width: 760px) {
+    .whole { grid-template-columns: 1fr; }
+    .whole img { order: -1; height: auto; aspect-ratio: 16 / 9; }
+    .whole code { max-height: 15em; overflow: hidden; font-size: .68rem; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+
+<header><b>Smolengine</b><a href="https://github.com/Ar9av/smolengine">Source on GitHub</a></header>
+<main>
+  <section class="top">
+    <h1>This link is a whole 3D game.</h1>
+    <p>Smolengine is a tiny 3D engine that AI agents build games with. A game is a few thousand letters, so it travels inside its own link. Nobody uploads, installs or signs up for anything.</p>
+    <a class="whole" href="{{pier}}" aria-label="Play Pier, a game of {{pier.long}} letters">
+      <code aria-hidden="true">{{pier.text}}</code>
+      <img src="pier.jpg" width="1280" height="720" alt="A red ball on a wooden pier in a blue lake, with crates, barrels and a lantern at the end">
+    </a>
+    <div class="under"><a class="play" href="{{pier}}">Play Pier</a><span>{{pier.long}} letters hold the lake, the light, the physics and the rules. W A S D rolls the ball.</span></div>
+  </section>
+
+  <section>
+    <h2>More games in links</h2>
+    <p>They share one player of {{player}} MB, which loads once. On a phone, buttons and a stick appear on the screen.</p>
+    <ul class="games">
+      <li><a href="{{valley-run}}"><img loading="lazy" src="valley-run.jpg" width="1280" height="720" alt="A red truck on a green hill between pines, with a beacon ahead"><b>Valley Run</b><span>Light three beacons with a truck, before the hounds get you. {{valley-run.long}} letters.</span></a></li>
+      <li><a href="{{moth-watch}}"><img loading="lazy" src="moth-watch.jpg" width="1280" height="720" alt="A yard at night with laundry on two lines, lamps and moths"><b>Moth Watch</b><span>Keep the moths off the laundry. Each night brings more. {{moth-watch.long}} letters.</span></a></li>
+      <li><a href="{{last-light}}"><img loading="lazy" src="last-light.jpg" width="1280" height="720" alt="A candle on a stone ledge in a dark cellar"><b>Last Light</b><span>A candle jumps through a cellar while it burns down. {{last-light.long}} letters.</span></a></li>
+      <li><a href="{{biplane}}"><img loading="lazy" src="biplane.jpg" width="1280" height="720" alt="A red biplane over green hills"><b>Biplane</b><span>One button climbs. Mind the fuel. {{biplane.long}} letters.</span></a></li>
+      <li><a href="{{marble}}"><img loading="lazy" src="marble.jpg" width="1280" height="720" alt="A blue marble on a lawn with trees"><b>Marble Garden</b><span>Roll to the gems, and not over the edge. {{marble.long}} letters.</span></a></li>
+      <li><a href="{{topple}}"><img loading="lazy" src="topple.jpg" width="1280" height="720" alt="Towers of blocks to knock over"><b>Topple</b><span>Aim, shoot, and bring the crowns down. {{topple.long}} letters.</span></a></li>
+    </ul>
+  </section>
+
+  <section class="make">
+    <div>
+      <h2>Let an agent make one</h2>
+      <p>Build the program once with Rust, and give it to your agent as a tool:</p>
+<pre>git clone https://github.com/Ar9av/smolengine
+cd smolengine
+cargo install --path .
+claude mcp add smolengine -- smolengine mcp</pre>
+      <p>Then ask for a game. The agent writes text files, and plays the game without a window to check that it can be won.</p>
+    </div>
+    <div>
+      <h2>Get a link for yours</h2>
+      <p>This prints a link that opens in the player on this page:</p>
+<pre>smolengine share my-game --at https://smolengine.com/play/</pre>
+      <p>Everything behind the <code>#</code> stays in the browser, so the game never reaches this server. Games with photographs or large models are too big for a link. <code>smolengine export my-game page --web</code> makes a folder for any web host instead.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Where it stands</h2>
+    <ul class="plain">
+      <li>It is early. Games run in browsers with WebGL 2; the window for the desktop has only been tried on a Mac.</li>
+      <li>The same keys end in the same world on a Mac, on Linux and in a browser. Replays, tests and games for two rest on that.</li>
+      <li>Two people can play together in one network. Play over the internet does not exist yet.</li>
+      <li>It is open source under MIT or Apache 2.0. The <a href="https://github.com/Ar9av/smolengine#readme">README</a> has the measurements, also where others are better.</li>
+    </ul>
+  </section>
+</main>
+<footer>This page sets no cookies and counts nobody. A game can keep its score in your browser.</footer>
+</html>
