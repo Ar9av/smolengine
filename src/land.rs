@@ -86,6 +86,8 @@ const SIDE: f32 = 60.0;
 const EVEN: f32 = 28.0;
 /// So much of the depth of a river is above its water.
 const DRY: f32 = 0.35;
+/// How far above the water a road crosses it.
+const OVER: f32 = 0.3;
 /// Lines of a kind of hills, pieces of one line, those near one place, and all of these.
 pub const MOST_LINES: usize = 30;
 pub const MOST_POINTS: usize = 50;
@@ -242,7 +244,24 @@ impl Line {
             }));
         }
         out.push(p[last]);
-        out
+        if self.way != Way::River {
+            return out;
+        }
+        // No river is as straight as it is written. Its ends stay where they are.
+        let (last, apart_by) = (out.len() - 1, self.wide.max(4.0) * 3.0);
+        let winds = |i: usize| {
+            let ([x, z], a, b) = (out[i], out[i.saturating_sub(1)], out[(i + 1).min(last)]);
+            let (long, end) = (apart(a, b).max(1e-3), (i.min(last - i) as f32 / 5.0).min(1.0));
+            let aside = (noise(4001, x / apart_by, z / apart_by) - 0.5) * (self.wide * 0.9).min(20.0) * end / long;
+            [x + (b[1] - a[1]) * aside, z - (b[0] - a[0]) * aside]
+        };
+        (0..=last).map(winds).collect()
+    }
+
+    /// How much nearer or further away the side of a river is than where it is written. Narrow ones have no room for it: the corners
+    /// of the ground are 2 units apart, and their beds must not rise.
+    fn uneven(&self) -> f32 {
+        if self.way == Way::River { (self.wide * 0.25 - 1.2).clamp(0.0, 2.5) } else { 0.0 }
     }
 }
 
@@ -267,7 +286,13 @@ impl Lines {
                     (best, high) = (far, a[2] + (b[2] - a[2]) * t);
                 }
             }
-            f(&self.all[line], best.sqrt(), high);
+            let (line, mut far) = (&self.all[line], best.sqrt());
+            if line.way == Way::River {
+                let wide = line.wide.max(4.0);
+                let side = noise(4002, x / wide, z / wide) * 0.7 + noise(4003, x / 5.0, z / 5.0) * 0.3;
+                far = (far + (side - 0.5) * 2.0 * line.uneven()).max(0.0);
+            }
+            f(line, far, high);
         }
     }
 
@@ -418,6 +443,17 @@ impl Land {
                     (1..=last).for_each(|i| high[i] = high[i].min(high[i - 1]));
                 }
             }
+            if line.way == Way::Road {
+                // Where it crosses a river it goes down to a low dam, just above the water.
+                for (p, h) in points.iter().zip(&mut high) {
+                    self.lines.each(p[0], p[1], |river, far, to| {
+                        if river.way == Way::River {
+                            let down = (*h - (to - river.high * DRY + OVER)).max(0.0);
+                            *h -= down * soft(1.0 - (far - river.half()) / (OVER * 30.0 + down * 5.0));
+                        }
+                    });
+                }
+            }
             let reach = line.half() + if line.way == Way::Ridge { 0.0 } else { cell * 0.7 + SIDE };
             let which = self.lines.all.len() as u16;
             for (i, p) in points.windows(2).enumerate() {
@@ -500,7 +536,7 @@ impl Land {
                 .map(|i| {
                     let ([a, b], p) = ([points[i.saturating_sub(1)], points[(i + 1).min(last)]], points[i]);
                     let long = apart([a[0], a[1]], [b[0], b[1]]).max(1e-3);
-                    let (dx, dz, half) = ((b[0] - a[0]) / long, (b[1] - a[1]) / long, line.half());
+                    let (dx, dz, half) = ((b[0] - a[0]) / long, (b[1] - a[1]) / long, line.half() + line.uneven());
                     // Round the ends of the bed there is water too.
                     let on = if i == 0 {
                         -half
