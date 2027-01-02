@@ -5,6 +5,7 @@ use crate::aim::Aim;
 use crate::figure::Motion;
 use crate::forces::{Car, along};
 use crate::land::{self, Land};
+use crate::limp::Limp;
 use crate::mesh;
 use crate::play::Keys;
 use crate::route::Way;
@@ -340,6 +341,8 @@ pub struct Thing {
     pub(crate) drive: Option<[f32; 2]>,
     /// It flies where `shoot` sent it, so nobody points at it.
     pub(crate) shot: bool,
+    /// It lies there as `limp` left it. Its rules do not move it.
+    pub(crate) limp: bool,
     pub(crate) body: Option<RigidBodyHandle>,
     pub(crate) soft: Option<SoftBodyHandle>,
     /// Where something fixed was when the physics engine last heard of it.
@@ -448,6 +451,7 @@ pub struct World {
     /// The tick, and the places looked at in it to find ways.
     pub(crate) searched: (u32, usize),
     pub(crate) cars: Vec<Car>,
+    pub(crate) limps: Vec<Limp>,
     pub(crate) physics: Physics,
 }
 
@@ -479,6 +483,7 @@ impl World {
             told: Vec::new(),
             searched: (0, 0),
             cars: Vec::new(),
+            limps: Vec::new(),
             physics: Physics(PhysicsWorld::default()),
         };
         w.enter(game, shapes, level)?;
@@ -494,6 +499,7 @@ impl World {
         self.later.clear();
         self.told.clear();
         self.cars.clear();
+        self.limps.clear();
         (self.show.turn, self.show.tilt) = ([None; 2], [None; 2]);
         self.entered = self.tick;
         // A place means nothing in another level.
@@ -555,6 +561,7 @@ impl World {
             way: None,
             drive: None,
             shot: false,
+            limp: false,
             body: None,
             soft: None,
             told: None,
@@ -640,7 +647,7 @@ impl World {
             }
         }
         let physics = &mut self.physics.0;
-        for t in self.things.awake_mut().filter(|t| t.alive) {
+        for t in self.things.awake_mut().filter(|t| t.alive && !t.limp) {
             let body = game.kinds[t.kind].body;
             if let Some(g) = &t.glide {
                 let part = (self.tick + 1 - g.start) as f32 / g.ticks as f32;
@@ -683,6 +690,7 @@ impl World {
         self.step();
         self.place_wheels();
         self.place_soft(game);
+        self.place_limps(shapes);
         if !self.lands.is_empty() {
             self.things.awake().collect::<Vec<_>>().into_iter().for_each(|i| self.above_ground(i, game));
         }
@@ -701,7 +709,7 @@ impl World {
             }
         }
         for i in self.things.awake().collect::<Vec<_>>() {
-            if self.things[i].alive && game.kinds[self.things[i].kind].body == Body::Character {
+            if self.things[i].alive && !self.things[i].limp && game.kinds[self.things[i].kind].body == Body::Character {
                 let flow = self.flow(game, shapes, &flows, i);
                 self.walk(i, game, shapes, flow);
             }
@@ -716,7 +724,7 @@ impl World {
             let to = to.map(|n| (eyes(n) - eyes(i)).into());
             self.things[i].motion.sees(to);
         }
-        for t in self.things.awake_mut().filter(|t| t.alive) {
+        for t in self.things.awake_mut().filter(|t| t.alive && !t.limp) {
             let kind = &game.kinds[t.kind];
             if let Some(figure) = &kind.figure {
                 let size = t.paint.unwrap_or(kind.paint).looks[3].max(0.01);
@@ -1176,6 +1184,7 @@ impl World {
         if !self.grown.taken.is_empty() {
             b.extend(format!("{:?}", self.grown.taken).bytes());
         }
+        b.extend(self.limbs().flatten().flat_map(|n| n.to_bits().to_le_bytes()));
         let mut h = hash(&b);
         for t in self.things.iter() {
             // One thing at a time, because all their texts together can be large.

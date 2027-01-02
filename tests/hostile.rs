@@ -244,6 +244,30 @@ fn a_crowd_of_figures_does_not_stop_time() {
     assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
 }
 
+/// Everybody falls down and gets up all the time, while blasts throw them. Only a few can be limp at once.
+#[test]
+fn a_crowd_that_goes_limp_does_not_stop_time() {
+    let json = r#"{ "smolengine": 1, "name": "T", "gravity": 1000, "kinds": { "floor": { "shape": "box 90 1 90", "body": "fixed" },
+        "a": { "shape": "capsule .3 1.8", "model": "a.glb", "body": "character" } },
+        "levels": { "l": [{ "kind": "floor", "at": [0, -0.5, 0] }MORE] } }"#;
+    let more: String = (0..60).map(|i| format!(r#", {{ "kind": "a", "at": [{}, 1, {}] }}"#, i % 8, i / 8)).collect();
+    let rules = r#"fn a_tick(g, me) { limp(me, random() < 0.9); if random() < 0.1 { blast(me, 1000, 1000); }
+        if random() < 0.01 { me.x = 1e30; } if random() < 0.01 { me.size = 0.001; } if random() < 0.005 { remove(me); } }"#;
+    let game = Game::open(&json.replace("MORE", &more), rules, &|_| Ok(std::fs::read("games/stroll/assets/figure.glb").unwrap()));
+    let game = Rc::new(game.map_err(|e| e.join("\n")).unwrap());
+    let (sim, mut shapes) = (Sim::new(&game, 1, 0).unwrap(), Shapes::new(&game));
+    let (start, mut most) = (std::time::Instant::now(), 0);
+    for _ in 0..200 {
+        // A rule may be told that this is too much, but nothing may panic.
+        let _ = sim.step(Keys::default());
+        most = most.max(sim.world().limps());
+        Picture::new(&game, &mut shapes, &sim.world(), (100, 100), &Extra::default());
+    }
+    assert_eq!(most, smolengine::limp::MOST);
+    assert!(sim.world().things.iter().all(|t| t.at.iter().chain(&t.vel).all(|n| n.is_finite())), "{:?}", sim.world().things);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
 /// A few small files that name each other again and again stand for more things than there are atoms.
 #[test]
 fn small_files_cannot_fill_a_level() {

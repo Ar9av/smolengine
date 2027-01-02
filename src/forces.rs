@@ -440,6 +440,9 @@ impl World {
         let solid = |t: &Thing| game.kinds[t.kind].shape.is_some() && game.kinds[t.kind].land.is_none();
         let all = self.around(game, i, radius, solid);
         for n in &all {
+            if self.things[*n].limp {
+                self.toss(*n, from, radius, speed);
+            }
             if !matches!(game.kinds[self.things[*n].kind].body, Body::Dynamic | Body::Soft) {
                 continue;
             }

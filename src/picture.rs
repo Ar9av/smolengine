@@ -563,7 +563,8 @@ impl Picture {
                             (up / scale.y, turn.inverse() * way)
                         };
                         let near = t.rot.is_none() && scale.y > 0.01 && (Vec3::from(t.at) - eye).length() < WALKS;
-                        figure.pose(&t.motion, extra.after, near.then_some(&ground), &mut bones);
+                        let lies = if w.limps.is_empty() { None } else { w.find(t.id).and_then(|i| w.lies(i)) };
+                        figure.pose_limp(&t.motion, extra.after, near.then_some(&ground), lies, &mut bones);
                     }
                     if let (Some(soft), Some(points)) = (&game.kinds[t.kind].soft, points) {
                         soft.pose(&points, t.at.into(), &mut bones);

@@ -773,6 +773,11 @@ fn engine(s: &Rc<Shared>) -> Engine {
         w.things[m.0].motion.gaze = to;
         Ok(())
     });
+    let limp = |c: &Shared, m: Me, falls: bool| -> Res<bool> { Ok(c.world.borrow_mut().limp(&c.game, &c.shapes, m.0, falls)?) };
+    let c = s.clone();
+    e.register_fn("limp", move |m: Me| limp(&c, m, true));
+    let c = s.clone();
+    e.register_fn("limp", move |m: Me, falls: bool| limp(&c, m, falls));
     let c = s.clone();
     e.register_fn("shake", move |far: Dynamic| -> Res<()> {
         let far = within("shake", &far, 0.0, 5.0)?;
@@ -1306,7 +1311,7 @@ enum Names {
 use Names::{Any, Control, Level, Sound};
 
 /// What rules can call: name, how to write it, and what each argument names.
-const CALLS: [(&str, &str, &[Names]); 53] = [
+const CALLS: [(&str, &str, &[Names]); 54] = [
     ("held", "held(\"right\")", &[Control]),
     ("pressed", "pressed(\"jump\")", &[Control]),
     ("jump", "jump(me, \"jump\", 1.6)", &[Any, Control, Any]),
@@ -1358,6 +1363,7 @@ const CALLS: [(&str, &str, &[Names]); 53] = [
     ("look", "look(\"sky\", \"#ffb070\", 3)", &[Any, Any, Any]),
     ("win", "win(\"a new record\")", &[Any]),
     ("lose", "lose(\"fell\")", &[Any]),
+    ("limp", "limp(me) or limp(me, false)", &[Any, Any]),
     ("tick", "tick()", &[]),
     ("random", "random()", &[]),
 ];
@@ -1652,7 +1658,7 @@ impl Reading<'_> {
             return;
         };
         // These can also be called with one value less, a joint without a place, and a route to a thing. The last one of aiming is the player.
-        let shorter = ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell"]
+        let shorter = ["look", "win", "act", "carry", "sees", "aim", "aimed", "spot", "shoot", "around", "motor", "tell", "limp"]
             .contains(&name)
             && given + 1 == args.len()
             || ["join", "route"].contains(&name) && given == 3

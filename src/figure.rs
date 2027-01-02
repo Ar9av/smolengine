@@ -479,6 +479,7 @@ fn bare(name: &str) -> String {
 }
 
 /// How the bones of one file follow those of another, which has the movements. Turns come from there, and lengths stay.
+#[derive(Clone, Debug)]
 pub struct Fit {
     rig: Arc<Rig>,
     /// For each joint the one that it follows, and what comes between how the two are turned.
@@ -661,6 +662,8 @@ pub struct Figure {
     scale: f32,
     ratio: f32,
     by: Vec3,
+    /// How its bones follow those of `limp::rig`, if it has a body like that.
+    falls: Option<Fit>,
 }
 
 impl Figure {
@@ -687,7 +690,9 @@ impl Figure {
         let by = Vec3::new((low.x + high.x) / 2.0, low.y, (low.z + high.z) / 2.0) - Vec3::new(middle.x, from.y, middle.z) * scale;
         let plain = PLAIN.map(|p| moves.iter().position(|m| m.name == p.0));
         let (rig, holds) = (bones.rig.clone(), bones.holds.clone());
+        let falls = Fit::new(&rig, &crate::limp::rig()).ok().map(|f| f.0);
         Ok(Self {
+            falls,
             moves,
             plain,
             rig,
@@ -767,6 +772,10 @@ impl Figure {
         self.bones.len()
     }
 
+    pub fn can_fall(&self) -> bool {
+        self.falls.is_some()
+    }
+
     /// The speed at which a movement goes as in the file.
     fn pace(&self, which: usize) -> f32 {
         let usual = if self.plain[2] == Some(which) { 3.0 } else { 1.2 };
@@ -824,6 +833,11 @@ impl Figure {
 
     /// Twelve numbers for each bone, as the shaders want them.
     pub fn pose(&self, m: &Motion, after: u32, ground: Option<Ground>, out: &mut Vec<f32>) {
+        self.pose_limp(m, after, ground, None, out);
+    }
+
+    /// The same for one that is limp, as `World::lies` says.
+    pub fn pose_limp(&self, m: &Motion, after: u32, ground: Option<Ground>, lies: Option<(Vec<Mat4>, f32)>, out: &mut Vec<f32>) {
         // After the end of a game nobody walks on, but whoever falls still falls.
         let more = after as f32 * DT;
         let (mut own, mut sum) = (self.rig.rest(), 0.0);
@@ -846,20 +860,26 @@ impl Figure {
             let legs = share * (1.0 - m.apart);
             clip.mix((a.ticks + after) as f32 * DT / clip.seconds, &mut own, |i| if upper.contains(&i) { share } else { legs });
         }
+        let mut awake = 1.0;
+        if let (Some(fit), Some((lies, share))) = (&self.falls, lies) {
+            awake = 1.0 - share;
+            own.iter_mut().zip(fit.bring(&lies)).for_each(|(now, lies)| *now = now.toward(&lies, share));
+        }
+        let (aside, look) = (m.aside * awake, m.look.map(|l| l * awake));
         let mut at = self.rig.stand(&own);
-        if let Some(waist) = self.rig.waist.filter(|_| m.aside != 0.0) {
+        if let Some(waist) = self.rig.waist.filter(|_| aside != 0.0) {
             // The legs go to the side, and the body above them looks ahead.
             let hips = place(&at[self.rig.joints[waist].parent]);
-            turn_around(&mut at, 0..own.len(), hips, Quat::from_rotation_y(m.aside));
+            turn_around(&mut at, 0..own.len(), hips, Quat::from_rotation_y(aside));
             for (joint, part) in [(waist, 0.5), (self.rig.chest.unwrap_or(waist), 0.4)] {
-                turn(&mut at, self.rig.part(joint), Quat::from_rotation_y(-m.aside * part));
+                turn(&mut at, self.rig.part(joint), Quat::from_rotation_y(-aside * part));
             }
         }
-        if let Some(ground) = ground.filter(|_| m.planted > 0.0) {
-            self.plant(&mut at, m.planted, ground);
+        if let Some(ground) = ground.filter(|_| m.planted * awake > 0.0) {
+            self.plant(&mut at, m.planted * awake, ground);
         }
-        if let (Some(head), [side, up]) = (self.rig.head, m.look)
-            && m.look != [0.0; 2]
+        if let (Some(head), [side, up]) = (self.rig.head, look)
+            && look != [0.0; 2]
         {
             // The chest helps a little.
             let chest = self.rig.chest.map(|c| (c, 0.3));

@@ -437,3 +437,57 @@ fn movements_come_from_a_file_with_other_bones() {
         library.borrow_mut()[n] = good[n];
     }
 }
+
+#[test]
+fn who_goes_limp_falls_lies_still_and_gets_up() {
+    // It runs into a wall, falls down there, and something is thrown at it.
+    let rules = r#"fn walker_start(g, me) { create("floor", 0, 0.5, 21.6); }
+        fn walker_tick(g, me) {
+            me.vz = 3.0;
+            if tick() == 30 { limp(me); }
+            if tick() == 200 { let o = create("thing", me.x + 1, 0.5, me.z); blast(o, 3, 4); remove(o); }
+            if tick() > 600 { me.vz = 0.0; limp(me, false); }
+        }"#;
+    let sim = played("", rules, 0).unwrap();
+    let game = &sim.shared.game;
+    let kind = game.kind("walker").unwrap();
+    // Where its bones are, seen as they are drawn, and where it is.
+    let now = || {
+        let (w, i) = (sim.world(), sim.world().alive(kind).next().unwrap());
+        let (mut rows, t) = (Vec::new(), &w.things[i]);
+        game.kinds[kind].figure.as_ref().unwrap().pose_limp(&t.motion, 0, None, w.lies(i), &mut rows);
+        (rows.chunks(12).map(|b| b[7] + t.at[1]).collect::<Vec<f32>>(), t.at, w.hash())
+    };
+    let to = |tick: u32| {
+        while sim.world().tick < tick {
+            sim.step(Keys::default()).unwrap();
+        }
+    };
+    to(30);
+    let stands = now();
+    assert!(stands.0[HEAD] > 1.4, "{stands:?}");
+    to(60);
+    let half = sim.snapshot();
+    to(199);
+    let lies = now();
+    assert!(lies.0.iter().skip(1).all(|y| (-0.05..0.75).contains(y)) && lies.0[HEAD] < 0.5, "{lies:?}");
+    to(230);
+    assert!(now().1 != lies.1, "a blast throws it");
+    to(500);
+    let (still, hash) = (now(), format!("{:?}", now().0));
+    to(600);
+    assert_eq!((still.1, hash), (now().1, format!("{:?}", now().0)), "it lies still");
+    to(660);
+    let (up, w) = (now(), sim.world());
+    assert!(up.0[HEAD] > 1.4 && (up.1[1] - 0.91).abs() < 0.02, "{up:?}");
+    assert!(w.stuck_together(game, &sim.shared.shapes).is_empty() && w.limps() == 0);
+    drop(w);
+    sim.restore(&half);
+    to(660);
+    assert_eq!(now(), up, "the same again");
+    for (rule, says) in [("limp(o);", "needs a \"shape\", and a \"model\""), ("limp(me, 3);", "limp")] {
+        let said =
+            played("", &format!("fn walker_start(g, me) {{ let o = create(\"thing\", 0, 5, 0); {rule} }}"), 1).err().unwrap();
+        assert!(said.contains(says), "{said}");
+    }
+}
