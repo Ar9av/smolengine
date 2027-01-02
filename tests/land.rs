@@ -409,7 +409,7 @@ fn a_place_comes_and_goes_and_remembers() {
     assert_eq!((houses.len(), coins.len(), crates.len()), (3, 1, 1));
     let before = sim.snapshot();
     go(&["back"], 1000);
-    assert!([all(kind("house")), all(kind("coin")), all(kind("crate")), all(kind("pine"))].iter().all(Vec::is_empty));
+    assert!([all(kind("house")), all(kind("coin")), all(kind("crate"))].iter().all(Vec::is_empty));
     let far = sim.snapshot();
     go(&["ahead"], 650);
     // The same numbers, so whoever wrote one down still finds them, and the crate is not back where the file says.
@@ -426,6 +426,103 @@ fn a_place_comes_and_goes_and_remembers() {
     go(&["back"], 1000);
     go(&["ahead"], 650);
     assert_eq!(sim.world().hash(), end);
+}
+
+/// Hills of this size with strokes, and trees with others.
+fn brushed(wide: u32, shaped: &str, grows: &str) -> Result<Game, String> {
+    let json = format!(
+        r#"{{ "smolengine": 1, "name": "T", "kinds": {{ "land": {{ "shape": "hills {wide} 30 {wide} 4", "body": "fixed", "shaped": {shaped} }},
+          "ball": {{ "shape": "sphere .5", "body": "dynamic" }}, "tree": {{ "shape": "cylinder .2 3", "body": "fixed" }} }},
+        "levels": {{ "one": [ {{ "kind": "land", "at": [0, 2, 0] }}, {{ "kind": "ball", "at": [0, 300, 0] }},
+          {{ "kind": "tree", "scatter": 900, "apart": 3, "in": [-200, -200, 200, 200] {grows} }} ] }} }}"#
+    );
+    let load = |f: &str| {
+        if f == "a.json" { Ok(br#"[{ "through": [[0, 0]], "wide": 60, "by": 25 }]"#.to_vec()) } else { Err("none".into()) }
+    };
+    Game::open(&json, "", &load).map_err(|e| e.join("\n"))
+}
+
+#[test]
+fn strokes_shape_hills_of_every_size() {
+    for wide in [600, 9000] {
+        let at = |shaped: &str, places: &[[f32; 2]]| {
+            let game = brushed(wide, shaped, "").unwrap_or_else(|e| panic!("{e}"));
+            let land = game.kinds.iter().find_map(|k| k.land.as_ref()).unwrap();
+            places.iter().map(|[x, z]| land.at(*x, *z).unwrap()).collect::<Vec<_>>()
+        };
+        let places = [[0.0, 0.0], [20.0, 0.0], [31.0, 0.0], [100.0, 7.0]];
+        let was = at("[]", &places);
+        // A file and a list in game.json are the same. Nothing changes outside.
+        for shaped in [r#""a.json""#, r#"[{ "through": [[0, 0]], "wide": 60, "by": 25 }]"#] {
+            let is = at(shaped, &places);
+            assert!((is[0] - was[0] - 25.0).abs() < 0.3 && is[1] > was[1] + 3.0 && is[2..] == was[2..], "{was:?} {is:?}");
+        }
+        // One after the other: the second one sees what the first one did.
+        let level = at(
+            r#"[{ "through": [[0, 0]], "wide": 90, "by": -40 }, { "through": [[-20, 0], [100, 0]], "wide": 30, "to": 9.5 }]"#,
+            &places,
+        );
+        assert!(level[..2].iter().chain(&level[3..]).all(|h| (h - 9.5).abs() < 0.3), "{level:?}");
+        let bumps = |shaped: &str| {
+            let h = at(shaped, &(0..30).map(|i| [i as f32 * 2.0 - 30.0, 0.0]).collect::<Vec<_>>());
+            h.windows(3).map(|h| (h[0] + h[2] - 2.0 * h[1]).abs()).sum::<f32>()
+        };
+        let rough = r#"{ "through": [[0, 0]], "wide": 8, "by": 9 }, { "through": [[15, 0]], "wide": 8, "by": -9 }"#;
+        let (before, after) = (
+            bumps(&format!("[{rough}]")),
+            bumps(&format!(r#"[{rough}, {{ "through": [[-40, 0], [40, 0]], "wide": 60, "smooth": 1 }}]"#)),
+        );
+        assert!(after < before / 2.0, "{before} {after}");
+        // What falls on it lies on it.
+        let game = Rc::new(brushed(wide, r#"[{ "through": [[0, 0]], "wide": 200, "to": 120 }]"#, "").unwrap());
+        let sim = Sim::new(&game, 1, 0).unwrap();
+        (0..600).for_each(|_| sim.step(Keys::default()).unwrap());
+        let ball = sim.world().things.iter().find(|t| game.kinds[t.kind].name == "ball").unwrap().at;
+        assert!((ball[1] - 122.5).abs() < 0.2, "{ball:?}");
+    }
+}
+
+#[test]
+fn strokes_show_what_grows_there_and_leave_it_where_it_is() {
+    let trees = |grows: &str| {
+        let game = brushed(600, "[]", grows).unwrap_or_else(|e| panic!("{e}"));
+        game.levels[0].1.iter().filter(|p| p.scattered).map(|p| p.at).collect::<Vec<_>>()
+    };
+    let all = trees("");
+    let far = |p: &[f32; 3], x: f32| (p[0] - x).hypot(p[2]);
+    let one = trees(r#", "where": [{ "through": [[50, 0]], "wide": 80 }]"#);
+    let want = all.iter().filter(|p| far(p, 50.0) < 18.0).count();
+    assert!(want > 2 && one.iter().filter(|p| far(p, 50.0) < 18.0).count() == want && one.iter().all(|p| far(p, 50.0) < 42.0));
+    // More of it elsewhere changes nothing here, and the first one that takes away leaves the rest.
+    let two = trees(r#", "where": [{ "through": [[50, 0]], "wide": 80 }, { "through": [[-100, 0]], "wide": 80, "much": 0.5 }]"#);
+    assert!(two.len() > one.len() && one.iter().all(|p| two.contains(p)) && two.iter().all(|p| all.contains(p)));
+    let less = trees(r#", "where": [{ "through": [[50, 0]], "wide": 80, "much": 0 }]"#);
+    assert!(less.len() > all.len() / 2 && less.iter().all(|p| all.contains(p) && far(p, 50.0) > 18.0));
+}
+
+#[test]
+fn mistakes_in_strokes_are_reported() {
+    let point = r#"{ "through": [[0, 0]], "by": 1 }"#;
+    let many = |one: &str, n: usize| format!("[{}]", vec![one; n].join(", "));
+    for (shaped, says) in [
+        (r#"[{ "through": [[0, 0]] }]"#.to_string(), r#"kinds.land.shaped[0]: needs one of "by": 3"#),
+        (r#"[{ "through": [[0, 0]], "by": 1, "to": 2 }]"#.into(), "shaped[0]: needs one of"),
+        (r#"[{ "through": [], "by": 1 }]"#.into(), "shaped[0].through: needs 1 to 200 places"),
+        (format!(r#"[{{ "through": {}, "by": 1 }}]"#, many("[0, 0]", 201)), "shaped[0].through: needs 1 to 200 places"),
+        (r#"[{ "through": [[0, 50000]], "by": 1 }]"#.into(), "shaped[0].through[0]: must be [x, z]"),
+        (r#"[{ "through": [[0, 0]], "wide": 1, "by": 1 }]"#.into(), "shaped[0].wide: must be a number from 4 to 1000"),
+        (r#"[{ "through": [[0, 0]], "by": 501 }]"#.into(), "shaped[0].by: must be a number from -500 to 500"),
+        (r#"[{ "through": [[0, 0]], "much": 1 }]"#.into(), r#"unknown setting "much""#),
+        (many(point, 5001), "has 5001 strokes, and the limit is 5000"),
+        (many(r#"{ "through": [[-9000, -9000], [9000, 9000]], "by": 1 }"#, 9), "are too much work"),
+        (r#""b.json""#.into(), "cannot read b.json"),
+        (r#""a.png""#.into(), "must be a .json file"),
+    ] {
+        let said = brushed(9000, &shaped, "").unwrap_err();
+        assert!(said.contains(says), "{says}: {said}");
+    }
+    let said = brushed(600, "[]", r#", "where": "a.json""#).unwrap_err();
+    assert!(said.contains(r#"a.json: [0]: unknown setting "by""#), "{said}");
 }
 
 #[test]

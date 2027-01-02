@@ -38,13 +38,36 @@ fn ranger_tick(g, me) {
 - `hills <width> <height> <depth> <seed>` is ground, up to 40960 wide. Another seed gives other hills. Level places for houses can follow, each as x, z and radius: `0 0 18`. It reaches half its height up and down from its `at`. Grass, bare earth and rock come by themselves. `layers` in the kind add a beach, cliffs, snow or a field (`guide look`).
 - `"heights": "assets/island.png"` on the hills takes their form from a picture: black is the lowest ground, white the highest, and its upper side is at the back. So `"shape": "hills 1800 260 1800 0"` with it at `[0, 99, 0]` has ground from -31 to 229. Save it grey with 16 bits for each pixel, or high hills get steps. Write one with a few lines of Python when you know what the land should look like: a bay, a crater, a pass between two valleys. Level places, roads, rivers and ridges come on top. The sea is a `plane`, up to 40960 wide with the body `trigger` or `none`.
 - `"at": [x, z]` with two numbers stands on the hills. What is `fixed` reaches a little into the ground.
-- `scatter` puts many things on the hills, turned at random: never closer than `apart`, never where it is too steep to walk, and never on level places. Optional: `in` `[x, z, x, z]` from corner to corner, `size` (a number, or from and to), `high` (from and to: the height of the ground, for trees only in valleys), `where` (`"assets/woods.png"`, a grey picture of the whole hills: most grow where it is white, none where it is black), `seed`. All levels together hold 100,000 things; those with the body `fixed` or `none` and no tick rule cost almost no time.
+- `scatter` puts many things on the hills, turned at random: never closer than `apart`, never where it is too steep to walk, and never on level places. Optional: `in` `[x, z, x, z]` from corner to corner, `size` (a number, or from and to), `high` (from and to: the height of the ground, for trees only in valleys), `where` (`"assets/woods.png"`, a grey picture of the whole hills: most grow where it is white, none where it is black; or strokes, see below), `seed`. All levels together hold 100,000 things; those with the body `fixed` or `none` and no tick rule cost almost no time.
 - Hills wider than 4096 are worked out only where somebody is. They must be `fixed`, at `[0, height, 0]`, not turned, and the only hills of the game. There each `scatter` can be up to 20,000,000, for the bodies `fixed` and `none`, without start and tick rules (touch rules work). Those within about 1,000 units of a player are there, 100,000 at most for each, and they are drawn up to about 900 units away; `count` and `nearest` see only them. What a rule removed or changed stays so, also when the player comes back. Numbers are about right, not exact. Put `fog` at 900 or less. In the style `real` the ground further away takes the color of what was scattered there, so a forest shows no edge.
 - `"view": "behind"` turns the camera with the player; `camera` is then how far to the side, up and behind. `"eyes"` sees what the player sees. Without `view` it always looks from the same side.
 - `ahead(me, 8)` walks where `turn` points. `height(x, z)` is how high the ground is there, or `()` beside it.
 - A lake is a wide `plane` with the pattern `water` and the body `trigger`, at the height you want.
 - In the style `real`, `fog` is thicker in valleys, so hills stand out of it, and shadows of clouds move slowly over the land. Nothing needs to be set for it.
 - Only what is in view is drawn, far things with fewer corners. So a large world costs no more than what you see of it.
+
+## Shaping the land with strokes
+
+```json
+"land": { "shape": "hills 1200 14 1200 5", "color": "#6a7d4a", "body": "fixed", "shaped": "levels/ground.json" }
+```
+
+`levels/ground.json` is a list of strokes of a brush, and each works on what those before it left:
+
+```json
+[
+{ "through": [[60, -90], [110, -130], [180, -140]], "wide": 90, "by": 40 },
+{ "through": [[60, -90], [110, -130], [180, -140]], "wide": 50, "smooth": 1 },
+{ "through": [[120, 0], [175, 0]], "wide": 90, "to": 0 }
+]
+```
+
+- `through`: 1 to 200 places, x and z seen from the middle of the hills, with straight lines between them. `wide` is from side to side, 4 to 1000, 20 if you leave it out. The edges are soft.
+- One of `by` (so much higher, below 0 lower), `to` (level, at this height seen from the middle of the hills: for a village, a field, a terrace) and `smooth` (0 to 1, takes away bumps).
+- Strokes come after `heights` and level places, and before roads, rivers and ridges. Things at `[x, z]` stand on the new ground. It works on hills of every size. The list can also stand in the kind itself: `"shaped": [ ... ]`.
+- `"where": "levels/woods.json"` at a `scatter`, or at one of the `layers` of hills, is a list of strokes too: `{ "through": [[20, -60], [90, -60]], "wide": 50 }` lets it grow there, `"much": 0.5` beside it half as dense, and `"much": 0` not at all. It grows nowhere else, or everywhere else if the first stroke takes away. Then `scatter` is how many there would be if all was painted, and a new stroke moves none of the others. On hills wider than 4096 the edges are as coarse as a 2048th of them.
+- One stroke for each line: then two agents who add some can be merged. 5000 strokes in a list. `tests/valley` has both files.
+- People paint them in the window: F2, then B. Keys 1 to 6 raise, lower, flatten, smooth, plant and clear, `[` and `]` change how wide the brush is, `-` and `=` how much it raises, Tab chooses what is planted, which needs a `scatter` in the level, and Z goes back. Each stroke is one more line in the files that `shaped` and `where` name; if they name none, the editor makes one.
 
 ## Roads, rivers and ridges
 
@@ -83,4 +106,4 @@ fn ranger_tick(g, me) {
   - The hills, and the kind that the camera follows, belong into the level itself. `scatter` on hills wider than 4096 comes and goes by itself and does not ask for `near`. Bounced light in the style `real` knows only what is in the level itself; lamps of a place still shine.
   - The words at the end of a play say which places are there. `tests/valley` has two villages of one file.
 - A file can name others, up to 4 deep. `check` says the file and the place in it. The editor (F2) shows these things, but changes only those of game.json.
-- People change a level with F2 in the window. Enter there types a value for what is chosen: `color #ff8800`, `size 1.5`, `health 5` for a field, and `kind glow 0.5` for all of its kind. `kind emits.many 50` and `kind parts.0.color #333333` reach what is inside. Control and a click choose several at once. Each goes into game.json as a few changed letters, and Z goes back.
+- People change a level with F2 in the window; B there is the brush for hills, see above. Enter there types a value for what is chosen: `color #ff8800`, `size 1.5`, `health 5` for a field, and `kind glow 0.5` for all of its kind. `kind emits.many 50` and `kind parts.0.color #333333` reach what is inside. Control and a click choose several at once. Each goes into game.json as a few changed letters, and Z goes back.

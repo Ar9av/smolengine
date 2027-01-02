@@ -3,7 +3,7 @@
 use crate::broken::{self, Breaks};
 use crate::figure::{self, Bones, Clip, Figure, Fit, Move, Path, Set};
 use crate::forces;
-use crate::land::{self, Land, Line, Way};
+use crate::land::{self, Does, Land, Line, Stroke, Way};
 use crate::mesh::{self, Mesh};
 use crate::play::TICKS_PER_SECOND;
 use crate::puffs::{self, Emits, Weather};
@@ -881,6 +881,8 @@ pub(crate) struct Reader {
     /// What is in the files that levels name, how many entries came from there, and a number that follows from all their bytes.
     files: BTreeMap<String, Vec<Json>>,
     brought: usize,
+    /// How much work is left for the strokes of brushes.
+    brushed: usize,
     pages: u64,
 }
 
@@ -966,6 +968,7 @@ impl Reader {
             notes: Vec::new(),
             files: BTreeMap::new(),
             brought: 0,
+            brushed: land::MOST_WORK,
             pages: 0,
         };
         Ok((new, root))
@@ -1152,7 +1155,7 @@ impl Reader {
                 self.say(&format!("{at}.spots"), "must be [size, part]: at least 0.01, and from 0 to 1");
             }
             let soft = self.number(&format!("{at}.soft"), v.get("soft"), 1.0, 0.01, 500.0);
-            let only = self.grey(&format!("{at}.where"), v.get("where"), load);
+            let only = self.grey(&format!("{at}.where"), v.get("where"), hills.as_ref().map(|_| [wide, deep]), load);
             if v.get("where").is_some() && hills.is_none() {
                 self.say(&format!("{at}.where"), "is a picture of hills, so only these can have it");
             }
@@ -1227,14 +1230,22 @@ impl Reader {
     }
 
     /// A picture that says something about each place on hills. Each is read only once, however often it is named.
-    fn grey(&mut self, at: &str, v: Option<&Json>, load: Load) -> Option<Arc<Grey>> {
-        let path = self.text(at, Some(v?)).to_string();
+    /// `size`: of the hills, if strokes can be there instead of a picture.
+    fn grey(&mut self, at: &str, v: Option<&Json>, size: Option<[f32; 2]>, load: Load) -> Option<Arc<Grey>> {
+        let v = v?;
+        let brush = size.filter(|_| v.is_array() || v.as_str().is_some_and(|s| s.ends_with(".json")));
+        let path = brush.map_or_else(|| self.text(at, Some(v)).to_string(), |[x, z]| format!("{v} {x} {z}"));
         if let Some(known) = self.greys.get(&path) {
             return known.clone();
         }
         if self.greys.len() == MOST_GREYS {
             self.say(at, format!("a game can have up to {MOST_GREYS} pictures for heights and for where things grow"));
             return None;
+        }
+        if let Some(size) = brush {
+            let all = self.strokes(at, v, true, load);
+            let new = land::painted(size, &all, &mut self.brushed).map_err(|e| self.say(at, e)).ok();
+            return self.greys.entry(path).or_insert(new.map(Arc::new)).clone();
         }
         let bytes = Some(&path).filter(|p| !p.is_empty()).and_then(|p| self.file(at, p, load));
         let new = bytes.and_then(|b| {
@@ -2552,11 +2563,11 @@ impl Reader {
     }
 
     fn kind(&mut self, name: &str, v: &Json, load: Load) -> Kind {
-        const KNOWN: [&str; 43] = [
+        const KNOWN: [&str; 44] = [
             "label", "stances", "shape", "parts", "model", "moves", "carries", "color", "glow", "light", "bright", "size",
             "opacity", "arc", "metal", "rough", "pattern", "texture", "body", "bounce", "friction", "mass", "liquid", "wheels",
             "emits", "grass", "fields", "shadows", "pins", "stiff", "gravity", "flow", "beam", "roads", "rivers", "ridges",
-            "worn", "passes", "solid", "clips", "heights", "layers", "breaks",
+            "worn", "passes", "solid", "clips", "heights", "layers", "breaks", "shaped",
         ];
         let at = format!("kinds.{name}");
         self.name(&at, name);
@@ -2578,14 +2589,21 @@ impl Reader {
         let (mut model, mut far, mut fine, mut figure, mut note, mut lamps) = (None, None, None, None, None, Vec::new());
         self.lands += usize::from(hills.is_some());
         let lines = self.lines(&at, v, hills.is_some());
+        let strokes = v.get("shaped").map_or(Vec::new(), |s| self.strokes(&format!("{at}.shaped"), s, false, load));
+        if v.get("shaped").is_some() && hills.is_none() {
+            self.say(&format!("{at}.shaped"), "needs a shape with hills, like \"hills 400 30 400 7\"");
+        }
         let worn = self.color(&format!("{at}.worn"), v.get("worn")).unwrap_or(WORN);
-        let from = self.grey(&format!("{at}.heights"), v.get("heights"), load);
+        let from = self.grey(&format!("{at}.heights"), v.get("heights"), None, load);
         if v.get("heights").is_some() && hills.is_none() {
             self.say(&format!("{at}.heights"), "needs a shape with hills, like \"hills 400 30 400 0\"");
         }
         let steps = hills.as_ref().zip(from.as_ref()).filter(|(_, g)| !g.fine).map(|(n, _)| n[1] / 255.0).filter(|h| *h > 0.1);
         let land = hills.filter(|_| self.lands <= MOST_LANDS).map(|n| {
             let mut land = Land::new(&n, from);
+            if !strokes.is_empty() {
+                land.brush(&strokes, &mut self.brushed).unwrap_or_else(|e| self.say(&format!("{at}.shaped"), e));
+            }
             if !lines.is_empty() {
                 land.lay(lines).unwrap_or_else(|e| self.say(&at, e));
             }
@@ -3148,29 +3166,78 @@ impl Reader {
             if self.files.contains_key(&path) {
                 continue;
             }
-            self.files.insert(path.clone(), Vec::new());
-            if !path.ends_with(".json") {
-                self.say(&at, "must be a .json file in the game's folder, like \"levels/village.json\"");
-                continue;
-            }
-            let Some(bytes) = self.file(&at, &path, load) else { continue };
-            self.pages = self.pages.rotate_left(1) ^ sim::hash(&bytes);
-            let text = String::from_utf8_lossy(&bytes);
-            match serde_json::from_str(&text) {
-                Err(e) => self.say(&format!("{path}: "), format!("not valid JSON: {e}")),
-                Ok(_) if repeated(&text).is_some() => self.say(&format!("{path}: "), repeated(&text).unwrap_or_default()),
-                Ok(Json::Array(all)) => {
-                    wanted.extend(named(&format!("{path}: "), &all));
-                    self.files.insert(path, all);
-                }
-                Ok(_) => self.say(&format!("{path}: "), "must be a list [ ... ] of things, as in a level"),
-            }
+            let all = self.listed(&at, &path, load, "things, as in a level");
+            wanted.extend(named(&format!("{path}: "), &all));
+            self.files.insert(path, all);
         }
         let (files, mut all) = (std::mem::take(&mut self.files), Vec::new());
         self.entries(at, list, &files, None, &mut Vec::new(), &mut all);
         let places = self.filled(at, &all, kinds, feet, load);
         self.files = files;
         places
+    }
+
+    /// The list in a file, or an empty one.
+    fn listed(&mut self, at: &str, path: &str, load: Load, of: &str) -> Vec<Json> {
+        if !path.ends_with(".json") {
+            self.say(at, "must be a .json file in the game's folder, like \"levels/village.json\"");
+            return Vec::new();
+        }
+        let Some(bytes) = self.file(at, path, load) else { return Vec::new() };
+        self.pages = self.pages.rotate_left(1) ^ sim::hash(&bytes);
+        let text = String::from_utf8_lossy(&bytes);
+        match serde_json::from_str(&text) {
+            Err(e) => self.say(&format!("{path}: "), format!("not valid JSON: {e}")),
+            Ok(_) if repeated(&text).is_some() => self.say(&format!("{path}: "), repeated(&text).unwrap_or_default()),
+            Ok(Json::Array(all)) => return all,
+            Ok(_) => self.say(&format!("{path}: "), format!("must be a list [ ... ] of {of}")),
+        }
+        Vec::new()
+    }
+
+    /// The strokes of a brush on hills: a list of them, or a file with one. `plants`: they say where something grows.
+    fn strokes(&mut self, at: &str, v: &Json, plants: bool, load: Load) -> Vec<Stroke> {
+        let (mut at, mut read) = (at.to_string(), Vec::new());
+        if let Some(path) = v.as_str() {
+            read = self.listed(&at, path, load, "strokes, like { \"through\": [[0, 0], [40, 10]], \"wide\": 20 }");
+            at = format!("{path}: ");
+        }
+        let all = if v.is_string() { &read } else { self.list(&at, Some(v)) };
+        if all.len() > land::MOST_STROKES {
+            self.say(&at, format!("has {} strokes, and the limit is {}", all.len(), land::MOST_STROKES));
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (i, v) in all.iter().enumerate() {
+            let at = format!("{at}[{i}]");
+            let names: &[&str] = if plants { &["much"] } else { &["by", "to", "smooth"] };
+            self.object(&at, Some(v), &[&["through", "wide"], names].concat());
+            let places = self.list(&format!("{at}.through"), v.get("through"));
+            if !(1..=land::MOST_IN_STROKE).contains(&places.len()) {
+                self.say(&format!("{at}.through"), format!("needs 1 to {} places [x, z]", land::MOST_IN_STROKE));
+                continue;
+            }
+            let mut through = Vec::new();
+            for (n, p) in places.iter().enumerate() {
+                through.push(self.numbers(&format!("{at}.through[{n}]"), Some(p), [0.0; 2], "[x, z]"));
+            }
+            let wide = self.number(&format!("{at}.wide"), v.get("wide"), 20.0, 4.0, 1000.0);
+            let given: Vec<&str> = names.iter().copied().filter(|n| v.get(*n).is_some()).collect();
+            let mut number = |name: &str, usual, from, to| self.number(&format!("{at}.{name}"), v.get(name), usual, from, to);
+            let does = match given[..] {
+                [] if plants => Does::Much(1.0),
+                ["much"] => Does::Much(number("much", 1.0, 0.0, 1.0)),
+                ["by"] => Does::By(number("by", 0.0, -500.0, 500.0)),
+                ["to"] => Does::To(number("to", 0.0, -500.0, 500.0)),
+                ["smooth"] => Does::Smooth(number("smooth", 1.0, 0.0, 1.0)),
+                _ => {
+                    self.say(&at, "needs one of \"by\": 3 (higher), \"to\": 12 (as high as that) and \"smooth\": 0.5");
+                    continue;
+                }
+            };
+            out.push(Stroke { through, wide, does });
+        }
+        out
     }
 
     /// The entries of a list, and of the files in it. `inside`: the files in which this list is.
@@ -3336,9 +3403,9 @@ impl Reader {
             let apart = self.number(&format!("{at}.apart"), v.get("apart"), 2.0, 0.1, 1000.0);
             let seed = self.number(&format!("{at}.seed"), v.get("seed"), i as f32, 0.0, 1e6);
             let between = |from: f32, to: f32, part: f32| from + (to - from) * part;
-            let only = self.grey(&format!("{at}.where"), v.get("where"), load);
+            let only = self.grey(&format!("{at}.where"), v.get("where"), Some([land.size()[0], land.size()[2]]), load);
             // How much of the area has room for them, so that as many grow as asked for.
-            let room = only.as_ref().map_or(1.0, |g| {
+            let room = only.as_ref().filter(|g| !g.painted).map_or(1.0, |g| {
                 let on = |i: usize| ((i % 64) as f32 + 0.5) / 64.0;
                 let at = |i| Vector::new(between(area[0], area[2], on(i)), 0.0, between(area[1], area[3], on(i / 64)));
                 let one = |p: Vector| g.over(land.size(), p.x, p.z);
@@ -3379,12 +3446,12 @@ impl Reader {
             }
             let mut rng = Rng(seed as u64);
             let mut near: BTreeMap<(i32, i32), Vec<[f32; 2]>> = BTreeMap::new();
-            let (before, side) = (places.len(), |n: f32| (n / apart).floor() as i32);
+            let (before, side, mut hidden) = (places.len(), |n: f32| (n / apart).floor() as i32, 0);
             for _ in 0..(many as f32 * 12.0 / room) as usize {
                 let [a, b, c, d] = [(); 4].map(|()| rng.unit());
                 let (x, z) = (between(area[0], area[2], a), between(area[1], area[3], b));
                 self.looking += 50 + taken.len();
-                if places.len() - before == many || self.looking > MOST_LOOKING {
+                if places.len() - before + hidden == many || self.looking > MOST_LOOKING {
                     break;
                 }
                 let p = pose.inverse_transform_point(Vector::new(x, 0.0, z));
@@ -3393,7 +3460,7 @@ impl Reader {
                 if !high || !land.grows(p.x, p.z) || !taken.iter().all(far) {
                     continue;
                 }
-                if only.as_ref().is_some_and(|g| rng.unit() >= g.over(land.size(), p.x, p.z)) {
+                if only.as_ref().is_some_and(|g| !g.painted && rng.unit() >= g.over(land.size(), p.x, p.z)) {
                     continue;
                 }
                 let cell = (side(x), side(z));
@@ -3405,6 +3472,11 @@ impl Reader {
                 let size = between(sizes[0], sizes[1], d);
                 let Some(y) = stand(like.kind, x, z, size) else { continue };
                 near.entry(cell).or_default().push([x, z]);
+                // Strokes only show what would grow there anyway, so that the others stay where they are.
+                if only.as_ref().is_some_and(|g| g.painted && c >= g.over(land.size(), p.x, p.z)) {
+                    hidden += 1;
+                    continue;
+                }
                 spots.push(e.group.and_then(|g| g.spot));
                 let mut new = Place { at: [x, y, z], turn: c * 360.0, scattered: true, ..like.clone() };
                 if size != 1.0 {
@@ -3412,7 +3484,7 @@ impl Reader {
                 }
                 places.push(new);
             }
-            let placed = places.len() - before;
+            let placed = places.len() - before + hidden;
             if placed < many && self.notes.len() < MOST_MISTAKES {
                 let what = &kinds[like.kind].name;
                 self.notes.push(format!(

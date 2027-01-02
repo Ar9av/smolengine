@@ -186,6 +186,22 @@ fn shelf(game: &str) -> Option<PathBuf> {
     Some(all.join("smolengine").join(format!("{plain}-{:08x}.json", smolengine::sim::hash(name.as_bytes()) as u32)))
 }
 
+/// Where a file of the game is, or will be, if that is inside its folder. A folder for it is made, like `levels`.
+#[cfg(not(target_env = "musl"))]
+fn within(folder: &str, name: &str) -> Result<PathBuf, String> {
+    let real = |p: &Path| fs::canonicalize(p).map_err(|e| e.to_string());
+    let (folder, path) = (real(Path::new(folder))?, Path::new(folder).join(name));
+    let outside = || "it is a link to a place outside the game's folder".to_string();
+    let parent = path.parent().ok_or_else(outside)?;
+    if !parent.exists() {
+        let above = real(parent.parent().ok_or_else(outside)?)?;
+        above.starts_with(&folder).then_some(()).ok_or_else(outside)?;
+        fs::create_dir(parent).map_err(|e| e.to_string())?;
+    }
+    let parent = real(parent)?;
+    if parent.starts_with(&folder) { Ok(parent.join(path.file_name().ok_or_else(outside)?)) } else { Err(outside()) }
+}
+
 /// Writes beside the file first, so that it is never half a file.
 #[cfg(not(target_env = "musl"))]
 fn put_away(file: &Path, saved: &str) -> std::io::Result<()> {
@@ -260,7 +276,13 @@ fn run_window(folder: &str, level: Option<&str>, host: bool, fresh: bool) -> Res
     });
     // Through a link to where the file really is, so that the link stays.
     let file = Path::new(folder).join("game.json").canonicalize();
-    let write = file.ok().map(|file| -> window::Write { Box::new(move |json| put_away(&file, json).map_err(|e| e.to_string())) });
+    let inside = folder.to_string();
+    let write = file.ok().map(|file| -> window::Write {
+        Box::new(move |name, text| {
+            let to = if name == "game.json" { Ok(file.clone()) } else { within(&inside, name) };
+            to.and_then(|to| put_away(&to, text).map_err(|e| e.to_string()))
+        })
+    });
     window::run(live, (!host).then_some(load), keep, write.filter(|_| !host && !Path::new(folder).ends_with(PACKED)))
         .map(|()| true)
 }
@@ -790,6 +812,23 @@ fn main() -> ExitCode {
 #[cfg(all(test, not(target_env = "musl")))]
 mod tests {
     use super::*;
+
+    /// What the brush paints goes into the game's folder, and through no link out of it.
+    #[cfg(unix)]
+    #[test]
+    fn strokes_are_only_written_inside_the_folder() {
+        let all = std::env::temp_dir().join(format!("smolengine-within-{}", std::process::id()));
+        let (game, other) = (all.join("game"), all.join("other"));
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&other, game.join("out")).unwrap();
+        let to = |name: &str| within(game.to_str().unwrap(), name);
+        put_away(&to("levels/a.json").unwrap(), "[]").unwrap();
+        assert_eq!(fs::read_to_string(game.join("levels/a.json")).unwrap(), "[]");
+        assert!(to("out/a.json").unwrap_err().contains("outside") && to("out/new/a.json").unwrap_err().contains("outside"));
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        fs::remove_dir_all(&all).unwrap();
+    }
 
     #[test]
     fn what_was_reached_has_one_file_for_each_game() {

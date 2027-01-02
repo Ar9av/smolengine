@@ -2,6 +2,7 @@
 //! so that the rest stays as somebody wrote it, and whoever edits the same file sees only what was meant.
 
 use crate::aim::{STEEPEST, angles, way};
+use crate::land::MOST_IN_STROKE;
 use crate::live::Files;
 use crate::picture::{Edit, camera, sizes, through};
 use crate::sim::{Shapes, Thing, World, shapes};
@@ -9,7 +10,7 @@ use crate::world::{Body, Game, View};
 use rapier3d::parry::bounding_volume::Aabb;
 use rapier3d::parry::query::{Ray, RayCast};
 use rapier3d::prelude::Vector;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -31,7 +32,16 @@ const HELP: [&str; 4] = [
     "Drag: move   Shift and drag: up, down   R: turn",
     "Enter: a value, like color #ff8800   Control and click: one more",
     "C: copy   X: delete   N: add   Tab: add what   Z: back",
-    "Right button: look   W A S D Q E: fly   F2: play",
+    "Right button: look   W A S D Q E: fly   B: brush   F2: play",
+];
+
+/// What a brush can do, by its key.
+const BRUSH: [&str; 6] = ["raise", "lower", "flatten", "smooth", "plant", "clear"];
+
+const BRUSH_HELP: [&str; 3] = [
+    "Drag: paint   1 raise  2 lower  3 flatten  4 smooth  5 plant  6 clear",
+    "[ and ]: how wide   - and =: how much   Tab: plant what   Z: back",
+    "Right button: look   W A S D Q E: fly   B: no brush   F2: play",
 ];
 
 fn blank(text: &str, from: usize) -> usize {
@@ -102,6 +112,11 @@ fn number(n: f32) -> String {
     format!("{}", (f64::from(n) * 1000.0).round() / 1000.0 + 0.0)
 }
 
+/// For what a brush does nobody needs more.
+fn tenth(n: f32) -> String {
+    number((n * 10.0).round() / 10.0)
+}
+
 fn with(text: &str, span: &Span, new: &str) -> String {
     format!("{}{new}{}", &text[..span.start], &text[span.end..])
 }
@@ -148,6 +163,25 @@ struct Drag {
     behind: Option<usize>,
 }
 
+/// A brush for the ground of hills, and for what grows there.
+struct Brush {
+    on: bool,
+    /// A place in `BRUSH`.
+    does: usize,
+    wide: f32,
+    /// How much higher or lower one stroke makes the ground.
+    much: f32,
+    /// What is being painted: places seen from the middle of the hills, and how high the ground was at the first.
+    stroke: Vec<[f32; 2]>,
+    high: f32,
+}
+
+/// A way back: game.json as it was, and for strokes their file, what has to be in it now, and what was in it.
+struct Before {
+    json: String,
+    file: Option<(String, String, String)>,
+}
+
 pub struct Editor {
     pub game: Rc<Game>,
     /// The level as it is written: no rule has run.
@@ -164,8 +198,11 @@ pub struct Editor {
     json: String,
     rules: String,
     level: usize,
-    back: Vec<String>,
-    forth: Vec<String>,
+    back: Vec<Before>,
+    forth: Vec<Before>,
+    /// Files with strokes as they are now, until somebody writes them.
+    unwritten: BTreeMap<String, String>,
+    brush: Brush,
     drag: Option<Drag>,
     /// What is added next.
     kind: usize,
@@ -207,6 +244,8 @@ impl Editor {
             level,
             back: Vec::new(),
             forth: Vec::new(),
+            unwritten: BTreeMap::new(),
+            brush: Brush { on: false, does: 0, wide: 30.0, much: 2.0, stroke: Vec::new(), high: 0.0 },
             drag: None,
             kind: 0,
             eye,
@@ -254,21 +293,36 @@ impl Editor {
             }
             None => format!("Click something in level {}", self.game.levels[self.level].0),
         };
-        let next = self.game.kinds.get(self.kind).map_or(String::new(), |k| format!("N adds: {}", k.name));
+        let kind = self.game.kinds.get(self.kind).map_or("", |k| &k.name);
+        if self.brush.on {
+            let b = &self.brush;
+            let what = match b.does {
+                0 | 1 => format!(" by {}", number(b.much)),
+                4 | 5 => format!(" {kind}"),
+                _ => String::new(),
+            };
+            let now = format!("Brush: {}{what}, {} wide", BRUSH[b.does], number(b.wide));
+            let first = if self.wrong.is_some() || !self.said.is_empty() { first } else { now };
+            let lines = std::iter::once(first).chain(BRUSH_HELP.map(str::to_string)).collect();
+            return Edit { eye: self.eye, target: self.target(), chosen: Vec::new(), dots: self.dots(), lines };
+        }
+        let next = if kind.is_empty() { String::new() } else { format!("N adds: {kind}") };
         let lines = match &self.typed {
             Some(typed) => {
                 vec![first, self.names(), "kind glow 0.5 changes all of its kind   Escape: not".into(), format!("> {typed}_")]
             }
             None => [first, next].into_iter().chain(HELP.map(str::to_string)).collect(),
         };
-        Edit { eye: self.eye, target: self.target(), chosen: self.every().into_iter().map(|i| self.nth(i)).collect(), lines }
+        let chosen = self.every().into_iter().map(|i| self.nth(i)).collect();
+        Edit { eye: self.eye, target: self.target(), chosen, dots: Vec::new(), lines }
     }
 
     /// Takes another text, if the game can be played with it.
     fn take(&mut self, json: String) -> bool {
         self.moment += 1;
         self.drag = None;
-        let made = Game::open(&json, &self.rules, &*self.files).and_then(|game| {
+        let load = |path: &str| self.unwritten.get(path).map_or_else(|| (self.files)(path), |text| Ok(text.clone().into_bytes()));
+        let made = Game::open(&json, &self.rules, &load).and_then(|game| {
             let shapes = shapes(&game);
             // By name, as there may be another one before it now.
             let name = &self.game.levels[self.level].0;
@@ -306,20 +360,64 @@ impl Editor {
     }
 
     fn change(&mut self, json: String) -> bool {
+        json != self.json && self.change_both(json, None)
+    }
+
+    /// Another game.json, and perhaps another text in a file with strokes.
+    fn change_both(&mut self, json: String, file: Option<(String, String)>) -> bool {
         if self.wrong.is_some() {
             self.undrag();
             return false;
         }
         let before = self.json.clone();
-        if json == before || !self.take(json) {
-            return false;
-        }
-        self.back.push(before);
+        let Some(file) = self.take_both(json, file) else { return false };
+        self.back.push(Before { json: before, file });
         if self.back.len() > MOST_BACK {
             self.back.remove(0);
         }
         self.forth.clear();
         true
+    }
+
+    /// Gives the way back from these texts, if the game can be played with them.
+    #[allow(clippy::type_complexity)]
+    fn take_both(&mut self, json: String, file: Option<(String, String)>) -> Option<Option<(String, String, String)>> {
+        let way = file.map(|(path, new)| {
+            let old = self.text(&path).unwrap_or_else(|| "[]\n".to_string());
+            let known = self.unwritten.insert(path.clone(), new.clone());
+            ((path, new, old), known)
+        });
+        let well = self.take(json);
+        match way {
+            Some(((path, ..), known)) if !well => {
+                // As it was before.
+                self.unwritten.remove(&path);
+                self.unwritten.extend(known.map(|known| (path, known)));
+                None
+            }
+            way => well.then_some(way.map(|w| w.0)),
+        }
+    }
+
+    /// What is in a file now.
+    fn text(&self, path: &str) -> Option<String> {
+        let disk = || (self.files)(path).ok().and_then(|b| String::from_utf8(b).ok());
+        self.unwritten.get(path).cloned().or_else(disk)
+    }
+
+    /// Whether the brush is in use. Then each change can be one of the ground.
+    pub fn brushing(&self) -> bool {
+        self.brush.on
+    }
+
+    /// Files with strokes that are not written yet.
+    pub fn unwritten(&self) -> &BTreeMap<String, String> {
+        &self.unwritten
+    }
+
+    /// Somebody wrote them.
+    pub fn written_all(&mut self) {
+        self.unwritten.clear();
     }
 
     /// Somebody else changed the files. Going back would undo that too, so there is no way back from here.
@@ -331,6 +429,7 @@ impl Editor {
             // Another thing may have its number now.
             (self.chosen, self.typed) = (None, None);
             self.more.clear();
+            self.unwritten.clear();
         }
         let well = self.take(json.to_string());
         if !well {
@@ -345,7 +444,7 @@ impl Editor {
 
     /// Whether something here is not in the file yet.
     pub fn differs(&self, file: &str) -> bool {
-        self.wrong.is_none() && self.json != file
+        self.wrong.is_none() && (self.json != file || !self.unwritten.is_empty())
     }
 
     /// Says something in the first line, until the next change.
@@ -442,6 +541,10 @@ impl Editor {
 
     pub fn point(&mut self, at: (f32, f32), size: (u32, u32)) {
         (self.pointer, self.size) = (at, size);
+        if self.brush.on {
+            self.moment += 1;
+            return self.stroke();
+        }
         let up = self.down.contains("Shift");
         let Some(i) = self.chosen.filter(|_| self.drag.is_some()) else { return };
         let ray = self.ray();
@@ -492,6 +595,15 @@ impl Editor {
 
     /// The left button of the mouse went down.
     pub fn press(&mut self) {
+        if self.brush.on {
+            self.said.clear();
+            let Some((_, [x, high, z])) = self.ground() else {
+                return self.say("The brush is for hills, and there are none here".into());
+            };
+            (self.brush.stroke, self.brush.high) = (vec![[x, z]], high);
+            self.moment += 1;
+            return;
+        }
         let all = self.under();
         let here = all.iter().position(|h| Some(h.0) == self.chosen);
         let Some(&(i, far)) = all.get(here.unwrap_or(0)) else { return self.select(None) };
@@ -525,6 +637,9 @@ impl Editor {
 
     /// It went up again. True when the text has changed, here and in all that follows.
     pub fn release(&mut self) -> bool {
+        if !self.brush.stroke.is_empty() {
+            return self.paint();
+        }
         let Some(drag) = self.drag.take() else { return false };
         if drag.down.is_some() {
             // A second click without moving means what is behind.
@@ -660,8 +775,11 @@ impl Editor {
             return false;
         }
         self.down.insert(name.to_string());
-        if self.drag.is_some() {
+        if self.drag.is_some() || !self.brush.stroke.is_empty() {
             return false;
+        }
+        if let Some(done) = self.brush.on.then(|| self.brush_key(name)).flatten() {
+            return done;
         }
         let shift = self.down.contains("Shift");
         let step = |x: f32, y: f32, z: f32| Vector::new(x, y, z) * STEP;
@@ -676,6 +794,11 @@ impl Editor {
             "C" => self.copy(),
             "X" | "Delete" | "Backspace" => self.delete(),
             "N" => self.add(),
+            "B" => {
+                self.brush.on = true;
+                self.select(None);
+                false
+            }
             "Enter" if self.chosen.is_some() => {
                 // Nobody hears these keys go up while somebody types.
                 self.down.clear();
@@ -692,6 +815,128 @@ impl Editor {
             }
             _ => false,
         }
+    }
+
+    /// The hills under the pointer, and where it is on them, seen from their middle.
+    fn ground(&self) -> Option<(&Thing, [f32; 3])> {
+        let ray = self.ray();
+        let hit = |t: &'_ Thing| {
+            let (land, pose) = (self.game.kinds[t.kind].land.as_ref()?, t.pose());
+            let (from, way) = (pose.inverse_transform_point(ray.origin), pose.inverse_transform_vector(ray.dir * REACH));
+            let p = from + way * land.cast(from, way)?;
+            Some([p.x, land.at(p.x, p.z)?, p.z])
+        };
+        self.world.things.iter().filter(|t| t.alive).find_map(|t| Some((t, hit(t)?)))
+    }
+
+    /// The pointer moved while the brush is down.
+    fn stroke(&mut self) {
+        let Some(last) = self.brush.stroke.last().copied() else { return };
+        let Some((_, [x, _, z])) = self.ground() else { return };
+        // ponytail: a very long stroke gets coarser instead of becoming two.
+        let many = self.brush.stroke.len();
+        let apart = (self.brush.wide / 6.0).max(1.0) * (1 + many / 100) as f32;
+        if many < MOST_IN_STROKE && (x - last[0]).hypot(z - last[1]) >= apart {
+            self.brush.stroke.push([x, z]);
+        }
+    }
+
+    /// Where the brush is, and what it has painted.
+    fn dots(&self) -> Vec<Vector> {
+        let Some((t, [x, _, z])) = self.ground() else { return Vec::new() };
+        let around = (0..40).map(|i| (i as f32 * std::f32::consts::TAU / 40.0).sin_cos());
+        let half = self.brush.wide / 2.0;
+        let ring = around.map(|(s, c)| [x + s * half, z + c * half]);
+        let on = |[x, z]: [f32; 2]| {
+            let high = self.game.kinds[t.kind].land.as_ref()?.at(x, z)?;
+            Some(t.pose().transform_point(Vector::new(x, high, z)))
+        };
+        ring.chain(self.brush.stroke.iter().copied()).filter_map(on).collect()
+    }
+
+    /// Writes down what was painted: one more line in a file, or in the list that game.json has.
+    fn paint(&mut self) -> bool {
+        let (does, much) = (self.brush.does, self.brush.much);
+        let stroke = std::mem::take(&mut self.brush.stroke);
+        let places: Vec<String> = stroke.iter().map(|[x, z]| format!("[{}, {}]", tenth(*x), tenth(*z))).collect();
+        let what = match does {
+            0 => format!(", \"by\": {}", number(much)),
+            1 => format!(", \"by\": {}", number(-much)),
+            2 => format!(", \"to\": {}", tenth(self.brush.high)),
+            3 => ", \"smooth\": 1".to_string(),
+            4 => String::new(),
+            _ => ", \"much\": 0".to_string(),
+        };
+        let new = format!("{{ \"through\": [{}], \"wide\": {}{what} }}", places.join(", "), number(self.brush.wide));
+        let Some((t, _)) = self.ground() else { return false };
+        let (json, level) = (&self.json, &self.game.levels[self.level].0);
+        // Of the kind of these hills, or of what grows on them.
+        let (hills, plant) = (&self.game.kinds[t.kind].name, &self.game.kinds[self.kind].name);
+        let (owner, key, name) = if does < 4 {
+            let all = member(json, &(blank(json, 0)..json.len()), "kinds");
+            (all.and_then(|all| member(json, &all, hills)), "shaped", format!("{hills}-shape"))
+        } else {
+            let grows = |t: &Span| {
+                let kind = member(json, t, "kind").and_then(|k| serde_json::from_str::<String>(&json[k]).ok());
+                member(json, t, "scatter").is_some() && kind.as_ref() == Some(plant)
+            };
+            (self.parts().1.into_iter().find(grows), "where", format!("{level}-{plant}"))
+        };
+        let Some(owner) = owner else {
+            let says = format!(
+                "No {plant} is scattered here. Add {{ \"kind\": \"{plant}\", \"scatter\": 500 }} to {level}, or choose with Tab"
+            );
+            self.say(says);
+            return false;
+        };
+        let add = |text: &str, list: &Span| {
+            let all = parts(text, list).into_iter().map(|p| p.2).collect::<Vec<_>>();
+            if all.is_empty() {
+                with(text, list, &format!("[\n{new}\n]"))
+            } else {
+                insert(text, &(list.clone(), all), None, &new)
+            }
+        };
+        let (json, file) = match member(json, &owner, key) {
+            Some(list) if json[list.clone()].starts_with('[') => (add(json, &list), None),
+            Some(path) => {
+                let path: String = serde_json::from_str(&json[path]).unwrap_or_default();
+                let Some(text) = self.text(&path).filter(|_| path.ends_with(".json")) else {
+                    self.say(format!("{path} is a picture, and the brush needs a list: \"{key}\": \"levels/{name}.json\""));
+                    return false;
+                };
+                (json.clone(), Some((path, add(&text, &(blank(&text, 0)..text.trim_end().len())))))
+            }
+            None => {
+                let name: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+                // One that is not there yet, or that is empty since somebody went back.
+                let free = |path: &String| self.text(path).is_none_or(|t| t.trim() == "[]");
+                let mut paths =
+                    (1..).map(|n| format!("levels/{name}{}.json", if n == 1 { String::new() } else { n.to_string() }));
+                let path = paths.find(free).unwrap_or_default();
+                let value = serde_json::Value::from(path.as_str()).to_string();
+                (put(json, &owner, key, &value), Some((path, format!("[\n{new}\n]\n"))))
+            }
+        };
+        self.change_both(json, file)
+    }
+
+    /// A key while the brush is in use. None: it means the same as without.
+    fn brush_key(&mut self, name: &str) -> Option<bool> {
+        let b = &mut self.brush;
+        match name {
+            "B" | "Escape" => b.on = false,
+            "1" | "2" | "3" | "4" | "5" | "6" => b.does = name.parse::<usize>().unwrap_or(1) - 1,
+            "BracketLeft" => b.wide = (b.wide / 1.25).max(4.0).round(),
+            "BracketRight" => b.wide = (b.wide * 1.25).min(1000.0).ceil(),
+            "Minus" => b.much = (b.much / 2.0).max(0.125),
+            "Equal" => b.much = (b.much * 2.0).min(256.0),
+            "Z" | "Tab" => return None,
+            _ => return Some(false),
+        }
+        self.said.clear();
+        self.moment += 1;
+        Some(false)
     }
 
     fn nudge(&mut self, by: Vector) -> bool {
@@ -772,12 +1017,18 @@ impl Editor {
             return false;
         }
         let from = if forward { &mut self.forth } else { &mut self.back };
-        let Some(json) = from.pop() else { return false };
-        let now = self.json.clone();
-        if !self.take(json) {
+        let Some(Before { json, file }) = from.pop() else { return false };
+        if let Some((path, ..)) = file.as_ref().filter(|(path, now, _)| self.text(path).as_ref() != Some(now)) {
+            // Going back would undo that too.
+            let says = format!("Another program changed {path}, so there is no way back from here");
+            self.back.clear();
+            self.forth.clear();
+            self.say(says);
             return false;
         }
-        if forward { &mut self.back } else { &mut self.forth }.push(now);
+        let now = self.json.clone();
+        let Some(file) = self.take_both(json, file.map(|(path, _, old)| (path, old))) else { return false };
+        if forward { &mut self.back } else { &mut self.forth }.push(Before { json: now, file });
         true
     }
 }
@@ -1145,6 +1396,104 @@ mod tests {
     }
 
     /// Another program puts things, levels and kinds before those that are here, and cloth is turned as it is written.
+    /// Strokes go into files of their own, one line for each, and back out of them.
+    #[test]
+    fn a_brush_shapes_hills_and_paints_what_grows() {
+        let json = r#"{ "smolengine": 1, "name": "T", "kinds": { "land": { "shape": "hills 300 8 300 4", "body": "fixed" },
+            "tree": { "shape": "cylinder .2 3", "body": "fixed" } },
+            "levels": { "my level": [{ "kind": "land", "at": [0, 2, 0] }, { "kind": "tree", "scatter": 400, "apart": 3 }] } }"#;
+        let disk: Rc<std::cell::RefCell<BTreeMap<String, String>>> = Rc::default();
+        let read = disk.clone();
+        let files: Files = Rc::new(move |p| read.borrow().get(p).map(|t| t.clone().into_bytes()).ok_or("none".into()));
+        let mut e = Editor::new(json, "", 0, files).unwrap();
+        (e.eye, e.look) = (Vector::new(0.0, 90.0, 60.0), [180.0, -60.0]);
+        let middle = (480.0, 270.0);
+        e.point(middle, SIZE);
+        let high = |e: &Editor| e.ground().unwrap().1[1];
+        let trees =
+            |e: &Editor| e.game.levels[0].1.iter().filter(|p| p.scattered).map(|p| [p.at[0], p.at[2]]).collect::<Vec<_>>();
+        let drag = |e: &mut Editor| {
+            e.point(middle, SIZE);
+            e.press();
+            e.point((560.0, 270.0), SIZE);
+            e.point(middle, SIZE);
+            assert!(!e.view().dots.is_empty() && e.view().chosen.is_empty());
+            e.release()
+        };
+        let (flat, all) = (high(&e), trees(&e));
+        e.key("B", true);
+        e.key("Equal", true);
+        assert!(drag(&mut e), "{}", e.view().lines[0]);
+        assert!(
+            (high(&e) - flat).abs() > 1.0 && e.json().contains(r#""body": "fixed", "shaped": "levels/land-shape.json" }"#),
+            "{}",
+            e.json()
+        );
+        let save = |e: &mut Editor| {
+            disk.borrow_mut().extend(e.unwritten().clone());
+            e.written_all();
+        };
+        save(&mut e);
+        let once = high(&e);
+        assert!(drag(&mut e));
+        save(&mut e);
+        let text = disk.borrow()["levels/land-shape.json"].clone();
+        assert!(
+            text.lines().count() == 4 && text.matches("\"by\": 4, ").count() == 0 && text.matches("\"by\": 4 }").count() == 2,
+            "{text}"
+        );
+        assert!(high(&e) > once + 1.0);
+        // Back over both, and forward again.
+        assert!(e.key("Z", true) && high(&e) == once);
+        save(&mut e);
+        assert!(e.key("Z", true) && high(&e) == flat && e.json() == json);
+        save(&mut e);
+        assert!(!e.key("Z", true) && disk.borrow()["levels/land-shape.json"] == "[]\n");
+        e.key("Shift", true);
+        assert!(e.key("Z", true) && high(&e) == once);
+        e.key("Shift", false);
+        save(&mut e);
+        // Smoother, and level: each changes the ground.
+        for does in ["2", "3", "4"] {
+            e.key(does, true);
+            assert!(drag(&mut e), "{does}: {}", e.view().lines[0]);
+            save(&mut e);
+        }
+        // What another program wrote is not undone.
+        disk.borrow_mut().insert("levels/land-shape.json".into(), "[ ]".into());
+        assert!(!e.key("Z", true) && e.view().lines[0].contains("Another program changed levels/land-shape.json"));
+        // Plants: only those under the brush are left, where they were.
+        e.key("5", true);
+        assert!(!drag(&mut e) && e.view().lines[0].contains("No land is scattered here"), "{}", e.view().lines[0]);
+        e.key("Tab", true);
+        assert!(drag(&mut e), "{}", e.view().lines[0]);
+        save(&mut e);
+        assert!(
+            disk.borrow().contains_key("levels/my-level-tree.json")
+                && e.json().contains(r#""where": "levels/my-level-tree.json""#)
+        );
+        let some = trees(&e);
+        assert!(
+            !some.is_empty() && some.len() < all.len() / 4 && some.iter().all(|t| all.contains(t)),
+            "{} {}",
+            some.len(),
+            all.len()
+        );
+        e.key("6", true);
+        assert!(drag(&mut e), "{}", e.view().lines[0]);
+        assert!(trees(&e).len() <= some.len() / 2, "{} of {}", trees(&e).len(), some.len());
+        // Strokes in game.json stay there, and a picture is left alone.
+        let inside = json.replace(
+            r#""body": "fixed" },
+"#,
+            r#""body": "fixed", "shaped": [] },
+"#,
+        );
+        assert!(inside != json && e.changed(&inside, ""));
+        e.key("1", true);
+        assert!(drag(&mut e) && e.unwritten().is_empty() && e.json().contains("\"shaped\": [\n{ \"through\""), "{}", e.json());
+    }
+
     #[test]
     fn what_was_meant_is_found_by_name() {
         let json = r#"{ "smolengine": 1, "name": "T", "first": "a", "kinds": { "flag": { "shape": "cloth 2 2", "body": "soft" } },

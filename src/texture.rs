@@ -131,6 +131,8 @@ pub struct Grey {
     values: Vec<u16>,
     /// Whether it has 16 bits for each pixel. With 8, hills have steps.
     pub fine: bool,
+    /// Whether strokes made it. Then what grows at one place does not depend on what was painted elsewhere.
+    pub painted: bool,
 }
 
 impl Grey {
@@ -141,7 +143,12 @@ impl Grey {
             _ => Some(if raw.bytes == 2 { u16::from_be_bytes([p[0], p[1]]) } else { u16::from(p[0]) * 257 }),
         };
         let values: Option<Vec<u16>> = raw.data.chunks(raw.step).map(value).collect();
-        Ok(Self { wide: raw.wide, high: raw.high, values: values.ok_or(BROKEN)?, fine: raw.bytes == 2 })
+        Ok(Self { wide: raw.wide, high: raw.high, values: values.ok_or(BROKEN)?, fine: raw.bytes == 2, painted: false })
+    }
+
+    /// What a brush painted, row by row.
+    pub fn painted([wide, high]: [usize; 2], values: Vec<u16>) -> Self {
+        Self { wide, high, values, fine: true, painted: true }
     }
 
     /// From 0 to 1, for a place on ground of this size, seen from its middle. The picture covers all of it, with its upper side at

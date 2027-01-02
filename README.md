@@ -31,7 +31,7 @@ cargo run --release -- run games/last-light
 
 `--film` saves six moments of the play as one picture. `run` opens a window: A and D walk, Space jumps, P pauses, M turns the sound off, F1 shows names, F3 shows where the time goes, F5 starts again. F4 stops the time and then lets one tick pass each time, with the keys that are down and the pointer where it is; it shows the values of the game and of the thing under the pointer, and F6 goes on. What a game [keeps](guide/move.md) is there again the next time; `--fresh` forgets it. Save a file of the game and the window takes it over; a mistake is shown over the game until you repair it.
 
-**F2 changes the level with the mouse.** Drag things, turn, copy and delete them, add new ones, choose several, type a new value such as `color #ff8800` or `kind glow 0.5`, go back, and press F2 again to play it. Each change goes into `game.json` at once, so an agent can work on the same file: whoever writes first counts, and the window takes over what the other one wrote. Trees and stones that `scatter` put on hills cannot be moved one by one.
+**F2 changes the level with the mouse.** Drag things, turn, copy and delete them, add new ones, choose several, type a new value such as `color #ff8800` or `kind glow 0.5`, go back, and press F2 again to play it. B is a brush that raises, flattens and smooths hills and paints where trees grow. Each change goes into `game.json` at once, so an agent can work on the same file: whoever writes first counts, and the window takes over what the other one wrote. Trees and stones that `scatter` put on hills cannot be moved one by one.
 
 Give the program to an agent as MCP tools:
 

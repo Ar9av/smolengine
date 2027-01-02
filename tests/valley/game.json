@@ -5,7 +5,7 @@
   "look": { "view": "behind", "camera": [0, 4, 12], "follow": "walker", "style": "real", "fog": 260, "sun": [-3, 2, 1] },
   "budget": { "triangles": 600000 },
   "kinds": {
-    "land": { "shape": "hills 1200 14 1200 5", "color": "#6a7d4a", "body": "fixed" },
+    "land": { "shape": "hills 1200 14 1200 5", "color": "#6a7d4a", "body": "fixed", "shaped": "levels/ground.json" },
     "walker": { "shape": "capsule .4 1", "color": "#d84030", "body": "character" },
     "house": { "shape": "box 6 4 5", "color": "#cfc0a4", "body": "fixed", "parts": [
       { "shape": "box 6 4 5", "pattern": "grain" }, { "shape": "roof 7 2.4 6", "at": [0, 3.2, 0], "color": "#8a4434", "pattern": "shingles" }] },
@@ -17,6 +17,7 @@
   "levels": { "valley": [
     { "kind": "land", "at": [0, 0, 0] },
     { "kind": "walker", "at": [0, 0], "turn": 90 },
+    { "kind": "pine", "scatter": 3000, "apart": 6, "where": "levels/woods.json" },
     { "file": "levels/village.json", "at": [150, 0], "near": 110 },
     { "file": "levels/village.json", "at": [-300, 60], "turn": 90, "near": 110 }
   ] },

@@ -127,6 +127,8 @@ pub struct Edit {
     pub target: Vec3,
     /// Which things have a frame.
     pub chosen: Vec<usize>,
+    /// Places with a dot: where a brush is.
+    pub dots: Vec<Vec3>,
     /// At the bottom, from top to bottom.
     pub lines: Vec<String>,
 }
@@ -1496,6 +1498,11 @@ fn over(game: &Game, w: &World, target: Vec3, view: Mat4, size: (u32, u32), extr
     if let Some(edit) = &extra.edit {
         let some = edit.chosen.iter().filter_map(|i| w.things.get(*i)).filter(|_| !extra.labels);
         labels(game, some.collect(), target, view, (wide, high), &mut flat);
+        for p in edit.dots.iter().map(|p| view * p.extend(1.0)).filter(|p| p.w > 0.05) {
+            let (x, y) = ((p.x / p.w * 0.5 + 0.5) * wide, (0.5 - p.y / p.w * 0.5) * high);
+            flat.rect(x - 2.0 * d, y - 2.0 * d, 4.0 * d, 4.0 * d, [0.0, 0.0, 0.0, 0.4]);
+            flat.rect(x - d, y - d, 2.0 * d, 2.0 * d, [1.0, 0.85, 0.2, 1.0]);
+        }
         let lines: Vec<String> = edit.lines.iter().flat_map(|l| flat.wrap(l, wide - 2.0 * edge)).collect();
         for (i, line) in lines.iter().rev().enumerate() {
             flat.plate(edge, high - edge - 7.0 * d - i as f32 * (HIGH + 1.0) * d, line, WHITE);

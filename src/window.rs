@@ -31,8 +31,8 @@ pub type Load = Box<dyn Fn() -> Result<Texts, Vec<String>>>;
 
 pub type Keep = Box<dyn Fn(&str, bool)>;
 
-/// Writes game.json.
-pub type Write = Box<dyn Fn(&str) -> Result<(), String>>;
+/// Writes a file of the game: its name, and what is in it.
+pub type Write = Box<dyn Fn(&str, &str) -> Result<(), String>>;
 
 /// Opens the game in a window and returns when it is closed. With `load`, it takes over changed files.
 /// `keep` is given what the player has reached, whenever that changes, and the keys of their own, with a yes. With `write`, F2 lets one change the level.
@@ -269,6 +269,8 @@ impl App {
     /// After a change in the editor: writes it, unless somebody else has changed the file since. Then that counts.
     fn changed(&mut self, yes: bool) {
         let (true, Some(editor), Some(load), Some(write)) = (yes, &mut self.editor, &self.load, &self.write) else { return };
+        // The ground may have another form then.
+        let ground = editor.brushing() || !editor.unwritten().is_empty();
         match load() {
             Ok(now) if now.0 != self.files.0 => {
                 self.take_in(now);
@@ -280,14 +282,22 @@ impl App {
                 }
                 return;
             }
-            Ok(_) => match write(editor.json()) {
-                Ok(()) => self.files.0 = editor.json().to_string(),
-                Err(e) => editor.say(format!("cannot write game.json: {e}")),
-            },
+            Ok(_) => {
+                // First those that game.json may name now.
+                let one = |name: &str, text: &str| write(name, text).map_err(|e| format!("cannot write {name}: {e}"));
+                let done = editor.unwritten().iter().try_for_each(|(name, text)| one(name, text));
+                match done.and_then(|()| one("game.json", editor.json())) {
+                    Ok(()) => {
+                        self.files.0 = editor.json().to_string();
+                        editor.written_all();
+                    }
+                    Err(e) => editor.say(e),
+                }
+            }
             Err(e) => editor.say(format!("nothing was written: {}", e.join(" "))),
         }
         if let Some(s) = &mut self.screen {
-            s.renderer.moved();
+            if ground { s.renderer.load(&editor.game) } else { s.renderer.moved() }
         }
     }
 
@@ -653,7 +663,7 @@ mod tests {
             let text = read.borrow().clone();
             if text.is_empty() { Err(vec!["it is gone".into()]) } else { Ok((text, String::new(), String::new())) }
         });
-        let write: Write = Box::new(move |new| {
+        let write: Write = Box::new(move |_, new| {
             written.borrow_mut().replace_range(.., new);
             Ok(())
         });
@@ -744,7 +754,7 @@ mod tests {
         disk.borrow_mut().clear();
         assert!(press(&mut app, "N").contains("it is gone") && disk.borrow().is_empty());
         disk.borrow_mut().clone_from(&other);
-        app.write = Some(Box::new(|_| Err("the disk is full".into())));
+        app.write = Some(Box::new(|_, _| Err("the disk is full".into())));
         assert!(press(&mut app, "N").contains("the disk is full") && app.files.0 == other);
         // Leaving tells once more, and the second time the change is gone.
         app.toggle_editor();

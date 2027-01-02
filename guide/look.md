@@ -160,7 +160,7 @@ Rules cannot change a pattern. When ice breaks, put another kind in its place: `
 ```
 
 - What a layer is: `color`, `pattern` (not `leaves`) or `texture`, `rough`, `metal`, `glow`. Without more it covers everything.
-- Where it is: `steep` `[from, to]` in degrees (0 faces up, 90 is a wall, 180 a ceiling), `high` `[from, to]` in the height of the world, `spots` `[size, part]` (how large they are, and how much of everything they cover, 0 to 1), and on hills `where`, a grey picture of all of them as for `scatter`. Where there are several, all must be true. `soft` is over how many units `high` fades, 1 if you leave it out. Edges are ragged by themselves.
+- Where it is: `steep` `[from, to]` in degrees (0 faces up, 90 is a wall, 180 a ceiling), `high` `[from, to]` in the height of the world, `spots` `[size, part]` (how large they are, and how much of everything they cover, 0 to 1), and on hills `where`, a grey picture of all of them or strokes of a brush, as for `scatter`. Where there are several, all must be true. `soft` is over how many units `high` fades, 1 if you leave it out. Edges are ragged by themselves.
 - `moves` `[x, z]` is how far it drifts in a second: sand over a street, lava.
 - Up to 4 on one surface and 16 in a game; the same list on many kinds counts once. They cost time only where they are seen.
 - `grass` does not grow where a layer covers the ground. Nothing else changes: rules do not know layers.

@@ -18,6 +18,9 @@ pub const WIDEST: f32 = 40960.0;
 pub const STORED: f32 = 4096.0;
 /// The cells on a side of those are a multiple of this, so that the widest squares end where the hills do.
 const COARSE: usize = 2048;
+/// Strokes change up to so many squares of `SQUARE` cells on those, and reach so far up and down. Each square has 4 KB.
+const MOST_RAISED: usize = 8192;
+const HIGHEST: f32 = 1000.0;
 /// How many squares of `SQUARE` cells remember their heights. Each has 4 KB.
 const KNOWN: usize = 4096;
 /// There are so many cells on each side in each map of the ground around the eye, see `Clip`.
@@ -66,6 +69,82 @@ pub struct Line {
     pub high: f32,
 }
 
+/// What one stroke of a brush does to the ground.
+#[derive(Clone, Copy, Debug)]
+pub enum Does {
+    /// It is so much higher, or lower.
+    By(f32),
+    /// It is so high, seen from the middle of the hills.
+    To(f32),
+    /// Its bumps go, as far as from 0 to 1 says.
+    Smooth(f32),
+    /// Not the ground: so much of what grows is there, from 0 to 1.
+    Much(f32),
+}
+
+/// A stroke of a brush over hills, as it is written.
+#[derive(Clone, Debug)]
+pub struct Stroke {
+    /// x and z of each place, seen from the middle of the hills. One is enough.
+    pub through: Vec<[f32; 2]>,
+    pub wide: f32,
+    pub does: Does,
+}
+
+pub const MOST_STROKES: usize = 5000;
+pub const MOST_IN_STROKE: usize = 200;
+/// How much work the strokes of a game can be: one for each corner that is looked at, and more for each that changes.
+pub const MOST_WORK: usize = 64_000_000;
+
+impl Stroke {
+    /// The corners that it reaches, on ground of this size with so many cells: for each how far it is from the middle of the
+    /// stroke, from 0 to 1. None: that is more work than what is `left`.
+    fn near(&self, size: [f32; 2], cells: [usize; 2], left: &mut usize) -> Option<HashMap<u32, f32>> {
+        let (half, mut out) = (self.wide / 2.0, HashMap::new());
+        for i in 0..self.through.len().max(2) - 1 {
+            let a = self.through[i];
+            let b = self.through.get(i + 1).copied().unwrap_or(a);
+            let [x, z] = [0, 1].map(|n| {
+                let cell = |p: f32| (p / size[n] + 0.5) * cells[n] as f32;
+                let most = cells[n] as f32 + 1.0;
+                let (from, to) = (cell(a[n].min(b[n]) - half).ceil(), cell(a[n].max(b[n]) + half).floor() + 1.0);
+                from.clamp(0.0, most) as usize..to.clamp(0.0, most) as usize
+            });
+            *left = left.checked_sub(x.len() * z.len())?;
+            let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+            for (r, c) in z.flat_map(|r| x.clone().map(move |c| (r, c))) {
+                let [u, v] = [(c, 0), (r, 1)].map(|(i, n)| (i as f32 / cells[n] as f32 - 0.5) * size[n] - a[n]);
+                let t = ((u * dx + v * dz) / (dx * dx + dz * dz).max(1e-6)).clamp(0.0, 1.0);
+                let (u, v) = (u - dx * t, v - dz * t);
+                let far = (u * u + v * v).sqrt() / half;
+                if far < 1.0 {
+                    let known = out.entry((r * (cells[0] + 1) + c) as u32).or_insert(far);
+                    *known = known.min(far);
+                }
+            }
+        }
+        *left = left.checked_sub(out.len() * if matches!(self.does, Does::Smooth(_)) { 28 } else { 7 })?;
+        Some(out)
+    }
+}
+
+/// Where something grows on hills of this size, as strokes say it: nowhere else, or everywhere else if the first one takes away.
+pub fn painted(size: [f32; 2], all: &[Stroke], left: &mut usize) -> Result<Grey, String> {
+    let cells = size.map(|n| ((n / 2.0).ceil() as usize).clamp(16, COARSE));
+    let base = all.first().is_some_and(|s| matches!(s.does, Does::Much(0.0)));
+    let mut values = vec![u16::from(base) * u16::MAX; (cells[0] + 1) * (cells[1] + 1)];
+    for s in all {
+        let Does::Much(much) = s.does else { continue };
+        for (i, far) in s.near(size, cells, left).ok_or(TOO_MUCH)? {
+            let v = &mut values[i as usize];
+            *v = (f32::from(*v) + (much * 65535.0 - f32::from(*v)) * soft(2.0 - 2.0 * far)) as u16;
+        }
+    }
+    Ok(Grey::painted([cells[0] + 1, cells[1] + 1], values))
+}
+
+const TOO_MUCH: &str = "so many wide strokes are too much work: make them narrower or shorter, or draw a picture instead";
+
 /// Lines on hills, cut into short pieces.
 #[derive(Debug, Default)]
 struct Lines {
@@ -106,6 +185,9 @@ struct Far {
     from: Option<Arc<Grey>>,
     /// The height of each level place.
     to: Vec<f32>,
+    /// How much strokes raised each corner, by square of `SQUARE` cells, and the most of it.
+    raised: HashMap<[usize; 2], Box<[f32]>>,
+    most: f32,
     /// Some heights that were asked for, by square. It only saves time.
     known: Mutex<HashMap<[usize; 2], Box<[f32]>>>,
 }
@@ -362,7 +444,7 @@ impl Land {
         // High hills are wide ones, or nobody could walk up.
         let wide = (size[1] * 4.0).clamp(12.0, (n[0].max(n[2]) / 2.0).max(12.0));
         if !stored {
-            let far = Far { seed, apart: wide, from, to: Vec::new(), known: Mutex::default() };
+            let far = Far { seed, apart: wide, from, to: Vec::new(), raised: HashMap::new(), most: 0.0, known: Mutex::default() };
             let mut land = Self {
                 size,
                 cells,
@@ -413,6 +495,102 @@ impl Land {
         }
         land.bounds = land.bounds();
         land
+    }
+
+    /// Raises, lowers, flattens and smooths the ground as strokes say it, one after the other. Before `lay`.
+    pub fn brush(&mut self, all: &[Stroke], left: &mut usize) -> Result<(), String> {
+        let (size, cells, row) = ([self.size[0], self.size[2]], self.cells, self.cells[0] + 1);
+        let cell = self.cell()[0].max(self.cell()[1]);
+        // The ground of wide hills is worked out once for each square that a stroke comes to.
+        let mut squares: HashMap<[usize; 2], Box<[f32]>> = HashMap::new();
+        for s in all {
+            let near = s.near(size, cells, left).ok_or(TOO_MUCH)?;
+            // Wide bumps go first, and what is left of them with the small ones.
+            let mut reach = match s.does {
+                Does::Smooth(_) => ((s.wide / 8.0 / cell) as usize).clamp(1, 8),
+                _ => 1,
+            };
+            loop {
+                let mut at = |c: usize, r: usize| {
+                    if self.far.is_none() {
+                        return self.heights[r * row + c];
+                    }
+                    let place = |i: usize, n: usize| (i as f32 / cells[n] as f32 - 0.5) * size[n];
+                    let new = |x: usize, z: usize| {
+                        let all = (0..SQUARE * SQUARE).map(|i| (x * SQUARE + i % SQUARE, z * SQUARE + i / SQUARE));
+                        all.map(|(c, r)| self.bare(place(c, 0), place(r, 1))).collect()
+                    };
+                    let (x, z) = (c / SQUARE, r / SQUARE);
+                    squares.entry([x, z]).or_insert_with(|| new(x, z))[r % SQUARE * SQUARE + c % SQUARE]
+                };
+                let mut new = Vec::with_capacity(near.len());
+                for (i, far) in &near {
+                    let (c, r) = (*i as usize % row, *i as usize / row);
+                    let h = at(c, r);
+                    let to = match s.does {
+                        Does::By(by) => h + by * soft(1.0 - far),
+                        // The middle of the stroke is quite level.
+                        Does::To(to) => h + (to - h) * soft(2.0 - 2.0 * far),
+                        Does::Smooth(much) => {
+                            let (x, z) = (
+                                [c.saturating_sub(reach), c, (c + reach).min(cells[0])],
+                                [r.saturating_sub(reach), r, (r + reach).min(cells[1])],
+                            );
+                            let sum: f32 = z.iter().map(|r| x.iter().map(|c| at(*c, *r)).sum::<f32>()).sum();
+                            h + (sum / 9.0 - h) * much * soft(2.0 - 2.0 * far)
+                        }
+                        Does::Much(_) => h,
+                    };
+                    new.push((c, r, to.clamp(-HIGHEST, HIGHEST)));
+                }
+                if squares.len() > MOST_RAISED {
+                    return Err(TOO_MUCH.into());
+                }
+                for (c, r, to) in new {
+                    match squares.get_mut(&[c / SQUARE, r / SQUARE]) {
+                        Some(all) => all[r % SQUARE * SQUARE + c % SQUARE] = to,
+                        None => self.heights[r * row + c] = to,
+                    }
+                }
+                if reach == 1 {
+                    break;
+                }
+                reach /= 2;
+            }
+        }
+        if self.far.is_none() {
+            self.bounds = self.bounds();
+            return Ok(());
+        }
+        // Only how much was added, so that it can lie between the corners too.
+        let mut most = 0.0_f32;
+        for ([x, z], all) in &mut squares {
+            for (i, h) in all.iter_mut().enumerate() {
+                let place = |i: usize, n: usize| (i as f32 / cells[n] as f32 - 0.5) * size[n];
+                *h -= self.bare(place(x * SQUARE + i % SQUARE, 0), place(z * SQUARE + i / SQUARE, 1));
+                most = most.max(h.abs());
+            }
+        }
+        if let Some(far) = &mut self.far {
+            (far.raised, far.most, far.known) = (squares, most, Mutex::default());
+        }
+        Ok(())
+    }
+
+    /// How much strokes raised wide hills at a place.
+    fn raised(&self, far: &Far, x: f32, z: f32) -> f32 {
+        if far.raised.is_empty() {
+            return 0.0;
+        }
+        let [(c, u), (r, v)] = [(x, 0), (z, 1)].map(|(p, n)| {
+            let at = ((p / self.size[n * 2] + 0.5) * self.cells[n] as f32).clamp(0.0, self.cells[n] as f32);
+            (at as usize, at - at.floor())
+        });
+        let h = |c: usize, r: usize| {
+            far.raised.get(&[c / SQUARE, r / SQUARE]).map_or(0.0, |all| all[r % SQUARE * SQUARE + c % SQUARE])
+        };
+        let (near, next) = (h(c, r) + (h(c + 1, r) - h(c, r)) * u, h(c, r + 1) + (h(c + 1, r + 1) - h(c, r + 1)) * u);
+        near + (next - near) * v
     }
 
     /// Lays roads, rivers and ridges on the hills, or says why that is too much.
@@ -587,7 +765,8 @@ impl Land {
             |g| g.over(self.size, x, z),
         );
         let h = (part - 0.5) * self.size[1];
-        self.level.iter().zip(&far.to).fold(h, |h, (f, to)| h + (to - h) * level(x - f[0], z - f[1], f[2]))
+        let h = self.level.iter().zip(&far.to).fold(h, |h, (f, to)| h + (to - h) * level(x - f[0], z - f[1], f[2]));
+        h + self.raised(far, x, z)
     }
 
     /// Reads corners that are at most one further than this one. Those of wide hills are remembered, with others around them.
@@ -653,7 +832,7 @@ impl Land {
         if at[0] * side >= self.cells[0] || at[1] * side >= self.cells[1] {
             return;
         }
-        let high = self.size[1] / 2.0 + self.lines.more;
+        let high = self.size[1] / 2.0 + self.lines.more + self.far.as_ref().map_or(0.0, |f| f.most);
         let [low, high] = self.bounds.get(twice).map_or([-high, high], |(wide, all)| all[at[1] * wide + at[0]]);
         let place = |cell: usize, a: usize| (cell.min(self.cells[a]) as f32 / self.cells[a] as f32 - 0.5) * self.size[a * 2];
         let [x, z] = [0, 1].map(|a| [place(at[a] * side, a), place((at[a] + 1) * side, a)]);
