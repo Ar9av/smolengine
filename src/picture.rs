@@ -762,7 +762,8 @@ impl Picture {
         globals.valley[3] = f32::from(u8::from(shapes.mirrors));
         if let Some(bounce) = &shapes.bounce {
             globals.points[3] = bounce.mirrors.len() as f32;
-            globals.mirrors.iter_mut().zip(&bounce.mirrors).for_each(|(to, m)| *to = (m.at - middle).extend(1.0).to_array());
+            globals.mirrors.iter_mut().zip(&bounce.mirrors).for_each(|(to, m)| *to = (m.at - middle).extend(0.0).to_array());
+            globals.mirrors[0][3] = f32::from(u8::from(!bounce.on.is_empty()));
         }
         if let Some([r, g, b]) = water {
             let day = w.show.scene(game, 1, now).into_iter().fold(0.0, f32::max);

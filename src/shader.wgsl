@@ -23,7 +23,7 @@ struct Globals {
   film: vec4f,        // exposure, contrast, saturation, and 1 by how far away it is sharp, 0 for everywhere
   tint: vec4f,
   shift: vec4f,       // x and z: where the place is that everything here is counted from; y and w: how wide and deep wide hills are
-  mirrors: array<vec4f, 8>, // from where mirrors see `rooms`
+  mirrors: array<vec4f, 8>, // from where mirrors see `rooms`; w of the first: whether lamps are in `bounces`
   layers: array<Layer, 16>,
   lights: array<Light, 200>,
 }
@@ -385,7 +385,7 @@ fn sunlit_far(world: vec3f, normal: vec3f) -> f32 {
   return mix(sum / 144.0, 1.0, end);
 }
 
-fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
+fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f, many: i32) -> f32 {
   // Moving along the surface's normal keeps a surface from shading itself.
   let p = g.sun_view * vec4f(world + normal * g.sun.w * 3.0, 1.0);
   let edge = smoothstep(0.9, 1.0, max(abs(p.x), abs(p.y)));
@@ -398,7 +398,6 @@ fn sunlit(world: vec3f, normal: vec3f, pixel: vec2f) -> f32 {
   var sum = 0.0;
   let first = scatter(pixel) * 2.0 * PI;
   var way = vec2f(cos(first), sin(first));
-  let many = select(8, 12, g.look.x > 0.5);
   for (var i = 0; i < many; i++) {
     let spot = way * sqrt((f32(i) + 0.5) / f32(many)) * 2.2;
     sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + spot * texel, p.z - bias);
@@ -451,6 +450,18 @@ fn shine(n: vec3f, v: vec3f, l: vec3f, color: vec3f, metal: f32, rough: f32) -> 
 }
 
 fn chance(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(12.99, 78.23))) * 43758.5); }
+
+// What `cloud` gives in x, and how fast it grows each way.
+fn sloped(p: vec2f) -> vec3f {
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let i = floor(p);
+  let a = chance(i);
+  let b = chance(i + vec2f(1.0, 0.0)) - a;
+  let c = chance(i + vec2f(0.0, 1.0)) - a;
+  let d = chance(i + vec2f(1.0, 1.0)) - a - b - c;
+  return vec3f(a + b * u.x + c * u.y + d * u.x * u.y, 6.0 * f * (1.0 - f) * (vec2f(b, c) + d * u.yx));
+}
 
 // Smooth random values, one for each unit.
 fn cloud(p: vec2f) -> f32 {
@@ -637,21 +648,42 @@ fn block(uv: vec2f, size: vec2f, shift: f32) -> Block {
 
 // How much rougher than the rest of it a pattern is here.
 var<private> dull: f32;
+// The part of its height that is steep, at joints, cracks and waves, in z; and how much higher that is at the next pixel to the right and
+// below. The graphics card itself only knows this for two by two pixels, and joints would get dotted edges from that.
+var<private> steep: vec3f;
+
+// How much higher `smoothstep(low, high, v)` is at the next pixels, if v grows by `by`.
+fn rising(low: f32, high: f32, v: f32, by: vec2f) -> vec2f {
+  return smoothstep(vec2f(low), vec2f(high), v + by) - smoothstep(low, high, v);
+}
+
+// The same for the joint around a block, which is the nearer one of two.
+fn joined(b: Block, uv: vec2f, low: f32, high: vec2f) -> vec2f {
+  let by = -sign(b.at);
+  let x = rising(low, high.x, b.edge.x, by.x * vec2f(dpdx(uv.x), dpdy(uv.x)));
+  let y = rising(low, high.y, b.edge.y, by.y * vec2f(dpdx(uv.y), dpdy(uv.y)));
+  return select(y, x, smoothstep(low, high.x, b.edge.x) < smoothstep(low, high.y, b.edge.y));
+}
 
 // In the style `real`, blocks were laid by hand: each leans its own way and is as smooth as it is, its edges are worn pale, and dirt
-// lies in the joints. How much brighter and higher that makes it. `joint` is 0 in a joint and 1 on a block.
-fn laid(b: Block, uv: vec2f, joint: f32, blur: vec2f, lean: vec2f, worn: f32) -> vec2f {
+// lies in the joints. How much brighter and higher that makes it. `joint` is 0 in a joint and 1 on a block, `by` is how much it grows
+// to the next pixels, and `high` how much higher than the joint a block is.
+fn laid(b: Block, uv: vec2f, joint: f32, by: vec2f, high: f32, blur: vec2f, lean: vec2f, worn: f32) -> vec2f {
   if (g.look.x < 0.5) { return vec2f(1.0, 0.0); }
   // It goes earlier than the joints, or it would flicker.
   let fine = 1.0 - smoothstep(0.01, 0.07, max(blur.x, blur.y));
   let way = vec2f(chance(b.id + 3.0), chance(b.id + 11.0)) - 0.5;
   let near = 1.0 - smoothstep(0.0, worn * (0.4 + 1.2 * cloud(uv * 9.0)), min(b.edge.x, b.edge.y));
   dull = (0.4 * (1.0 - joint) + 0.24 * way.x) * fine;
+  let tilt = dot(way, b.at * lean) * fine + high;
+  let turn = way * lean * fine;
+  steep = vec3f(by * tilt + joint * vec2f(dot(turn, dpdx(uv)), dot(turn, dpdy(uv))), joint * tilt);
   return vec2f(1.0 + (0.3 * near * joint - 0.2 * (1.0 - joint)) * fine, joint * (dot(way, b.at * lean) - near * near * worn * 0.16) * fine);
 }
 
-// How far it is to the nearest crack. Cracks run between cells of all sizes and are bent, so none is straight.
-fn crack(uv: vec2f) -> f32 {
+// How far it is to the nearest crack, and how much further from the next pixels. Cracks run between cells of all sizes and are bent,
+// so none is straight.
+fn crack(uv: vec2f) -> vec3f {
   let p = uv + 0.16 * vec2f(cloud(uv * 5.0), cloud(uv * 5.0 + 31.0)) + 0.05 * vec2f(cloud(uv * 17.0), cloud(uv * 17.0 + 9.0));
   let i = floor(p);
   var near = vec2f(9.0);
@@ -662,13 +694,18 @@ fn crack(uv: vec2f) -> f32 {
     if (dot(to, to) < first) { first = dot(to, to); near = to; }
   }
   var edge = 9.0;
+  var across = vec2f(0.0);
   for (var k = 0; k < 25; k++) {
     let c = i + vec2f(f32(k % 5 - 2), f32(k / 5 - 2));
     let to = c + 0.1 + 0.8 * vec2f(chance(c), chance(c + 57.0)) - p;
     let way = to - near;
-    if (dot(way, way) > 0.0001) { edge = min(edge, dot(0.5 * (near + to), normalize(way))); }
+    let long = dot(0.5 * (near + to), normalize(way));
+    if (dot(way, way) > 0.0001 && long < edge) {
+      edge = long;
+      across = -normalize(way);
+    }
   }
-  return edge;
+  return vec3f(edge, dot(across, dpdx(p)), dot(across, dpdy(p)));
 }
 
 // What a pattern does here: how bright, and how high above the surface. Sizes are in world units, so big and small things match.
@@ -687,7 +724,7 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   if (kind < 1.5) {
     let b = block(uv, vec2f(0.5, 0.25), 0.5);
     let joint = min(smoothstep(0.01, 0.015 + blur.x, b.edge.x), smoothstep(0.01, 0.015 + blur.y, b.edge.y));
-    let by = laid(b, uv, joint, blur, vec2f(0.14), 0.03);
+    let by = laid(b, uv, joint, joined(b, uv, 0.01, 0.015 + blur), 0.012 * (1.0 - far), blur, vec2f(0.14), 0.03);
     return vec2f(mix(mix(0.55, 0.85 + 0.3 * chance(b.id), joint), 0.92, far) * by.x, joint * 0.012 * (1.0 - far) + by.y);
   }
   if (kind < 2.5) {
@@ -697,14 +734,18 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
   if (kind < 3.5) { return vec2f(0.8 + 0.2 * clamp(sin((uv.x + uv.y) * 2.0 * PI) / (2.0 * PI * (blur.x + blur.y)), -1.0, 1.0), 0.0); }
   if (kind < 4.5) {
     // Cobbles: round stones, none like the next.
-    let b = block(uv + 0.05 * vec2f(cloud(uv * 2.3), cloud(uv * 2.3 + 7.0)), vec2f(0.68, 0.5), 0.5);
+    let place = uv + 0.05 * vec2f(cloud(uv * 2.3), cloud(uv * 2.3 + 7.0));
+    let b = block(place, vec2f(0.68, 0.5), 0.5);
     let by = chance(b.id);
     let round = 0.17;
     let corner = max(vec2f(round) - (b.edge - 0.015 - 0.02 * by), vec2f(0.0));
     let inside = round - length(corner);
     let stone = smoothstep(0.0, 0.02 + max(blur.x, blur.y), inside);
     let worn = 0.88 + 0.24 * cloud(uv * 11.0);
-    let own = laid(b, uv, stone, blur, vec2f(0.2), 0.0001);
+    let out = -corner * sign(b.at) / max(length(corner), 1e-6);
+    let inward = vec2f(dot(out, dpdx(place)), dot(out, dpdy(place)));
+    let own = laid(b, uv, stone, rising(0.0, 0.02 + max(blur.x, blur.y), inside, inward), 0.014 * (1.0 - dot(b.at, b.at) * 8.0) * (1.0 - far), blur, vec2f(0.2), 0.0001);
+    steep += vec3f(rising(0.0, 0.1, inside, inward), smoothstep(0.0, 0.1, inside)) * 0.022 * (1.0 - far);
     let dome = smoothstep(0.0, 0.1, inside) * 0.022 + 0.014 * g.look.x * (1.0 - dot(b.at, b.at) * 8.0) * stone;
     return vec2f(mix(mix(0.4, (0.72 + 0.5 * by) * worn, stone), 0.85, far) * own.x, dome * (1.0 - far) + own.y);
   }
@@ -712,14 +753,14 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
     let b = block(uv, vec2f(2.4, 0.3), 0.37);
     let joint = min(smoothstep(0.004, 0.012 + blur.x, b.edge.x), smoothstep(0.004, 0.012 + blur.y, b.edge.y));
     let grain = cloud(vec2f(uv.x * 2.0 + 9.0 * b.id.y, uv.y * 34.0)) * 0.22 * (1.0 - far);
-    let by = laid(b, uv, joint, blur, vec2f(0.008, 0.1), 0.02);
+    let by = laid(b, uv, joint, joined(b, uv, 0.004, 0.012 + blur), 0.012 * (1.0 - far), blur, vec2f(0.008, 0.1), 0.02);
     return vec2f(mix(mix(0.4, 0.78 + 0.3 * chance(b.id) + grain, joint), 0.95, far) * by.x, joint * (0.012 + 0.004 * grain * g.look.x) * (1.0 - far) + by.y);
   }
   if (kind < 6.5) {
     // Floor tiles, square and flat, none quite like the next.
     let b = block(uv, vec2f(0.5), 0.0);
     let joint = min(smoothstep(0.006, 0.01 + blur.x, b.edge.x), smoothstep(0.006, 0.01 + blur.y, b.edge.y));
-    let by = laid(b, uv, joint, blur, vec2f(0.04), 0.012);
+    let by = laid(b, uv, joint, joined(b, uv, 0.006, 0.01 + blur), 0.006 * (1.0 - far), blur, vec2f(0.04), 0.012);
     return vec2f(mix(mix(0.55, 0.94 + 0.12 * chance(b.id), joint), 0.97, far) * by.x, joint * 0.006 * (1.0 - far) + by.y);
   }
   if (kind > 10.5) {
@@ -728,7 +769,11 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
     let down = fract(uv.y / 0.3);
     let side = smoothstep(0.0, 0.03 + blur.x, b.edge.x);
     let shade = (0.7 + 0.35 * chance(b.id)) * mix(0.55, 1.0, smoothstep(0.0, 0.3, down)) * mix(0.7, 1.0, side);
-    let by = laid(b, uv, side, blur, vec2f(0.14), 0.02);
+    let edge = rising(0.0, 0.03 + blur.x, b.edge.x, -sign(b.at.x) * vec2f(dpdx(uv.x), dpdy(uv.x)));
+    let by = laid(b, uv, side, edge, 0.01 * (1.0 - far), blur, vec2f(0.14), 0.02);
+    // Each row ends at once.
+    let next = fract((uv.y + vec2f(dpdx(uv.y), dpdy(uv.y))) / 0.3);
+    steep += vec3f(next - down, down) * 0.05 * (1.0 - far);
     return vec2f(mix(shade, 0.8, far) * by.x, (down * 0.05 + side * 0.01) * (1.0 - far) + by.y);
   }
   if (kind < 7.5) {
@@ -749,8 +794,12 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
       let thin = crack(uv * 2.9 + 11.0) / 2.9;
       let thick = 0.012 + 0.03 * cloud(uv * 2.0 + 20.0);
       let soft = max(blur.x, blur.y);
-      let open = min(smoothstep(thick - soft, thick + 0.012 + soft, wide), mix(0.6, 1.0, smoothstep(0.004 - soft, 0.012 + soft, thin)));
-      bright = mix(0.16, bright * mix(1.12, 0.9, smoothstep(thick, thick + 0.12, wide)), open);
+      let first = smoothstep(thick - soft, thick + 0.012 + soft, wide.x);
+      let second = mix(0.6, 1.0, smoothstep(0.004 - soft, 0.012 + soft, thin.x));
+      let open = min(first, second);
+      bright = mix(0.16, bright * mix(1.12, 0.9, smoothstep(thick, thick + 0.12, wide.x)), open);
+      let by = select(0.4 * rising(0.004 - soft, 0.012 + soft, thin.x, thin.yz), rising(thick - soft, thick + 0.012 + soft, wide.x, wide.yz), first < second);
+      steep = vec3f(by, open) * 0.03 * (1.0 - far);
       high += open * 0.03 * (1.0 - far);
       dull = 0.4 * (1.0 - open) * (1.0 - far);
     }
@@ -763,14 +812,26 @@ fn pattern(kind: f32, uv: vec2f, blur: vec2f) -> vec2f {
     var sum = 0.0;
     var part = 0.5;
     var p = uv * 0.5;
+    var right = dpdx(p);
+    var down = dpdy(p);
+    var by = vec2f(0.0);
+    let turn = mat2x2f(1.5, 1.3, -1.3, 1.5);
     for (var i = 0; i < 5; i++) {
-      let ridge = 1.0 - abs(cloud(p + vec2f(t * 0.35, t * 0.2)) * 2.0 - 1.0);
-      sum += part * ridge * ridge * (1.0 - smoothstep(0.1, 0.6, max(blur.x, blur.y) * exp2(f32(i))));
-      p = vec2f(p.x * 1.5 - p.y * 1.3, p.x * 1.3 + p.y * 1.5) + 5.3;
+      let here = sloped(p + vec2f(t * 0.35, t * 0.2));
+      let ridge = 1.0 - abs(here.x * 2.0 - 1.0);
+      let next = 1.0 - abs((here.x + vec2f(dot(here.yz, right), dot(here.yz, down))) * 2.0 - 1.0);
+      let much = part * (1.0 - smoothstep(0.1, 0.6, max(blur.x, blur.y) * exp2(f32(i))));
+      sum += much * ridge * ridge;
+      by += much * (next * next - ridge * ridge);
+      p = turn * p + 5.3;
+      right = turn * right;
+      down = turn * down;
       part *= 0.45;
     }
     // Seen flat from far away, steep waves would break into dashes.
-    return vec2f(0.75 + 0.35 * sum, sum * 0.16 * (1.0 - 0.85 * smoothstep(0.01, 0.12, max(blur.x, blur.y))));
+    let high = 0.16 * (1.0 - 0.85 * smoothstep(0.01, 0.12, max(blur.x, blur.y)));
+    steep = vec3f(by, sum) * high;
+    return vec2f(0.75 + 0.35 * sum, sum * high);
   }
   let high = cloud(uv * 1.7 + vec2f(t * 0.5, t * 0.2)) + 0.5 * cloud(uv * 3.9 - vec2f(t * 0.6, t * 0.9));
   return vec2f(0.75 + 0.35 * high, high * 0.12 * (1.0 - far));
@@ -813,14 +874,17 @@ fn bounced(at: vec3f, n: vec3f) -> Bounced {
   let p = (at - g.low.xyz) * g.low.w;
   let inside = clamp(p, vec3f(0.0), g.points.xyz - 1.0);
   let out = abs(p - inside);
+  let far = min(max(out.x, max(out.y, out.z)) / 12.0, 1.0);
+  if (far == 1.0) { return Bounced(vec4f(0.0, 0.0, 0.0, 1.0), vec3f(0.0)); }
   var sun = vec4f(0.0);
   var lamps = vec3f(0.0);
   for (var i = 0; i < 3; i++) {
+    // Flat ground and walls only get light from one side.
+    if (n[i] * n[i] < 0.002) { continue; }
     let box = i * 2 + select(0, 1, n[i] < 0.0);
     sun += n[i] * n[i] * boxed(inside, box);
-    lamps += n[i] * n[i] * boxed(inside, box + 6).rgb;
+    if (g.mirrors[0].w > 0.5) { lamps += n[i] * n[i] * boxed(inside, box + 6).rgb; }
   }
-  let far = min(max(out.x, max(out.y, out.z)) / 12.0, 1.0);
   return Bounced(mix(sun, vec4f(0.0, 0.0, 0.0, 1.0), far), lamps * (1.0 - far));
 }
 
@@ -998,7 +1062,9 @@ fn pictured(which: i32, at: vec3f, way: vec3f, rough: f32) -> vec3f {
     let far = textureSampleLevel(rooms, tile_sampler, turned(to, 1.0), which, 1.0).a;
     // The sky is the same from everywhere.
     if (far > 500.0) { break; }
+    let old = to;
     to = apart + way * (sqrt(max(b * b - c + far * far, 0.0)) - b);
+    if (i > 0 && dot(to - old, to - old) < 1e-4 * far * far) { break; }
   }
   let blur = log2(1.0 + rough * rough * 90.0);
   return textureSampleLevel(rooms, tile_sampler, turned(to, exp2(ceil(blur)) * 0.5), which, blur).rgb;
@@ -1023,9 +1089,9 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
   }
   if (best.x == 0.0) { return vec4f(0.0); }
   // Less by the third, so that none comes or goes at once.
-  let part = (best.y - best.z) / max(best.x + best.y - 2.0 * best.z, 1e-9);
+  let part = max((best.y - best.z) / max(best.x + best.y - 2.0 * best.z, 1e-9) - 0.1, 0.0) * 1.25;
   var color = pictured(which.x, at, way, rough);
-  if (part > 0.01) { color = mix(color, pictured(which.y, at, way, rough), part); }
+  if (part > 0.0) { color = mix(color, pictured(which.y, at, way, rough), part); }
   return vec4f(color, 1.0);
 }
 
@@ -1038,6 +1104,7 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
   if (hides < 0.02) { discard; }
   let to_eye = g.eye.xyz - in.world;
   let v = normalize(to_eye);
+  let color = in.color.rgb * s.x * 1.9;
   let dx = dpdx(in.world);
   let dy = dpdy(in.world);
   let turned = px.x * py.y - px.y * py.x;
@@ -1045,9 +1112,8 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
   let down = (dy * px.x - dx * py.x) * sign(turned);
   let bend = s.yz * 2.0 - 1.0;
   let n = normalize(normalize(in.normal) + 0.75 * (bend.x * right / max(length(right), 1e-20) + bend.y * down / max(length(down), 1e-20)));
-  let color = in.color.rgb * s.x * 1.9;
   let sun = g.sun.xyz;
-  let shadow = sunlit(in.world, sun, in.screen.xy) * cloudless(in.world);
+  let shadow = sunlit(in.world, sun, in.screen.xy, 4) * cloudless(in.world);
   // Leaves are thin: light from behind them comes through, and more yellow than it was.
   let facing = dot(n, sun);
   let through = vec3f(1.15, 1.25, 0.45) * (0.28 * max(-facing, 0.0) + 0.5 * pow(max(dot(-v, sun), 0.0), 4.0));
@@ -1105,12 +1171,7 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
   var look = pattern(select(select(in.surface.z, 7.0, hills), 0.0, bare || blades || leaves), uv, blur);
   if (stone > 0.0) { look = mix(look, pattern(9.0, in.world.xz + in.world.y * vec2f(0.5, 0.8), blur), stone); }
   if (is_land && land.worn != 0.0) { look = mix(look, pattern(9.0, in.world.xz, blur), min(abs(land.worn) * 1.5, 1.0)); }
-  // How much higher the next pixel is, to the right and below. The graphics card itself only knows this for two by two pixels, and
-  // joints would get dotted edges from that.
-  var next = vec2f(0.0);
-  let exact = g.look.x > 0.5 && look.y != 0.0 && !bare && !bark && !hills && !is_land && !blades && !leaves;
-  if (exact) { next = vec2f(pattern(in.surface.z, uv + dpdx(uv), blur).y, pattern(in.surface.z, uv + dpdy(uv), blur).y) - look.y; }
-  let drawn = select(0.0, look.y, exact);
+  if (g.look.x < 0.5 || hills || is_land) { steep = vec3f(0.0); }
   let to_eye = g.eye.xyz - in.world;
   let v = normalize(to_eye);
   if (leaves) {
@@ -1155,7 +1216,7 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
     let up = (rx * du.y + ry * dv.y) * sign(size);
     plain = normalize(plain + 0.8 * (out.x * right / max(length(right), 1e-20) + out.y * up / max(length(up), 1e-20)));
   }
-  let slope = (rx * (dpdx(look.y - drawn) + next.x) + ry * (dpdy(look.y - drawn) + next.y)) * select(sign(size), 0.0, seam);
+  let slope = (rx * (dpdx(look.y - steep.z) + steep.x) + ry * (dpdy(look.y - steep.z) + steep.y)) * select(sign(size), 0.0, seam);
   var n = normalize(max(abs(size), 1e-9) * plain - slope);
 
   var metal = in.surface.x - 2.0 * floor(in.surface.x * 0.5);
@@ -1242,7 +1303,7 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
     dark = mix(1.0, 0.45, wood.a);
   }
 
-  var light = shine(n, v, g.sun.xyz, color, metal, rough) * g.sunlight.rgb * mix(3.0, 5.5, g.look.x) * sunlit(in.world, plain, in.screen.xy) * cloudless(in.world) * dark
+  var light = shine(n, v, g.sun.xyz, color, metal, rough) * g.sunlight.rgb * mix(3.0, 5.5, g.look.x) * sunlit(in.world, plain, in.screen.xy, select(8, 12, g.look.x > 0.5)) * cloudless(in.world) * dark
     // Where the light only grazes a surface, the shadow map leaves specks.
     * mix(1.0, smoothstep(0.0, 0.15, dot(plain, g.sun.xyz)), g.look.x);
   // Leaves let some of the light through that comes from behind them.
@@ -1281,8 +1342,8 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
   if (g.low.w > 0.0) {
     // What goes into the surface comes out again.
     let out = back - 2.0 * min(dot(back, plain), 0.0) * plain;
-    let there = bounced(at, out);
-    mirrored = mirrored * max(there.sun.a, 0.05) + there.sun.rgb * g.sunlight.rgb * 5.5 / PI + there.lamps + lamps * 0.08 * (1.0 - there.sun.a);
+    var close = vec4f(0.0);
+    var wide = vec4f(0.0);
     // Where a mirror hardly shows, the long way through the picture is not worth it.
     let worth = smoothstep(0.04, 0.08, max(mirror.r, max(mirror.g, mirror.b)) * (1.0 - rough)) * smoothstep(0.45, 0.3, rough);
     if (worth > 0.0) {
@@ -1291,13 +1352,21 @@ fn mirrored_in(at: vec3f, free: vec3f, way: vec3f, rough: f32) -> vec4f {
       // How far it is to the middle of its roundness.
       let bent = length(dpdx(in.normal)) + length(dpdy(in.normal));
       let round = (length(dx) + length(dy)) / max(bent, 1e-6);
-      let close = shown(in.world + plain * 0.004 * length(to_eye), out, rough, most, select(0.0, round, round < 20.0 && !is_land));
-      if (close.a < 0.99 && g.points.w > 0.5) {
-        let wide = mirrored_in(in.world, at, out, rough);
-        mirrored = mix(mirrored, wide.rgb, wide.a * worth);
-      }
-      mirrored = mix(mirrored, close.rgb, close.a * worth);
+      close = shown(in.world + plain * 0.004 * length(to_eye), out, rough, most, select(0.0, round, round < 20.0 && !is_land));
+      if (close.a < 0.99 && g.points.w > 0.5) { wide = mirrored_in(in.world, at, out, rough); }
+      close.a *= worth;
+      wide.a *= worth;
     }
+    // Something rough shows no picture, only how bright it is around it. Behind a clear picture nothing else shows.
+    let dim = smoothstep(0.7, 0.85, rough);
+    if (dim == 1.0) {
+      mirrored = around;
+    } else if ((1.0 - close.a) * (1.0 - wide.a) > 0.01) {
+      let there = bounced(at, out);
+      mirrored = mirrored * max(there.sun.a, 0.05) + there.sun.rgb * g.sunlight.rgb * 5.5 / PI + there.lamps + lamps * 0.08 * (1.0 - there.sun.a);
+      mirrored = mix(mirrored, around, dim);
+    }
+    mirrored = mix(mix(mirrored, wide.rgb, wide.a), close.rgb, close.a);
   }
   // In a corner light goes to and fro between its sides, and the brighter they are the less dark it is (after Jimenez 2016).
   let lost = ((free * (2.0404 * color - 0.3324) + 0.6417 - 4.7951 * color) * free + 2.7552 * color + 0.6903) * free;
